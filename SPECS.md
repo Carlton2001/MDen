@@ -131,7 +131,7 @@ pub struct BlockNode {
 ## 5. UI & Rendering Specification (`mden-ui`)
 
 ### 5.1 View Modes
-Users switch modes instantly via status bar pills or keyboard shortcuts (`Ctrl+1` through `Ctrl+4`):
+Users switch modes instantly via status bar buttons or keyboard shortcuts (`Ctrl+1` through `Ctrl+4`):
 
 | Shortcut | Mode | Behavior |
 | :--- | :--- | :--- |
@@ -143,6 +143,7 @@ Users switch modes instantly via status bar pills or keyboard shortcuts (`Ctrl+1
 ### 5.2 Workspace Chrome
 * **Icons.** Use the [Lucide 0.468.0 SVGs](https://github.com/lucide-icons/lucide/tree/0.468.0/icons) for the status bar, sidebar, tab bar, window controls drawn by Mden, and editor toolbar. Embed them through the GPUI asset source. Icon-only commands have tooltips, and the Linux and Windows packages include the Lucide license.
   * Center tooltips horizontally beneath their controls with a four-pixel gap. Place them above the control when space below is insufficient and keep them within the window.
+* **Bar dimensions.** The status bar, tab strip, tab rows in both layouts, and Markdown toolbar share a height of 2.25 rem. Their buttons fill the row height and use centered 1 rem icons. Icon-only buttons use square cells with a full-cell hover or selection fill. Labelled status controls expand to fit their text.
 * **Window title bar.** Give the title bar its own row, 40 logical pixels tall when drawn by Mden. It holds the active document name and system window controls. The full row outside the window buttons, including the title label, acts as a continuous drag area. Truncate long names so the window buttons stay visible. Use the platform's window move behavior and support double-click to maximize or restore where the platform supports it. When the compositor supplies server-side decorations, its title bar serves as this row.
 * **Document tabs.** Place tabs and their dirty indicators in a separate row below the title bar by default. Allow switching to a scrollable vertical column to the left of the document from the tab bar or command palette. Restore the chosen layout with the session. Keep tab selection and close targets reachable when many tabs are open. Middle-click a tab in either layout to close it through the same unsaved-changes prompt as the close button. The view mode selector lives in the status bar.
 * **Collapsible Left Sidebar (`Ctrl+Shift+B`).**
@@ -155,6 +156,7 @@ Users switch modes instantly via status bar pills or keyboard shortcuts (`Ctrl+1
   * Active mode selector, line/column indicator, word count, estimated reading time (`words / 220 min`), encoding (`UTF-8`), and line ending (`LF`/`CRLF`).
   * The Source and Reader controls follow the left-to-right pane order in Split. **Swap split panes** is available in Split's status bar and from the command palette. Swapping the panes keeps the divider in place, and the session restores the chosen order.
 * **Markdown toolbar.** Show it by default above the Source editor and the Code pane in Split. Toggle it with the pilcrow icon in the status bar or **Toggle Markdown toolbar** in the command palette. Restore the preference with the session. The toolbar provides headings H1–H6, bold, italic, strikethrough, inline and fenced code, quotes, bulleted and numbered lists, task lists, links, images, horizontal rules, and tables.
+  * Keep the commands in a single row. When the pane is too narrow, the row scrolls with the wheel, trackpad, or arrows at its edges.
   * The grid button opens an attached picker for up to 8 columns and 8 rows. The selected row count includes the GFM header. Click a cell to insert the table, or use the arrow keys and Enter. Escape or a click outside dismisses the picker. Insertion places the caret in the first header cell and can be undone in one step.
 
 ### 5.3 Default Keybindings

@@ -9,7 +9,7 @@ use mden_core::{Document, LineEnding};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    dimensions::RULE_WIDTH,
+    dimensions::{BAR_HEIGHT, RULE_WIDTH},
     files::fuzzy_score,
     icons::Icon,
     reader::{SPLIT_COLUMN_WIDTH, reader, reading_column_width},
@@ -25,7 +25,6 @@ use super::{
 };
 
 const TAB_WIDTH: Rems = rems(9.75);
-const TAB_HEIGHT: Rems = rems(2.25);
 const SIDEBAR_ROW_HEIGHT: Rems = rems(1.625);
 
 impl Workspace {
@@ -67,7 +66,7 @@ impl Workspace {
                     .items_center()
                     .flex_shrink_0()
                     .when(vertical, |tab| {
-                        tab.h(TAB_HEIGHT)
+                        tab.h(BAR_HEIGHT)
                             .w_full()
                             .pr(TRACK_WIDTH)
                             .border_b(RULE_WIDTH)
@@ -123,8 +122,7 @@ impl Workspace {
                     )
                     .child(
                         Icon::X
-                            .button("close-tab", "Close tab", false, false, theme)
-                            .mr_1()
+                            .bar_button("close-tab", "Close tab", false, false, theme)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.request_close(Close::Tab(id), window, cx)
                             })),
@@ -156,7 +154,7 @@ impl Workspace {
         } else {
             Icon::PanelLeft
         }
-        .button(
+        .bar_button(
             "toggle-vertical-tabs",
             if vertical {
                 "Top tabs"
@@ -169,7 +167,7 @@ impl Workspace {
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle_vertical_tabs(cx)));
         let new_tab = Icon::Plus
-            .button("new-tab", "New tab", false, false, theme)
+            .bar_button("new-tab", "New tab", false, false, theme)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.add_tab(
                     Document::new("", None),
@@ -195,7 +193,7 @@ impl Workspace {
                     div()
                         .flex()
                         .flex_shrink_0()
-                        .h(TAB_HEIGHT)
+                        .h(BAR_HEIGHT)
                         .items_center()
                         .justify_between()
                         .border_b(RULE_WIDTH)
@@ -205,14 +203,14 @@ impl Workspace {
                 )
                 .child(viewport);
         }
-        bar.h(TAB_HEIGHT)
+        bar.h(BAR_HEIGHT)
             .items_center()
             .w_full()
             .border_b(RULE_WIDTH)
             .when(self.tabs.len() > 1, |row| {
                 row.child(
                     Icon::ChevronLeft
-                        .button("tabs-left", "Scroll tabs left", false, false, theme)
+                        .bar_button("tabs-left", "Scroll tabs left", false, false, theme)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.scroll_tabs(1., window, cx)),
                         ),
@@ -222,7 +220,7 @@ impl Workspace {
             .when(self.tabs.len() > 1, |row| {
                 row.child(
                     Icon::ChevronRight
-                        .button("tabs-right", "Scroll tabs right", false, false, theme)
+                        .bar_button("tabs-right", "Scroll tabs right", false, false, theme)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.scroll_tabs(-1., window, cx)),
                         ),
@@ -911,7 +909,7 @@ impl Workspace {
         let theme = self.palette();
         let show_label = window.viewport_size().width >= rems(45.).to_pixels(window.rem_size());
         let item = |icon: Icon, id, label, mode, cx: &mut Context<Self>| {
-            icon.button(id, label, show_label, self.mode == mode, theme)
+            icon.bar_button(id, label, show_label, self.mode == mode, theme)
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.change_mode(mode, window, cx)),
                 )
@@ -926,10 +924,8 @@ impl Workspace {
         div()
             .flex()
             .flex_shrink_0()
-            .h(rems(2.5))
+            .h(BAR_HEIGHT)
             .items_center()
-            .gap_1()
-            .px_2()
             .text_xs()
             .overflow_hidden()
             .bg(rgb(theme.surface))
@@ -937,7 +933,7 @@ impl Workspace {
             .border_color(rgb(theme.border))
             .child(
                 Icon::PanelLeft
-                    .button("sidebar", "Toggle sidebar", false, self.sidebar_open, theme)
+                    .bar_button("sidebar", "Toggle sidebar", false, self.sidebar_open, theme)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar_open = !this.sidebar_open;
                         cx.notify();
@@ -955,7 +951,7 @@ impl Workspace {
             .when(self.mode == Mode::Split, |bar| {
                 bar.child(
                     Icon::ArrowLeftRight
-                        .button(
+                        .bar_button(
                             "swap-split-panes",
                             "Swap split panes",
                             false,
@@ -970,7 +966,7 @@ impl Workspace {
             .when(matches!(self.mode, Mode::Source | Mode::Split), |bar| {
                 bar.child(
                     Icon::Pilcrow
-                        .button(
+                        .bar_button(
                             "toggle-markdown-toolbar",
                             "Toggle Markdown toolbar",
                             false,
@@ -985,13 +981,14 @@ impl Workspace {
             .when(self.mode != Mode::Source, |bar| {
                 bar.child(
                     Icon::MoveHorizontal
-                        .button("full-width", "Full width", false, self.full_width, theme)
+                        .bar_button("full-width", "Full width", false, self.full_width, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_full_width(cx))),
                 )
             })
             .child(div().flex_1().min_w_0().when_some(status, |bar, status| {
                 bar.child(
                     div()
+                        .px_2()
                         .text_right()
                         .truncate()
                         .text_color(rgb(theme.muted))
@@ -1000,7 +997,7 @@ impl Workspace {
             }))
             .child(
                 if self.dark { Icon::Sun } else { Icon::Moon }
-                    .button(
+                    .bar_button(
                         "theme",
                         if self.dark {
                             "Light theme"

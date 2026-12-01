@@ -5,11 +5,15 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AssetSource, Bounds, Context, CursorStyle, Div, Pixels, Render, Role, SharedString,
-    Stateful, Svg, Window, anchored, canvas, div, point, prelude::*, px, rems, rgb, svg,
+    Anchor, AssetSource, Bounds, Context, CursorStyle, Div, Pixels, Rems, Render, Role,
+    SharedString, Stateful, Svg, Window, anchored, canvas, div, point, prelude::*, px, rems, rgb,
+    svg,
 };
 
-use crate::{dimensions::RULE_WIDTH, theme::Palette};
+use crate::{
+    dimensions::{BAR_HEIGHT, RULE_WIDTH},
+    theme::Palette,
+};
 
 /// Built-in SVGs used by the GPUI renderer.
 pub struct IconAssets;
@@ -98,9 +102,13 @@ lucide_icons! {
 
 impl Icon {
     pub fn render(self, color: u32) -> Svg {
+        self.sized(color, rems(0.9375))
+    }
+
+    fn sized(self, color: u32, size: Rems) -> Svg {
         svg()
             .path(self.path())
-            .size(rems(0.9375))
+            .size(size)
             .flex_shrink_0()
             .text_color(rgb(color))
     }
@@ -112,6 +120,36 @@ impl Icon {
         show_label: bool,
         selected: bool,
         theme: Palette,
+    ) -> Stateful<Div> {
+        self.control(id, label, show_label, selected, theme, rems(0.9375))
+            .h(rems(1.625))
+            .min_w(rems(1.625))
+            .when(show_label, |button| button.px_2())
+            .rounded_md()
+    }
+
+    pub fn bar_button(
+        self,
+        id: &'static str,
+        label: &'static str,
+        show_label: bool,
+        selected: bool,
+        theme: Palette,
+    ) -> Stateful<Div> {
+        self.control(id, label, show_label, selected, theme, rems(1.))
+            .h_full()
+            .when(show_label, |button| button.min_w(BAR_HEIGHT).px_2())
+            .when(!show_label, |button| button.w(BAR_HEIGHT))
+    }
+
+    fn control(
+        self,
+        id: &'static str,
+        label: &'static str,
+        show_label: bool,
+        selected: bool,
+        theme: Palette,
+        icon_size: Rems,
     ) -> Stateful<Div> {
         let color = if selected {
             theme.accent
@@ -127,15 +165,11 @@ impl Icon {
             .items_center()
             .justify_center()
             .gap_1()
-            .h(rems(1.625))
-            .min_w(rems(1.625))
-            .when(show_label, |button| button.px_2())
-            .rounded_md()
             .cursor(CursorStyle::PointingHand)
             .text_color(rgb(color))
             .when(selected, |button| button.bg(rgb(theme.raised)))
             .hover(move |button| button.bg(rgb(theme.raised)))
-            .child(self.render(color))
+            .child(self.sized(color, icon_size))
             .when(show_label, |button| button.child(label))
             .when(!show_label, |button| attach_tooltip(button, label, theme))
     }

@@ -8,6 +8,7 @@ use gpui::{
 use mden_core::BlockKind;
 
 use super::*;
+use crate::dimensions::BAR_HEIGHT;
 
 fn application() -> gpui::Application {
     gpui_platform::application().with_assets(crate::IconAssets)
@@ -937,50 +938,75 @@ fn swapping_split_panes_also_reorders_the_status_bar_modes()
         let _ = handle.update(cx, move |workspace, window, cx| {
             workspace.change_mode(Mode::Split, window, cx);
             let root = cx.entity();
+            // Give the toolbar a frame to measure its width and one to lay out the arrows.
             window.on_next_frame(move |window, _| {
-                window.on_next_frame(move |window, cx| {
-                    let workspace = root.read(cx);
-                    let active = workspace.active();
-                    let Some(source) = active.editor.read(cx).viewport_bounds() else {
-                        *finished.borrow_mut() = Err("Source was not laid out");
-                        cx.quit();
-                        return;
-                    };
-                    let reader = active.reader.viewport_bounds();
-                    if source.left() >= reader.left() {
-                        *finished.borrow_mut() = Err("Source should be on the left by default");
-                        cx.quit();
-                        return;
-                    }
-                    let rem_size = window.rem_size();
-                    let status_button = move |index: f32| {
-                        gpui::point(
-                            source.left() + rems(1.3125 + 1.875 * index).to_pixels(rem_size),
-                            source.bottom() + rems(1.25).to_pixels(rem_size),
-                        )
-                    };
-                    click_at(status_button(5.), MouseButton::Left, window, cx);
-                    window.on_next_frame(move |window, _| {
-                        window.on_next_frame(move |window, cx| {
-                            let active = root.read(cx).active();
-                            let swapped_reader = active.reader.viewport_bounds();
-                            let swapped_source = active.editor.read(cx).viewport_bounds();
-                            if swapped_reader.left() != source.left()
-                                || swapped_source
-                                    .is_none_or(|bounds| bounds.left() != reader.left())
-                            {
-                                *finished.borrow_mut() =
-                                    Err("the panes did not swap around the divider");
-                                cx.quit();
-                                return;
-                            }
-                            click_at(status_button(1.), MouseButton::Left, window, cx);
-                            *finished.borrow_mut() = if root.read(cx).mode == Mode::Reader {
-                                Ok(())
-                            } else {
-                                Err("Reader was not the first mode after the swap")
-                            };
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        let workspace = root.read(cx);
+                        let active = workspace.active();
+                        let Some(source) = active.editor.read(cx).viewport_bounds() else {
+                            *finished.borrow_mut() = Err("Source was not laid out");
                             cx.quit();
+                            return;
+                        };
+                        let reader = active.reader.viewport_bounds();
+                        if source.left() >= reader.left() {
+                            *finished.borrow_mut() = Err("Source should be on the left by default");
+                            cx.quit();
+                            return;
+                        }
+                        let rem_size = window.rem_size();
+                        let bar_height = BAR_HEIGHT.to_pixels(rem_size);
+                        let toolbar = workspace.markdown_toolbar_scroll.bounds();
+                        if !workspace.markdown_toolbar_overflow.get()
+                            || (toolbar.size.height - bar_height).abs() > px(1.)
+                        {
+                            *finished.borrow_mut() =
+                                Err("the narrow toolbar was not a scrollable row");
+                            cx.quit();
+                            return;
+                        }
+                        click_at(
+                            gpui::point(toolbar.right() + bar_height / 2., toolbar.top() + px(2.)),
+                            MouseButton::Left,
+                            window,
+                            cx,
+                        );
+                        if root.read(cx).markdown_toolbar_scroll.offset().x >= px(0.) {
+                            *finished.borrow_mut() =
+                                Err("the toolbar arrow did not reveal more tools");
+                            cx.quit();
+                            return;
+                        }
+                        let status_button = move |index: f32| {
+                            gpui::point(
+                                source.left() + bar_height * (index + 0.5),
+                                source.bottom() + px(3.),
+                            )
+                        };
+                        click_at(status_button(5.), MouseButton::Left, window, cx);
+                        window.on_next_frame(move |window, _| {
+                            window.on_next_frame(move |window, cx| {
+                                let active = root.read(cx).active();
+                                let swapped_reader = active.reader.viewport_bounds();
+                                let swapped_source = active.editor.read(cx).viewport_bounds();
+                                if swapped_reader.left() != source.left()
+                                    || swapped_source
+                                        .is_none_or(|bounds| bounds.left() != reader.left())
+                                {
+                                    *finished.borrow_mut() =
+                                        Err("the panes did not swap around the divider");
+                                    cx.quit();
+                                    return;
+                                }
+                                click_at(status_button(1.), MouseButton::Left, window, cx);
+                                *finished.borrow_mut() = if root.read(cx).mode == Mode::Reader {
+                                    Ok(())
+                                } else {
+                                    Err("Reader was not the first mode after the swap")
+                                };
+                                cx.quit();
+                            });
                         });
                     });
                 });

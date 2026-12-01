@@ -3,6 +3,7 @@ use gpui::{Pixels, Rems, Size, px, rems, size};
 // Native window bounds need pixels before the window and its rem scale exist.
 pub(crate) const DEFAULT_REM_SIZE: Pixels = px(16.);
 pub(crate) const RULE_WIDTH: Rems = rems(0.0625);
+pub(crate) const BAR_HEIGHT: Rems = rems(2.25);
 pub(crate) const LIST_OVERDRAW: Rems = rems(17.5);
 
 pub fn default_window_size() -> Size<Pixels> {

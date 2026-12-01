@@ -2,11 +2,11 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     Bounds, Context, CursorStyle, Focusable, KeyDownEvent, Pixels, Window, anchored, canvas,
-    deferred, div, prelude::*, rems, rgb,
+    deferred, div, point, prelude::*, rems, rgb,
 };
 
 use crate::{
-    dimensions::RULE_WIDTH,
+    dimensions::{BAR_HEIGHT, RULE_WIDTH},
     icons::Icon,
     source::markdown::{Inline, Markdown, TABLE_GRID_SIZE},
 };
@@ -120,28 +120,82 @@ impl Workspace {
 
     fn markdown_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
+        let overflow = self.markdown_toolbar_overflow.clone();
+        let scroll_button = |icon: Icon, id, label, direction, cx: &mut Context<Self>| {
+            icon.bar_button(id, label, false, false, theme)
+                .max_w(gpui::relative(0.2))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let scroll = &this.markdown_toolbar_scroll;
+                    let step = BAR_HEIGHT
+                        .to_pixels(window.rem_size())
+                        .min(scroll.bounds().size.width);
+                    let offset = (scroll.offset().x + step * direction)
+                        .clamp(-scroll.max_offset().x, Pixels::ZERO);
+                    scroll.set_offset(point(offset, Pixels::ZERO));
+                    cx.notify();
+                }))
+        };
         div()
             .id("markdown-toolbar")
+            .relative()
             .flex()
-            .flex_wrap()
             .flex_shrink_0()
             .w_full()
-            .max_h(rems(5.9375))
-            .overflow_y_scroll()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
+            .h(BAR_HEIGHT)
             .border_b(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .bg(rgb(theme.surface))
-            .children(TOOLS.iter().map(|&(id, label, icon, action)| {
-                icon.button(id, label, false, false, theme)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.apply_markdown(action, window, cx);
+            .when(overflow.get(), |bar| {
+                bar.child(scroll_button(
+                    Icon::ChevronLeft,
+                    "markdown-tools-left",
+                    "Scroll Markdown toolbar left",
+                    1.,
+                    cx,
+                ))
+            })
+            .child(
+                div()
+                    .id("markdown-tools")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.markdown_toolbar_scroll)
+                    .children(TOOLS.iter().map(|&(id, label, icon, action)| {
+                        icon.bar_button(id, label, false, false, theme)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_markdown(action, window, cx);
+                            }))
                     }))
-            }))
-            .child(self.table_grid_button(cx))
+                    .child(self.table_grid_button(cx)),
+            )
+            .when(overflow.get(), |bar| {
+                bar.child(scroll_button(
+                    Icon::ChevronRight,
+                    "markdown-tools-right",
+                    "Scroll Markdown toolbar right",
+                    -1.,
+                    cx,
+                ))
+            })
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let tools_width =
+                            BAR_HEIGHT.to_pixels(window.rem_size()) * (TOOLS.len() + 1);
+                        // Measure the whole bar so adding the arrows cannot change this decision.
+                        let needs_scroll = bounds.size.width < tools_width;
+                        if overflow.replace(needs_scroll) != needs_scroll {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
     }
 
     fn table_grid_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -149,9 +203,10 @@ impl Workspace {
         div()
             .relative()
             .flex_shrink_0()
+            .h_full()
             .child(
                 Icon::Grid
-                    .button("table-grid", "Insert table", false, open, self.palette())
+                    .bar_button("table-grid", "Insert table", false, open, self.palette())
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.table_grid.is_some() {
                             this.dismiss_table_grid(window, cx);
@@ -173,14 +228,16 @@ impl Workspace {
                             .left_0()
                             .size_full(),
                     )
-                    .child(div().absolute().top(rems(1.75)).left_0().child(deferred(
-                        anchored().snap_to_window().child(self.table_grid_popup(
-                            columns,
-                            rows,
-                            trigger_bounds,
-                            cx,
-                        )),
-                    )))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(gpui::relative(1.))
+                            .mt(rems(0.125))
+                            .left_0()
+                            .child(deferred(anchored().snap_to_window().child(
+                                self.table_grid_popup(columns, rows, trigger_bounds, cx),
+                            ))),
+                    )
             })
     }
 
@@ -306,7 +363,7 @@ mod tests {
 
     use gpui::{
         AppContext, Keystroke, MouseButton, MouseMoveEvent, PlatformInput, WindowBounds,
-        WindowOptions, point, px, size,
+        WindowOptions, px, size,
     };
     use mden_core::BlockKind;
 
@@ -344,13 +401,19 @@ mod tests {
                 let root = cx.entity();
                 window.on_next_frame(move |window, _| {
                     window.on_next_frame(move |window, cx| {
-                        let tab_bar = root.read(cx).tab_scroll.bounds();
+                        let scroll = &root.read(cx).markdown_toolbar_scroll;
+                        let Some(trigger) = scroll.bounds_for_item(TOOLS.len()) else {
+                            *finished.borrow_mut() = Err("the grid button was not laid out");
+                            cx.quit();
+                            return;
+                        };
                         let rem_size = window.rem_size();
-                        let trigger = point(
-                            tab_bar.left() + rems(1.3125 + 1.875 * TOOLS.len() as f32).to_pixels(rem_size),
-                            tab_bar.bottom() + rems(1.0625).to_pixels(rem_size),
+                        click_at(
+                            point(trigger.center().x, trigger.top() + px(2.)),
+                            MouseButton::Left,
+                            window,
+                            cx,
                         );
-                        click_at(trigger, MouseButton::Left, window, cx);
                         if root.read(cx).table_grid != Some((1, 1)) {
                             *finished.borrow_mut() = Err("the grid button did not open the picker");
                             cx.quit();
@@ -368,8 +431,10 @@ mod tests {
                                     if root.read(cx).table_grid != Some((2, 2)) {
                                         return Err("the arrow keys did not change the table size");
                                     }
-                                    let target = trigger
-                                        + point(rems(2.59375).to_pixels(rem_size), rems(5.65625).to_pixels(rem_size));
+                                    let target = point(
+                                        trigger.left() + rems(3.40625).to_pixels(rem_size),
+                                        trigger.bottom() + rems(4.84375).to_pixels(rem_size),
+                                    );
                                     window.dispatch_event(
                                         PlatformInput::MouseMove(MouseMoveEvent {
                                             position: target,

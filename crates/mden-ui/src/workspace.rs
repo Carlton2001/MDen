@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::HashSet,
     path::{Path, PathBuf},
     rc::Rc,
@@ -255,6 +256,8 @@ pub struct Workspace {
     split_reversed: bool,
     full_width: bool,
     markdown_toolbar: bool,
+    markdown_toolbar_overflow: Rc<Cell<bool>>,
+    markdown_toolbar_scroll: ScrollHandle,
     table_grid: Option<(usize, usize)>,
     table_grid_focus: FocusHandle,
     session_path: Option<PathBuf>,
@@ -358,6 +361,8 @@ impl Workspace {
             split_reversed: false,
             full_width: false,
             markdown_toolbar: true,
+            markdown_toolbar_overflow: Rc::default(),
+            markdown_toolbar_scroll: ScrollHandle::new(),
             table_grid: None,
             table_grid_focus: cx.focus_handle(),
             session_path: None,
