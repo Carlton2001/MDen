@@ -172,6 +172,11 @@ impl Workspace {
             let owner = cx.weak_entity();
             let label = attach_tooltip(
                 tab_label(title.clone(), dirty, theme)
+                    .text_color(rgb(if active {
+                        theme.foreground
+                    } else {
+                        theme.muted
+                    }))
                     .id("select")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this.tabs.iter().position(|tab| tab.id() == id) {
