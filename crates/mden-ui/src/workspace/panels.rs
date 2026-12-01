@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     dimensions::RULE_WIDTH,
     files::fuzzy_score,
-    reader::{READING_COLUMN_WIDTH, SPLIT_COLUMN_WIDTH, reader},
+    reader::{SPLIT_COLUMN_WIDTH, reader, reading_column_width},
     scroll,
     scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
 };
@@ -734,17 +734,24 @@ impl Workspace {
             )
     }
 
-    fn reader_panel(&self, id: EntityId, cx: &mut Context<Self>) -> impl IntoElement {
+    fn reader_panel(
+        &self,
+        id: EntityId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tab = self.active();
         let weak = cx.weak_entity();
         let scroll_owner = weak.clone();
         let on_scroll = Rc::new(move |cx: &mut gpui::App| {
             let _ = scroll_owner.update(cx, |workspace, cx| workspace.reader_scrolled(id, cx));
         });
-        let width_limit = (!self.full_width).then_some(if self.mode == Mode::Split {
-            SPLIT_COLUMN_WIDTH
-        } else {
-            READING_COLUMN_WIDTH
+        let width_limit = (!self.full_width).then(|| {
+            if self.mode == Mode::Split {
+                SPLIT_COLUMN_WIDTH
+            } else {
+                reading_column_width(window)
+            }
         });
         div()
             .relative()
@@ -786,7 +793,7 @@ impl Workspace {
             })
     }
 
-    fn body(&self, empty: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn body(&self, empty: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.palette();
         match (self.mode, empty) {
             (Mode::Source | Mode::LivePreview, _) => {
@@ -811,7 +818,7 @@ impl Workspace {
                         .min_w_0()
                         .h_full()
                         .overflow_hidden()
-                        .child(self.reader_panel(self.active().id(), cx)),
+                        .child(self.reader_panel(self.active().id(), window, cx)),
                 )
                 .child(SplitDivider {
                     owner: cx.weak_entity(),
@@ -819,7 +826,9 @@ impl Workspace {
                     theme,
                 })
                 .into_any_element(),
-            (Mode::Reader, false) => self.reader_panel(self.active().id(), cx).into_any_element(),
+            (Mode::Reader, false) => self
+                .reader_panel(self.active().id(), window, cx)
+                .into_any_element(),
             (Mode::Reader, true) => div()
                 .size_full()
                 .flex()
@@ -1093,7 +1102,7 @@ impl Render for Workspace {
                             .min_w_0()
                             .h_full()
                             .overflow_hidden()
-                            .child(self.body(empty, cx)),
+                            .child(self.body(empty, window, cx)),
                     ),
             )
             .child(self.status_bar(status, cx))

@@ -146,12 +146,18 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                 window.on_next_frame(move |window, cx| {
                     let column = painted_column();
                     let pane_width = window.viewport_size().width;
-                    let default_width = pane_width
-                        .min(crate::reader::READING_COLUMN_WIDTH.to_pixels(window.rem_size()));
+                    let rem_size = window.rem_size();
+                    let text_system = window.text_system();
+                    let default_width = if cfg!(target_os = "windows") {
+                        rems(42.5).to_pixels(rem_size)
+                    } else {
+                        let prose = text_system.resolve_font(&gpui::Font::default());
+                        text_system.layout_width(prose, rem_size, '0') * 76. + rem_size * 3.
+                    };
                     let restored = root.update(
                         cx,
                         |workspace, cx| -> Result<(), Box<dyn std::error::Error>> {
-                            if (column.size.width - default_width).abs() > px(1.)
+                            if (column.size.width - pane_width.min(default_width)).abs() > px(1.)
                                 || (column.center().x - pane_width / 2.).abs() > px(1.)
                             {
                                 return Err(
@@ -604,7 +610,7 @@ fn split_scroll_and_dirty_tabs_in_a_native_window() -> Result<(), Box<dyn std::e
 fn live_preview_uses_the_rendered_targets_and_document_history()
 -> Result<(), Box<dyn std::error::Error>> {
     const MARKDOWN: &str =
-        "# Heading\n\nSome **bold** and [a link](example).\n\n- [X] Done\n- [ ] Next\n";
+        "# Heading\n\nSome **bold**, `iiiiiiii` and [a link](example).\n\n- [X] Done\n- [ ] Next\n";
 
     fn key(value: &'static str, window: &mut Window, cx: &mut App) -> Result<(), String> {
         let key = Keystroke::parse(value).map_err(|error| error.to_string())?;
@@ -690,6 +696,21 @@ fn live_preview_uses_the_rendered_targets_and_document_history()
                 }
                 window.on_next_frame(move |window, cx| {
                     let result = (|| {
+                        let code = "`iiiiiiii`";
+                        let start = MARKDOWN.find(code).ok_or("missing code span")?;
+                        let left = crate::reader::paint_probe::hit(start)
+                            .ok_or("inline code did not paint")?;
+                        let right = crate::reader::paint_probe::hit(start + code.len())
+                            .ok_or("text after inline code did not paint")?;
+                        let text_system = window.text_system();
+                        let font = text_system.resolve_font(&gpui::font(crate::theme::MONOSPACE));
+                        let narrow = text_system.layout_width(font, window.rem_size(), 'i');
+                        let wide = text_system.layout_width(font, window.rem_size(), 'W');
+                        if narrow <= px(0.) || (narrow - wide).abs() > px(0.01)
+                            || (right.x - left.x - narrow * 8.).abs() > px(1.)
+                        {
+                            return Err("inline code did not render in a monospace font".to_owned());
+                        }
                         let task = MARKDOWN.find("[X]").ok_or("missing task marker")?;
                         let position = crate::reader::paint_probe::hit(task)
                             .ok_or("task marker did not paint")?;

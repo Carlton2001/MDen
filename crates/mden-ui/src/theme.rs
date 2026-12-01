@@ -36,5 +36,26 @@ impl Themes {
 pub(crate) const MONOSPACE: &str = if cfg!(target_os = "windows") {
     "Consolas"
 } else {
-    "monospace"
+    "Source Code Pro"
 };
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn load_code_font(cx: &mut gpui::App) -> gpui::Result<()> {
+    use std::borrow::Cow;
+
+    struct CodeFontLoaded;
+    impl gpui::Global for CodeFontLoaded {}
+
+    if !cx.has_global::<CodeFontLoaded>() {
+        let faces: [&[u8]; 4] = [
+            include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-Regular.otf"),
+            include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-It.otf"),
+            include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-Semibold.otf"),
+            include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-SemiboldIt.otf"),
+        ];
+        cx.text_system()
+            .add_fonts(faces.into_iter().map(Cow::Borrowed).collect())?;
+        cx.set_global(CodeFontLoaded);
+    }
+    Ok(())
+}

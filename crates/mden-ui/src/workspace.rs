@@ -305,6 +305,10 @@ impl Workspace {
                 Some(format!("Could not load configuration: {error}")),
             ),
         };
+        #[cfg(not(target_os = "windows"))]
+        let error = error.or(crate::theme::load_code_font(cx)
+            .err()
+            .map(|error| format!("Could not load code font: {error}")));
         let tab = Tab::new(
             document.unwrap_or_else(|| Document::new("", None)),
             themes.dark,

@@ -5,12 +5,10 @@ use std::{
 
 use gpui::{
     AnyElement, App, ClipboardItem, CursorStyle, Div, Entity, ExternalPaths, FontStyle, FontWeight,
-    HighlightStyle, ListState, ObjectFit, Pixels, Rems, SharedString, StyledText, div, img, list,
-    prelude::*, rems, rgb,
+    HighlightStyle, ListState, ObjectFit, Pixels, Rems, SharedString, StyledText, Window, div, img,
+    list, prelude::*, rems, rgb,
 };
 
-pub(crate) const READING_COLUMN_WIDTH: Rems = rems(42.5);
-pub(crate) const SPLIT_COLUMN_WIDTH: Rems = rems(60.);
 use mden_core::{BlockKind, BlockNode};
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, Tag, TagEnd};
 
@@ -21,6 +19,27 @@ use crate::{
     syntax::Syntax,
     theme::{MONOSPACE, Palette},
 };
+
+pub(crate) const SPLIT_COLUMN_WIDTH: Rems = rems(60.);
+const READING_COLUMN_WIDTH: Rems = rems(42.5);
+const COLUMN_PADDING: Rems = rems(1.5);
+const READING_FONT_SIZE: Rems = rems(1.);
+
+pub(crate) fn reading_column_width(window: &Window) -> Rems {
+    if cfg!(target_os = "windows") {
+        return READING_COLUMN_WIDTH;
+    }
+
+    let rem_size = window.rem_size();
+    let text_system = window.text_system();
+    let font = text_system.resolve_font(&gpui::Font::default());
+    let digit = text_system.layout_width(font, READING_FONT_SIZE.to_pixels(rem_size), '0');
+    if digit > Pixels::ZERO {
+        rems(digit / rem_size * 76.) + COLUMN_PADDING * 2.
+    } else {
+        READING_COLUMN_WIDTH
+    }
+}
 
 pub(crate) fn reader(
     editor: gpui::Entity<SourceEditor>,
@@ -71,6 +90,7 @@ pub(crate) fn preview(
     syntax: std::rc::Rc<Syntax>,
     theme: Palette,
     focused: bool,
+    width_limit: Option<Rems>,
 ) -> impl IntoElement {
     list(state, move |index, window, cx: &mut App| {
         let source = editor.read(cx);
@@ -145,7 +165,7 @@ pub(crate) fn preview(
                 .child(render())
                 .into_any_element()
         };
-        let row = column((!live.full_width).then_some(READING_COLUMN_WIDTH))
+        let row = column(width_limit)
             .py(ROW_PADDING)
             .when(index == 0, |row| row.pt(FIRST_ROW_TOP_PADDING))
             .child(body);
@@ -171,7 +191,7 @@ fn column(width_limit: Option<Rems>) -> Div {
     div()
         .w_full()
         .when_some(width_limit, |column, limit| column.max_w(limit))
-        .px_6()
+        .px(COLUMN_PADDING)
         .py_2()
 }
 
@@ -333,7 +353,7 @@ fn render_block(
         }),
         _ => None,
     });
-    let mut body = div().text_size(rems(1.)).line_height(rems(1.625));
+    let mut body = div().text_size(READING_FONT_SIZE).line_height(rems(1.625));
     if let Some(size) = heading_size {
         body = body
             .text_size(rems(size))
@@ -464,6 +484,7 @@ struct Target {
 struct Inline {
     text: String,
     highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+    code_ranges: Vec<Range<usize>>,
     theme: Palette,
     emphasis: usize,
     strong: usize,
@@ -478,6 +499,7 @@ impl Inline {
         Self {
             text: String::new(),
             highlights: Vec::new(),
+            code_ranges: Vec::new(),
             theme,
             emphasis: 0,
             strong: 0,
@@ -497,6 +519,9 @@ impl Inline {
     fn push(&mut self, text: &str, code: bool) {
         let start = self.text.len();
         self.text.push_str(text);
+        if code {
+            self.code_ranges.push(start..self.text.len());
+        }
         if self.strong > 0 || self.emphasis > 0 || self.link > 0 || self.strike > 0 || code {
             self.highlights.push((
                 start..self.text.len(),
@@ -560,7 +585,13 @@ impl Inline {
             range.end = range.end.min(self.text.len());
             range.start < range.end
         });
-        let text = StyledText::new(self.text).with_highlights(self.highlights);
+        let len = self.text.len();
+        let text = StyledText::new(self.text)
+            .with_highlights(self.highlights)
+            .with_font_family_overrides(self.code_ranges.into_iter().filter_map(|range| {
+                let end = range.end.min(len);
+                (range.start < end).then(|| (range.start..end, MONOSPACE.into()))
+            }));
         if self.targets.is_empty() {
             return text.into_any_element();
         }

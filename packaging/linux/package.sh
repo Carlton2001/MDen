@@ -14,6 +14,7 @@ trap 'rm -rf -- "$stage"' EXIT
 install -Dm755 "$binary" "$stage/bin/mden"
 install -Dm644 packaging/linux/mden.desktop "$stage/share/applications/mden.desktop"
 install -Dm644 packaging/linux/mden-markdown.xml "$stage/share/mime/packages/mden-markdown.xml"
+install -Dm644 assets/fonts/source-code-pro/OFL.txt "$stage/share/licenses/mden/SourceCodePro-OFL.txt"
 mkdir -p target/dist
 archive="target/dist/mden-$version-linux-$(uname -m).tar.gz"
 tar -czf "$archive" -C "$stage" bin share
