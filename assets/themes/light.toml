@@ -1,0 +1,15 @@
+background = 0xf8f8fa
+surface = 0xedeff4
+raised = 0xe2e7f0
+active_line = 0xf0f3f9
+border = 0xd0d7e3
+foreground = 0x212b38
+muted = 0x4c5d73
+accent = 0x245592
+selection = 0xd0e3ff
+danger = 0x922737
+keyword = 0x713991
+string = 0x365a2d
+comment = 0x4c5d73
+number = 0x8a481c
+function = 0x245592

@@ -1,0 +1,423 @@
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    AnyElement, App, ClipboardItem, CursorStyle, Div, FontStyle, FontWeight, HighlightStyle,
+    ListState, ObjectFit, Pixels, SharedString, StyledText, div, img, list, prelude::*, px, rgb,
+};
+use mden_core::{BlockKind, BlockNode};
+use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, Tag, TagEnd};
+
+use crate::{
+    source::SourceEditor,
+    syntax::Syntax,
+    theme::{MONOSPACE, Palette},
+};
+
+pub(crate) fn reader(
+    editor: gpui::Entity<SourceEditor>,
+    state: ListState,
+    syntax: std::rc::Rc<Syntax>,
+    theme: Palette,
+    tail_height: Pixels,
+) -> impl IntoElement {
+    list(state, move |index, _, cx: &mut App| {
+        let document = editor.read(cx).document();
+        let ast = document.ast();
+        if let Some(frontmatter) = &ast.frontmatter
+            && index == 0
+        {
+            return column()
+                .child(
+                    div()
+                        .rounded_md()
+                        .bg(rgb(theme.surface))
+                        .p_4()
+                        .text_sm()
+                        .text_color(rgb(theme.muted))
+                        .font_family(MONOSPACE)
+                        .child(frontmatter.contents.clone()),
+                )
+                .into_any_element();
+        }
+        let offset = usize::from(ast.frontmatter.is_some());
+        let Some(block) = ast.blocks.get(index.saturating_sub(offset)) else {
+            // A tail item lets the last block align with Source without reducing the
+            // list's paintable area as list padding would.
+            if tail_height > px(0.) && index == ast.blocks.len() + offset {
+                return div().w_full().h(tail_height).into_any_element();
+            }
+            return div().into_any_element();
+        };
+        let row = column()
+            .when(index == 0, |row| row.pt_8())
+            .child(render_block(index, block, document.path(), theme, &syntax));
+        #[cfg(test)]
+        let row = paint_probe::observe(row, index);
+        row.into_any_element()
+    })
+    .size_full()
+}
+
+fn column() -> Div {
+    div().w_full().max_w(px(680.)).mx_auto().px_6().py_2()
+}
+
+fn render_block(
+    index: usize,
+    block: &BlockNode,
+    path: Option<&Path>,
+    theme: Palette,
+    syntax: &Syntax,
+) -> AnyElement {
+    if matches!(block.kind, BlockKind::ThematicBreak | BlockKind::PageBreak) {
+        return div()
+            .w_full()
+            .h(px(1.))
+            .bg(rgb(theme.border))
+            .my_3()
+            .into_any_element();
+    }
+    if block.kind == BlockKind::CodeBlock {
+        let mut language = None;
+        let mut source = String::new();
+        for span in &block.events {
+            match &span.event {
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                    language = info.split_whitespace().next()
+                }
+                Event::Text(text) => source.push_str(text),
+                _ => {}
+            }
+        }
+        let source = source.strip_suffix('\n').unwrap_or(&source);
+        let highlights = syntax.highlight(language, source, theme);
+        let content: SharedString = source.to_owned().into();
+        let copy = content.clone();
+        return div()
+            .id(("code-block", index))
+            .group("code-block")
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.surface))
+            .font_family(MONOSPACE)
+            .text_sm()
+            .px_4()
+            .py_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mb_2()
+                    .text_xs()
+                    .text_color(rgb(theme.muted))
+                    .child(language.unwrap_or("Plain text").to_owned())
+                    .child(
+                        div()
+                            .id("copy-code")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .cursor(CursorStyle::PointingHand)
+                            .text_color(rgb(theme.accent))
+                            .hover(move |style| style.bg(rgb(theme.raised)))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))
+                            })
+                            .child("Copy"),
+                    ),
+            )
+            .child(StyledText::new(content).with_highlights(highlights))
+            .into_any_element();
+    }
+    if block.kind == BlockKind::Table {
+        return render_table(block, theme).into_any_element();
+    }
+    let mut inline = Inline::new(theme);
+    let mut lists = Vec::new();
+    let mut images = Vec::new();
+    let mut image = None;
+    for span in &block.events {
+        match &span.event {
+            Event::Start(Tag::List(start)) => lists.push(*start),
+            Event::End(TagEnd::List(_)) => {
+                lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                inline.line_break();
+                let indentation = "\u{2003}".repeat(lists.len().saturating_sub(1));
+                inline.push(&indentation, false);
+                if let Some(Some(number)) = lists.last_mut() {
+                    inline.push(&format!("{number}.  "), false);
+                    *number = number.saturating_add(1);
+                } else {
+                    inline.push("•  ", false);
+                }
+            }
+            Event::End(TagEnd::Item | TagEnd::Paragraph) => inline.line_break(),
+            Event::TaskListMarker(checked) => {
+                inline.push(if *checked { "☑  " } else { "☐  " }, false)
+            }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                image = Some((local_image(path, dest_url), String::new()));
+            }
+            Event::End(TagEnd::Image) => {
+                if let Some((location, alt)) = image.take() {
+                    if let Some(location) = location {
+                        images.push((location, alt));
+                    } else {
+                        inline.push(&alt, false);
+                    }
+                }
+            }
+            Event::Text(text) | Event::Code(text) if let Some((_, alt)) = &mut image => {
+                alt.push_str(text)
+            }
+            event => inline.event(event),
+        }
+    }
+
+    let label = match block.kind {
+        BlockKind::Callout(BlockQuoteKind::Note) => Some("Note"),
+        BlockKind::Callout(BlockQuoteKind::Tip) => Some("Tip"),
+        BlockKind::Callout(BlockQuoteKind::Important) => Some("Important"),
+        BlockKind::Callout(BlockQuoteKind::Warning) => Some("Warning"),
+        BlockKind::Callout(BlockQuoteKind::Caution) => Some("Caution"),
+        _ => None,
+    };
+    let heading_size = block.events.iter().find_map(|span| match &span.event {
+        Event::Start(Tag::Heading { level, .. }) => Some(match level {
+            pulldown_cmark::HeadingLevel::H1 => 34.,
+            pulldown_cmark::HeadingLevel::H2 => 27.,
+            pulldown_cmark::HeadingLevel::H3 => 22.,
+            _ => 18.,
+        }),
+        _ => None,
+    });
+    let mut body = div().text_size(px(16.)).line_height(px(26.));
+    if let Some(size) = heading_size {
+        body = body
+            .text_size(px(size))
+            .line_height(px(size * 1.25))
+            .font_weight(FontWeight::SEMIBOLD)
+            .pt_2();
+    }
+    if matches!(block.kind, BlockKind::BlockQuote | BlockKind::Callout(_)) {
+        body = body
+            .border_l_2()
+            .border_color(rgb(theme.accent))
+            .pl_4()
+            .pr_3()
+            .py_2()
+            .bg(rgb(theme.surface));
+    }
+    if let Some(label) = label {
+        body = body.child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.accent))
+                .child(label),
+        );
+    }
+    if !inline.text.trim().is_empty() {
+        body = body.child(inline.finish());
+    }
+    for (location, alt) in images {
+        body = body.child(
+            div()
+                .py_2()
+                .child(
+                    img(location)
+                        .w_full()
+                        .h(px(300.))
+                        .object_fit(ObjectFit::Contain),
+                )
+                .when(!alt.is_empty(), |row| {
+                    row.child(div().text_sm().text_color(rgb(theme.muted)).child(alt))
+                }),
+        );
+    }
+    body.into_any_element()
+}
+
+fn local_image(path: Option<&Path>, destination: &str) -> Option<PathBuf> {
+    if destination.contains("://")
+        || destination.starts_with("//")
+        || destination.starts_with("\\\\")
+    {
+        return None;
+    }
+    let location = Path::new(destination);
+    if location.is_absolute() {
+        Some(location.to_owned())
+    } else {
+        Some(path?.parent()?.join(location))
+    }
+}
+
+fn render_table(block: &BlockNode, theme: Palette) -> Div {
+    let mut table = div()
+        .border_1()
+        .rounded_md()
+        .border_color(rgb(theme.border))
+        .overflow_hidden();
+    let mut row = div();
+    let mut cell = Inline::new(theme);
+    let mut align = &[][..];
+    let mut column = 0;
+    for span in &block.events {
+        match &span.event {
+            Event::Start(Tag::Table(alignments)) => align = alignments,
+            Event::Start(Tag::TableHead | Tag::TableRow) => {
+                row = div().flex().w_full();
+                column = 0;
+                if matches!(span.event, Event::Start(Tag::TableHead)) {
+                    row = row.bg(rgb(theme.surface)).font_weight(FontWeight::SEMIBOLD);
+                } else {
+                    row = row.border_t_1().border_color(rgb(theme.border));
+                }
+            }
+            Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
+                table = table.child(std::mem::replace(&mut row, div()));
+            }
+            Event::End(TagEnd::TableCell) => {
+                let rendered = std::mem::replace(&mut cell, Inline::new(theme)).finish();
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_3()
+                        .py_2()
+                        .when(align.get(column) == Some(&Alignment::Center), |cell| {
+                            cell.text_center()
+                        })
+                        .when(align.get(column) == Some(&Alignment::Right), |cell| {
+                            cell.text_right()
+                        })
+                        .child(rendered),
+                );
+                column += 1;
+            }
+            event => cell.event(event),
+        }
+    }
+    table
+}
+
+struct Inline {
+    text: String,
+    highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+    theme: Palette,
+    emphasis: usize,
+    strong: usize,
+    link: usize,
+    strike: usize,
+}
+
+impl Inline {
+    fn new(theme: Palette) -> Self {
+        Self {
+            text: String::new(),
+            highlights: Vec::new(),
+            theme,
+            emphasis: 0,
+            strong: 0,
+            link: 0,
+            strike: 0,
+        }
+    }
+
+    fn line_break(&mut self) {
+        if !self.text.is_empty() && !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
+    }
+
+    fn push(&mut self, text: &str, code: bool) {
+        let start = self.text.len();
+        self.text.push_str(text);
+        if self.strong > 0 || self.emphasis > 0 || self.link > 0 || self.strike > 0 || code {
+            self.highlights.push((
+                start..self.text.len(),
+                HighlightStyle {
+                    font_weight: (self.strong > 0).then_some(FontWeight::SEMIBOLD),
+                    font_style: (self.emphasis > 0).then_some(FontStyle::Italic),
+                    color: (self.link > 0 || code).then(|| rgb(self.theme.accent).into()),
+                    background_color: code.then(|| rgb(self.theme.raised).into()),
+                    strikethrough: (self.strike > 0).then_some(gpui::StrikethroughStyle {
+                        thickness: px(1.),
+                        color: None,
+                    }),
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+
+    fn event(&mut self, event: &Event<'_>) {
+        match event {
+            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
+                self.push(text, false)
+            }
+            Event::Code(text) => self.push(text, true),
+            Event::FootnoteReference(label) => self.push(&format!("[{label}]"), false),
+            Event::SoftBreak => self.push(" ", false),
+            Event::HardBreak => self.line_break(),
+            Event::Start(Tag::Strong) => self.strong += 1,
+            Event::End(TagEnd::Strong) => self.strong = self.strong.saturating_sub(1),
+            Event::Start(Tag::Emphasis) => self.emphasis += 1,
+            Event::End(TagEnd::Emphasis) => self.emphasis = self.emphasis.saturating_sub(1),
+            Event::Start(Tag::Link { .. }) => self.link += 1,
+            Event::End(TagEnd::Link) => self.link = self.link.saturating_sub(1),
+            Event::Start(Tag::Strikethrough) => self.strike += 1,
+            Event::End(TagEnd::Strikethrough) => self.strike = self.strike.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    fn finish(mut self) -> StyledText {
+        while self.text.ends_with('\n') {
+            self.text.pop();
+        }
+        self.highlights.retain_mut(|(range, _)| {
+            range.end = range.end.min(self.text.len());
+            range.start < range.end
+        });
+        StyledText::new(self.text).with_highlights(self.highlights)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod paint_probe {
+    use std::cell::RefCell;
+
+    use gpui::{Bounds, canvas};
+
+    use super::*;
+
+    thread_local! {
+        static PAINTED_BLOCKS: RefCell<Vec<(usize, Bounds<Pixels>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn observe(row: Div, index: usize) -> Div {
+        row.relative().child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let visible = bounds.intersect(&window.content_mask().bounds);
+                    if visible.size.width > px(0.) && visible.size.height > px(0.) {
+                        PAINTED_BLOCKS.with_borrow_mut(|painted| painted.push((index, visible)));
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
+
+    pub fn take() -> Vec<(usize, Bounds<Pixels>)> {
+        PAINTED_BLOCKS.with_borrow_mut(std::mem::take)
+    }
+}

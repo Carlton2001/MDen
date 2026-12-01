@@ -1,0 +1,915 @@
+use std::path::Path;
+
+use gpui::{
+    AnyElement, Context, CursorStyle, Decorations, EntityId, Focusable, FontWeight, KeyDownEvent,
+    MouseButton, ScrollEvent, Window, canvas, div, point, prelude::*, px, rgb,
+};
+use mden_core::{Document, LineEnding};
+
+use crate::{reader::reader, scroll};
+
+use super::{
+    Close, CloseDocument, CreateDocument, Mode, NextTab, OpenDocument, OpenFolder, PreviousTab,
+    QuickOpen, ReaderMode, SaveDocument, SaveDocumentAs, Sidebar, SourceMode, SplitMode,
+    ToggleSidebar, Workspace, button,
+};
+
+const TAB_WIDTH: f32 = 156.;
+
+impl Workspace {
+    pub(super) fn reveal_tab(&self, index: usize, window: &Window, _: &mut Context<Self>) {
+        let scroll = self.tab_scroll.clone();
+        window.on_next_frame(move |window, _| {
+            let width = scroll.bounds().size.width;
+            if width <= px(0.) {
+                return;
+            }
+            let left = px(index as f32 * TAB_WIDTH);
+            let right = left + px(TAB_WIDTH);
+            let offset = -scroll.offset().x;
+            let target = if left < offset {
+                left
+            } else if right > offset + width {
+                right - width
+            } else {
+                offset
+            };
+            if target != offset {
+                scroll.set_offset(point(-target.max(px(0.)), px(0.)));
+                window.refresh();
+            }
+        });
+    }
+
+    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.palette();
+        let scroll = self.tab_scroll.clone();
+        let mut tabs = div()
+            .id("tabs")
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
+            .on_scroll(cx.listener(move |_, event: &ScrollEvent, _, cx| {
+                let delta = event.delta.pixel_delta(px(42.));
+                if delta.x == px(0.) && delta.y != px(0.) {
+                    let offset =
+                        (scroll.offset().x + delta.y).clamp(-scroll.max_offset().x.abs(), px(0.));
+                    scroll.set_offset(point(offset, px(0.)));
+                    cx.notify();
+                }
+            }));
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let id = tab.id();
+            let document = tab.editor.read(cx).document();
+            let dirty = document.is_dirty();
+            let active = index == self.selected;
+            let title = title(document);
+            tabs = tabs.child(
+                div()
+                    .id(("tab", id))
+                    .flex()
+                    .items_center()
+                    .h_full()
+                    .w(px(TAB_WIDTH))
+                    .flex_shrink_0()
+                    .border_r_1()
+                    .border_color(rgb(theme.border))
+                    .when(active, |tab| tab.bg(rgb(theme.background)))
+                    .hover(move |tab| {
+                        tab.bg(rgb(if active {
+                            theme.background
+                        } else {
+                            theme.raised
+                        }))
+                    })
+                    .child(
+                        div()
+                            .id("select")
+                            .flex()
+                            .min_w_0()
+                            .flex_1()
+                            .h_full()
+                            .items_center()
+                            .gap_2()
+                            .pl_3()
+                            .pr_1()
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(index) = this.tabs.iter().position(|tab| tab.id() == id)
+                                {
+                                    this.select_tab(index, window, cx);
+                                }
+                            }))
+                            .child(div().truncate().child(title))
+                            .when(dirty, |tab| {
+                                tab.child(
+                                    div()
+                                        .size(px(6.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(rgb(theme.accent)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("close-tab")
+                            .px_2()
+                            .mr_1()
+                            .rounded_sm()
+                            .cursor(CursorStyle::PointingHand)
+                            .text_color(rgb(theme.muted))
+                            .hover(move |tab| {
+                                tab.bg(rgb(theme.raised)).text_color(rgb(theme.foreground))
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.request_close(Close::Tab(id), window, cx)
+                            }))
+                            .child("×"),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_shrink_0()
+            .h(px(36.))
+            .items_center()
+            .w_full()
+            .text_sm()
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.surface))
+            .when(self.tabs.len() > 1, |row| {
+                row.child(
+                    button("tabs-left", "‹", false, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(1., cx))),
+                )
+            })
+            .child(tabs)
+            .when(self.tabs.len() > 1, |row| {
+                row.child(
+                    button("tabs-right", "›", false, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(-1., cx))),
+                )
+            })
+            .child(button("new-tab", "+", false, theme).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.add_tab(Document::new("", None), Mode::Source, window, cx)
+                },
+            )))
+    }
+
+    fn scroll_tabs(&self, direction: f32, cx: &mut Context<Self>) {
+        let offset = self.tab_scroll.offset().x + px(TAB_WIDTH * direction);
+        self.tab_scroll.set_offset(point(
+            offset.clamp(-self.tab_scroll.max_offset().x.abs(), px(0.)),
+            px(0.),
+        ));
+        cx.notify();
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.palette();
+        let body = match self.sidebar {
+            Sidebar::Files => self.files_panel(cx).into_any_element(),
+            Sidebar::Outline => self.outline_panel(cx).into_any_element(),
+        };
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .w(gpui::relative(0.35))
+            .max_w(px(238.))
+            .h_full()
+            .border_r_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.surface))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .gap_1()
+                    .px_2()
+                    .py_2()
+                    .text_xs()
+                    .child(
+                        button("files", "Files", self.sidebar == Sidebar::Files, theme).on_click(
+                            cx.listener(|this, _, _, cx| this.change_sidebar(Sidebar::Files, cx)),
+                        ),
+                    )
+                    .child(
+                        button(
+                            "outline",
+                            "Outline",
+                            self.sidebar == Sidebar::Outline,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.change_sidebar(Sidebar::Outline, cx)),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .child(body),
+            )
+    }
+
+    fn change_sidebar(&mut self, panel: Sidebar, cx: &mut Context<Self>) {
+        self.sidebar = panel;
+        self.sidebar_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    pub(super) fn reveal_outline(&self, line: f32, cx: &mut Context<Self>) {
+        if !self.sidebar_open || self.sidebar != Sidebar::Outline {
+            return;
+        }
+        let document = self.active().editor.read(cx).document();
+        let Some(index) = document
+            .ast()
+            .outline
+            .partition_point(|heading| heading.line as f32 <= line)
+            .checked_sub(1)
+        else {
+            return;
+        };
+        let first = px(26. * index as f32);
+        let height = self.sidebar_scroll.bounds().size.height;
+        let offset = -self.sidebar_scroll.offset().y;
+        if height > px(0.) {
+            let target = if first < offset {
+                first
+            } else {
+                (first + px(26.) - height).max(offset)
+            };
+            if target != offset {
+                self.sidebar_scroll
+                    .set_offset(point(px(0.), -target.max(px(0.))));
+            }
+        }
+    }
+
+    fn files_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.palette();
+        let active = self.active().editor.read(cx).document().path();
+        let mut panel =
+            div().flex().flex_col().pb_2().text_sm().child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .pb_2()
+                    .text_xs()
+                    .child(button("open-folder", "Open Folder", false, theme).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.choose_paths(true, false, window, cx);
+                        }),
+                    ))
+                    .when(self.folder.is_some(), |row| {
+                        row.child(button("refresh-folder", "↻", false, theme).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(folder) = this.folder.clone() {
+                                    this.set_folder(folder, cx);
+                                }
+                            }),
+                        ))
+                    }),
+            );
+        if let Some(folder) = &self.folder {
+            let name = folder
+                .file_name()
+                .unwrap_or(folder.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            panel = panel.child(
+                div()
+                    .px_3()
+                    .pb_2()
+                    .truncate()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.muted))
+                    .child(name),
+            );
+            for (index, file) in self.rows.iter().enumerate() {
+                let relative = file.relative.clone();
+                let path = folder.join(&relative);
+                let name = relative
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let is_folder = file.folder;
+                let selected = active == Some(path.as_path());
+                let caret = if is_folder {
+                    if self.collapsed.contains(&relative) {
+                        "›"
+                    } else {
+                        "⌄"
+                    }
+                } else {
+                    ""
+                };
+                panel = panel.child(
+                    div()
+                        .id(("workspace-file", index))
+                        .flex()
+                        .items_center()
+                        .w_full()
+                        .h(px(26.))
+                        .pl(px(8. + 13. * file.depth.min(16) as f32))
+                        .pr_2()
+                        .cursor(CursorStyle::PointingHand)
+                        .when(selected, |row| {
+                            row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
+                        })
+                        .hover(move |row| row.bg(rgb(theme.raised)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if is_folder {
+                                if !this.collapsed.remove(&relative) {
+                                    this.collapsed.insert(relative.clone());
+                                }
+                                this.rows = this.index.rows(&this.collapsed);
+                                cx.notify();
+                            } else {
+                                this.open_file(path.clone(), window, cx);
+                            }
+                        }))
+                        .child(
+                            div()
+                                .w(px(14.))
+                                .flex_shrink_0()
+                                .text_color(rgb(theme.muted))
+                                .child(caret),
+                        )
+                        .child(div().min_w_0().truncate().child(name)),
+                );
+            }
+            if self.rows.is_empty() {
+                panel = panel.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(rgb(theme.muted))
+                        .child(if self.scanning {
+                            "Scanning…"
+                        } else {
+                            "No Markdown files"
+                        }),
+                );
+            }
+        }
+        panel
+    }
+
+    fn outline_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.palette();
+        let tab = self.active();
+        let editor = tab.editor.read(cx);
+        let document = editor.document();
+        let line = if self.mode == Mode::Source {
+            editor.top_line()
+        } else {
+            scroll::for_block(document, tab.reader_anchor()).unwrap_or_default()
+        };
+        let active = document
+            .ast()
+            .outline
+            .partition_point(|heading| heading.line as f32 <= line)
+            .checked_sub(1);
+        let mut panel = div().flex().flex_col().pb_2().text_sm();
+        for (index, heading) in document.ast().outline.iter().enumerate() {
+            let line = heading.line;
+            panel =
+                panel.child(
+                    div()
+                        .id(("outline-heading", index))
+                        .flex()
+                        .items_center()
+                        .h(px(26.))
+                        .pl(px(12. + heading.level.saturating_sub(1) as f32 * 10.))
+                        .pr_2()
+                        .cursor(CursorStyle::PointingHand)
+                        .when(active == Some(index), |row| {
+                            row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
+                        })
+                        .hover(move |row| row.bg(rgb(theme.raised)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.go_to_heading(line, window, cx)
+                        }))
+                        .child(div().min_w_0().truncate().child(heading.title.clone())),
+                );
+        }
+        if document.ast().outline.is_empty() {
+            panel = panel.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(rgb(theme.muted))
+                    .child("No headings"),
+            );
+        }
+        panel
+    }
+
+    fn go_to_heading(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.active().editor.clone();
+        editor.update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+        self.follow_source(line as f32, cx);
+        self.focus_panel(window, cx);
+    }
+
+    pub(super) fn show_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open {
+            return;
+        }
+        if self.folder.is_none() {
+            self.choose_paths(true, true, window, cx);
+            return;
+        }
+        if !self.quick_open {
+            self.query.update(cx, |query, cx| {
+                query.set_document(Document::new("", None), cx)
+            });
+            self.quick_open = true;
+            self.update_matches(cx);
+        }
+        let focus = self.query.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn update_matches(&mut self, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).document().rope().to_string();
+        self.matches = self.index.search(&query);
+        self.match_index = 0;
+        self.quick_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn hide_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quick_open = false;
+        self.focus_panel(window, cx);
+        cx.notify();
+    }
+
+    fn select_result(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .matches
+            .get(index)
+            .and_then(|&file| self.index.paths.get(file))
+            .and_then(|relative| self.folder.as_ref().map(|folder| folder.join(relative)))
+        else {
+            return;
+        };
+        self.hide_quick_open(window, cx);
+        self.open_file(path, window, cx);
+    }
+
+    fn quick_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" => self.hide_quick_open(window, cx),
+            "enter" => self.select_result(self.match_index, window, cx),
+            "up" | "down" => {
+                self.match_index = if event.keystroke.key == "up" {
+                    self.match_index.saturating_sub(1)
+                } else {
+                    (self.match_index + 1).min(self.matches.len().saturating_sub(1))
+                };
+                self.quick_scroll.scroll_to_item(self.match_index);
+                cx.notify();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+    }
+
+    fn quick_open(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.palette();
+        let mut results = div()
+            .id("quick-results")
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .track_scroll(&self.quick_scroll);
+        for (index, file) in self.matches.iter().enumerate() {
+            let path = &self.index.paths[*file];
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            let parent = path
+                .parent()
+                .map(|parent| parent.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            results =
+                results.child(
+                    div()
+                        .id(("quick-result", index))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .w_full()
+                        .h(px(30.))
+                        .px_3()
+                        .text_sm()
+                        .cursor(CursorStyle::PointingHand)
+                        .when(index == self.match_index, |row| {
+                            row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
+                        })
+                        .hover(move |row| row.bg(rgb(theme.raised)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_result(index, window, cx)
+                        }))
+                        .child(div().min_w_0().truncate().child(name))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(rgb(theme.muted))
+                                .child(parent),
+                        ),
+                );
+        }
+        if self.matches.is_empty() {
+            results = results.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(rgb(theme.muted))
+                    .child(if self.scanning {
+                        "Scanning files…"
+                    } else {
+                        "No matching Markdown files"
+                    }),
+            );
+        }
+        div()
+            .id("quick-overlay")
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt_12()
+            .px_4()
+            .bg(gpui::rgba(0x00000066))
+            .occlude()
+            .on_key_down(cx.listener(Self::quick_key))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.hide_quick_open(window, cx)),
+            )
+            .child(
+                div()
+                    .id("quick-open")
+                    .w_full()
+                    .max_w(px(560.))
+                    .rounded_lg()
+                    .overflow_hidden()
+                    .bg(rgb(theme.surface))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .px_3()
+                            .pt_3()
+                            .text_xs()
+                            .text_color(rgb(theme.muted))
+                            .child("Quick Open · Type a file name or path"),
+                    )
+                    .child(
+                        div()
+                            .h(px(42.))
+                            .border_b_1()
+                            .border_color(rgb(theme.border))
+                            .child(self.query.clone()),
+                    )
+                    .child(results),
+            )
+    }
+
+    fn reader_panel(
+        &self,
+        id: EntityId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tab = self.active();
+        let weak = cx.weak_entity();
+        div()
+            .relative()
+            .size_full()
+            .child(reader(
+                tab.editor.clone(),
+                tab.reader.clone(),
+                self.syntax.clone(),
+                self.palette(),
+                if self.mode == Mode::Split {
+                    window.viewport_size().height
+                } else {
+                    px(0.)
+                },
+            ))
+            .when(tab.pending_reader.is_some(), |pane| {
+                pane.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), _, cx| {
+                            cx.defer(move |cx| {
+                                let _ = weak.update(cx, |workspace, cx| {
+                                    if workspace.active().id() == id
+                                        && workspace.tabs[workspace.selected].finish_reader_scroll()
+                                    {
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size(px(1.)),
+                )
+            })
+    }
+
+    fn body(&self, empty: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.palette();
+        match (self.mode, empty) {
+            (Mode::Source, _) => self.active().editor.clone().into_any_element(),
+            (Mode::Split, _) => div()
+                .size_full()
+                .flex()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .border_r_1()
+                        .border_color(rgb(theme.border))
+                        .child(self.active().editor.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(self.reader_panel(self.active().id(), window, cx)),
+                )
+                .into_any_element(),
+            (Mode::Reader, false) => self
+                .reader_panel(self.active().id(), window, cx)
+                .into_any_element(),
+            (Mode::Reader, true) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("No document open"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button("open-file", "Open Markdown", true, theme).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.choose_paths(false, false, window, cx);
+                            }),
+                        ))
+                        .child(
+                            button("open-workspace", "Open Folder", false, theme).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.choose_paths(true, false, window, cx);
+                                }),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+        }
+    }
+
+    fn status_bar(&self, status: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.palette();
+        let item = |id, label, mode, cx: &mut Context<Self>| {
+            button(id, label, self.mode == mode, theme).on_click(
+                cx.listener(move |this, _, window, cx| this.change_mode(mode, window, cx)),
+            )
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .h(px(40.))
+            .items_center()
+            .gap_1()
+            .px_2()
+            .text_xs()
+            .overflow_hidden()
+            .bg(rgb(theme.surface))
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .child(
+                button("sidebar", "Sidebar", self.sidebar_open, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.sidebar_open = !this.sidebar_open;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(item("reader", "Reader", Mode::Reader, cx))
+            .child(item("source", "Source", Mode::Source, cx))
+            .child(item("split", "Split", Mode::Split, cx))
+            .child(div().flex_1().min_w_0().when_some(status, |bar, status| {
+                bar.child(
+                    div()
+                        .text_right()
+                        .truncate()
+                        .text_color(rgb(theme.muted))
+                        .child(status),
+                )
+            }))
+            .child(
+                button(
+                    "theme",
+                    if self.dark {
+                        "Light theme"
+                    } else {
+                        "Dark theme"
+                    },
+                    false,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+            )
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.palette();
+        let editor = self.active().editor.read(cx);
+        let document = editor.document();
+        let title = title(document);
+        let dirty = document.is_dirty();
+        let empty = document.rope().len_bytes() == 0 && document.path().is_none();
+        let status = (self.mode != Mode::Reader).then(|| {
+            let (line, col) = editor.position();
+            let ending = match document.line_ending() {
+                LineEnding::Lf => "LF",
+                LineEnding::CrLf => "CRLF",
+            };
+            format!("Ln {}, Col {} · UTF-8 · {ending}", line + 1, col + 1)
+        });
+        if self.shown_title != title {
+            self.shown_title.clone_from(&title);
+            window.set_window_title(&title);
+        }
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus)
+            .bg(rgb(theme.background))
+            .text_color(rgb(theme.foreground))
+            .on_action(cx.listener(|this, _: &CreateDocument, window, cx| {
+                this.add_tab(Document::new("", None), Mode::Source, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenDocument, window, cx| {
+                this.choose_paths(false, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
+                this.choose_paths(true, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseDocument, window, cx| {
+                this.request_close(Close::Tab(this.active().id()), window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &SaveDocument, window, cx| this.save(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SaveDocumentAs, window, cx| this.save(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ReaderMode, window, cx| {
+                this.change_mode(Mode::Reader, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SourceMode, window, cx| {
+                this.change_mode(Mode::Source, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitMode, window, cx| {
+                this.change_mode(Mode::Split, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &NextTab, window, cx| this.select_relative(1, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousTab, window, cx| {
+                    this.select_relative(-1, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &QuickOpen, window, cx| this.show_quick_open(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.sidebar_open = !this.sidebar_open;
+                cx.notify();
+            }))
+            .when(
+                cfg!(target_os = "windows")
+                    || matches!(window.window_decorations(), Decorations::Client { .. }),
+                |root| root.child(self.title_bar(&title, dirty, window, cx)),
+            )
+            .child(self.tab_bar(cx))
+            .when_some(self.error.clone(), |root, message| {
+                root.child(
+                    div()
+                        .bg(rgb(theme.surface))
+                        .px_4()
+                        .py_2()
+                        .text_sm()
+                        .text_color(rgb(theme.danger))
+                        .child(message),
+                )
+            })
+            .when_some(
+                self.active()
+                    .disk
+                    .as_ref()
+                    .filter(|change| change.visible)
+                    .map(|change| change.message()),
+                |root, message| {
+                    root.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_1()
+                            .text_sm()
+                            .bg(rgb(theme.surface))
+                            .child(div().flex_1().min_w_0().truncate().child(message))
+                            .child(button("reload", "Reload", true, theme).on_click(
+                                cx.listener(|this, _, _, cx| this.discard_and_reload(cx)),
+                            ))
+                            .child(button("ignore", "Ignore", false, theme).on_click(
+                                cx.listener(|this, _, _, cx| this.ignore_external_change(cx)),
+                            )),
+                    )
+                },
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .when(self.sidebar_open, |pane| pane.child(self.sidebar(cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(self.body(empty, window, cx)),
+                    ),
+            )
+            .child(self.status_bar(status, cx))
+            .when(self.quick_open, |root| root.child(self.quick_open(cx)))
+    }
+}
+
+fn title(document: &Document) -> String {
+    document
+        .path()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled".to_owned())
+}

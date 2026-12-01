@@ -1,0 +1,250 @@
+# SPECS.md — Mden (Native Markdown Reader & Editor)
+
+## 1. Vision & Non-Negotiable Constraints
+
+**Mden** is a lightweight, native Markdown reader and editor built in **Rust** using Zed's **GPUI**, targeting **Windows 11** and **native Wayland on Linux**. It pairs a distraction-free editing surface with a spacious window title bar that is easy to grab.
+
+### Hard Engineering Targets
+* **Zero WebView / Electron.** GPUI draws the application UI using the native renderer selected by `gpui_platform`. Upstream currently uses Direct3D 11 on Windows and `gpui_wgpu` on Linux.
+* **Cold start.** `< 50 ms` at p95 from a fresh process launch to the first presented frame showing the requested document from the standard corpus.
+* **Memory footprint.** Peak resident memory from document open through scrolling must stay below `40 MB` for the standard corpus (`< 5,000` lines per file) and `80 MB` for the large-file corpus (representative `50,000+` line files). Measure RSS on Linux and process working set on Windows.
+* **Scrolling.** Deliver an updated frame on at least 95% of refreshes during a repeatable active scroll on a `120 Hz` display.
+* **Typing latency.** `< 8 ms` at p95 from delivery of the input event to submission of the first frame showing the edit.
+* **Binary size.** The stripped release binary with default features must be `< 25 MB` (`lto = "thin"`, `codegen-units = 1`, `strip = true`). Gate embedded PDF compilation behind `pdf-export`.
+* **Headless Testability:** `mden-core` must have **zero dependency** on `gpui` or OS windowing APIs so all parsing, AST mapping, rope editing, search, and undo/redo logic can be tested via `cargo test -p mden-core` without a display server.
+
+Run the performance benchmarks in release mode with default features, one window, and one open document at a time. Use fixed Markdown fixtures covering prose, tables, code, and local images. Record the CPU, GPU, OS, compositor on Linux, display refresh rate, and filesystem cache conditions for the reference run on each platform.
+
+---
+
+## 2. Cargo Workspace Architecture
+
+```text
+mden/
+├── Cargo.toml                  # Workspace manifest, shared dependencies, release profile
+├── SPECS.md                    # This specification
+├── assets/
+│   ├── icons/                  # SVG vector icons (UI chrome, callouts, app icon)
+│   └── themes/                 # Built-in TOML themes (dark.toml, light.toml, sepia.toml)
+└── crates/
+    ├── mden-core/              # Pure Rust: Rope buffer, Markdown AST, search, outline, undo/redo
+    ├── mden-ui/                # GPUI views, virtualized Markdown blocks, Live Preview, keybindings
+    ├── mden-export/            # HTML standalone exporter & optional Typst PDF generator
+    └── mden-app/               # Entry point, CLI args, single-instance IPC, OS file watcher, windowing
+```
+
+### Dependency Direction (Strict DAG)
+* `mden-core` $\rightarrow$ *(no internal workspace dependencies)*
+* `mden-export` $\rightarrow$ `mden-core`
+* `mden-ui` $\rightarrow$ `mden-core`, `mden-export`
+* `mden-app` $\rightarrow$ `mden-ui`, `mden-core`, `mden-export`
+
+### Recommended Crates
+
+| Responsibility | Crate | Notes |
+| :--- | :--- | :--- |
+| **GPU UI, Text Shaping & Windowing** | `gpui`, `gpui_platform` | Use Git dependencies from the [upstream Zed repository](https://github.com/zed-industries/zed) with `default-features = false` on both. Enable the `wayland` feature of `gpui_platform` in the Linux target dependencies. |
+| **Text Buffer** | `ropey` | $O(\log N)$ edits, UTF-8 byte/char/line conversions. |
+| **Markdown Parser** | `pulldown-cmark` | Event-based CommonMark parser with exact source byte offsets (`into_offset_iter`) and extensions as specified in §4. |
+| **Code Highlighting** | `tree-sitter` + language crates | Incremental syntax highlighting for fenced code blocks (Rust, Python, JS/TS, Bash, JSON, TOML, YAML, C/C++, SQL, HTML/CSS). |
+| **Search / Regex** | `regex` | Fast literal and regex search across the rope buffer. |
+| **File Watching** | `notify` + `notify-debouncer-mini` | `ReadDirectoryChangesW` (Windows) and `inotify` (Linux). |
+| **Native File Dialogs** | GPUI path prompts | Use GPUI for open and save dialogs. Add `rfd` only if a required behavior, such as extension filtering, needs a separate dialog implementation. Enable its `xdg-portal` backend on Linux if used. |
+| **Single-Instance IPC** | `interprocess` | Prefer its local socket API where it supports the endpoint and access rules in §6.1. Use target-specific IPC APIs within `mden-app` where needed. |
+| **Configuration** | `serde`, `toml`, `dirs` | User config in `$XDG_CONFIG_HOME/mden/config.toml` or `%APPDATA%\mden\config.toml`. |
+| **PDF Export (Optional)** | `typst` (behind feature `pdf-export`) | Pure-Rust Markdown $\rightarrow$ Typst $\rightarrow$ PDF pipeline without headless browsers. |
+
+Declare `gpui` and `gpui_platform` as Git workspace dependencies pinned to the same `rev`. Use the latest commit on Zed's `main` branch when scaffolding the workspace. Check the latest upstream commit for each release and validate updates on Windows 11 and native Wayland before pinning the new revision. `mden-app` boots through `gpui_platform::application()`, which selects the upstream backend for the host. See the [GPUI integration guide](https://github.com/zed-industries/zed/blob/main/crates/gpui/README.md).
+
+Keep the four workspace crates above. Place platform-specific system integration in target-gated modules within `mden-app`, with Cargo dependencies declared under the corresponding `[target.'cfg(...)'.dependencies]` sections. Consider extracting a shared platform crate when more than one workspace crate needs those services.
+
+---
+
+## 3. Core Domain Model (`mden-core`)
+
+### 3.1 Document & Rope Buffer
+```rust
+pub struct Document {
+    pub id: DocumentId,
+    pub path: Option<PathBuf>,
+    pub rope: ropey::Rope,
+    pub dirty: bool,
+    pub line_ending: LineEnding, // Lf | CrLf (detected on load, preserved on save)
+    pub history: UndoStack,
+    pub ast: DocumentAst,
+}
+```
+* **Edit Transactions:** Every mutation goes through `Document::apply_edit(byte_range: Range<usize>, replacement: &str)`:
+  1. Records inverse delta into `UndoStack` (coalescing consecutive single-character typing within a `400 ms` window).
+  2. Updates `rope`.
+  3. Refreshes `DocumentAst` for the new document revision.
+
+### 3.2 Markdown Parsing & Block Indexing
+`DocumentAst` indexes top-level blocks by their exact byte and line ranges in the `Rope` for virtualized rendering and bidirectional scroll sync.
+
+```rust
+pub struct DocumentAst {
+    pub blocks: Vec<BlockNode>,
+    pub outline: Vec<OutlineItem>,
+    pub frontmatter: Option<FrontmatterBlock>,
+}
+
+pub struct BlockNode {
+    pub id: BlockId,               // Stable for blocks matched across revisions
+    pub kind: BlockKind,           // Heading, Paragraph, CodeBlock, List, Table, BlockQuote, Callout, ThematicBreak, PageBreak, HtmlBlock
+    pub byte_range: Range<usize>,  // Exact byte offsets in Document::rope
+    pub line_range: Range<usize>,  // 0-indexed start..end lines
+    pub content_hash: u64,         // Hash of the source slice used to match blocks
+}
+```
+* **Parsing.** The initial implementation reparses the full document with `pulldown-cmark` after each edit transaction. Reconcile blocks with the previous revision using their source content, position, and edit range so repeated identical blocks retain distinct identities. Refresh the byte and line ranges for the new revision. Benchmark the full parse and block-index update on the standard corpus with a `< 1 ms` p95 target.
+* **Rendering cache.** Reuse shaped text and highlighted spans for matched blocks when their parsed rendering inputs and layout settings still agree. A reference definition can change links or images in a distant block whose source hash is unchanged. Recompute that block's rendered content when the resolved reference changes. See the [CommonMark parsing strategy](https://spec.commonmark.org/0.31.2/#appendix-a-parsing-strategy).
+
+### 3.3 Outline & Search
+* **Outline:** Extracted directly from `Heading` blocks (`H1`–`H6`) with `title`, `level`, `byte_range`, and `line`.
+* **Search.** Find literal or regular-expression matches with case sensitivity and whole-word options. Each match carries its source byte range and the ID of the rendered block where it starts, when one exists. Source-only matches such as reference definitions remain searchable.
+
+---
+
+## 4. Markdown & GFM Feature Specification
+
+1. **CommonMark with selected GFM extensions.**
+   * Support CommonMark headings (`H1`–`H6`), emphasis, strong emphasis, inline code, delimited autolinks, and reference links. Enable GFM strikethrough (`~~`), tables, task lists, and [extended autolinks](https://github.github.com/gfm/#autolinks-extension) for bare URLs and email addresses. If the parser lacks extended autolinks, add support that preserves their source byte ranges.
+   * Enable footnotes (`[^1]`) as a separate extension. Display raw HTML as literal text in Reader, Live Preview, and exports. Recognize the page-break marker below before applying that rule.
+   * **Interactive Task Lists:** Clicking a rendered `- [ ]` / `- [x]` checkbox mutates the exact `[ ]` $\leftrightarrow$ `[x]` byte in `Document::rope` without disrupting cursor focus or scroll position.
+   * **GFM Tables:** Rendered with column alignment (`Left`, `Center`, `Right`). In `Source` / `LivePreview` mode, pressing `Tab` / `Shift+Tab` inside a table advances cells and auto-pads pipe columns.
+2. **Frontmatter:**
+   * Detects leading `---` (YAML) or `+++` (TOML) blocks; renders as a collapsible metadata pill/table in `Reader` mode rather than raw horizontal rules.
+3. **Admonitions / Callouts:**
+   * Parses GitHub/Obsidian blockquote syntax: `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]` with distinct accent border and vector icon.
+4. **Fenced Code Blocks:**
+   * Syntax highlighted via `tree-sitter` using the active theme's token palette.
+   * Hovering a code block reveals a subtle language badge and one-click **Copy** button.
+5. **Local Image Handling:**
+   * Relative image paths resolve against `document.path.parent()`.
+   * **Clipboard Paste (`Ctrl+V`) & Drag-and-Drop:** If the clipboard contains an image (`RGBA`/PNG), save it as PNG into `./assets/` relative to the Markdown file (configurable directory name, default `assets`, filename `img-YYYYMMDD-HHMMSS.png`) and insert `![](assets/img-YYYYMMDD-HHMMSS.png)` at the cursor.
+6. **Page Breaks:**
+   * Recognizes `<!-- pagebreak -->` or `\newpage` as an explicit `BlockKind::PageBreak` (rendered as a subtle dashed page-break divider in the editor and enforced as a hard page break in HTML `@media print` and PDF export).
+
+---
+
+## 5. UI & Rendering Specification (`mden-ui`)
+
+### 5.1 View Modes
+Users switch modes instantly via status bar pills or keyboard shortcuts (`Ctrl+1` through `Ctrl+4`):
+
+| Shortcut | Mode | Behavior |
+| :--- | :--- | :--- |
+| `Ctrl+1` | **Reader** | Centered typographic column (default max-width `76ch`, configurable), zero editing chrome. |
+| `Ctrl+2` | **Source** | Raw Markdown editor with optional line numbers, active line highlight, soft wrap, and syntax coloring. |
+| `Ctrl+3` | **Split** | Side-by-side `Source` (left) and `Reader` (right) with **AST-anchored bidirectional scroll sync** (interpolating scroll offset via matching `BlockNode.line_range` rather than naive percentage). |
+| `Ctrl+4` | **Live Preview (WYSIWYM)** | Renders the document as formatted blocks; when the caret enters a `BlockNode` (or inline span), that specific element reveals its raw Markdown delimiters (`#`, `**`, `` ` ``, `[text](url)`) in-place for editing without shifting surrounding blocks. |
+
+### 5.2 Workspace Chrome
+* **Window title bar.** Give the title bar its own row, 40 logical pixels tall when drawn by Mden. It holds the active document name and system window controls. The full row outside the window buttons, including the title label, acts as a continuous drag area. Truncate long names so the window buttons stay visible. Use the platform's window move behavior and support double-click to maximize or restore where the platform supports it. When the compositor supplies server-side decorations, its title bar serves as this row.
+* **Document tabs.** Place tabs and their dirty indicators in a separate row below the title bar. Keep tab selection and close targets in this row, including when many tabs are open. The view mode selector lives in the status bar.
+* **Collapsible Left Sidebar (`Ctrl+Shift+B`).**
+  * *Files Tab:* Filtered tree of `.md` / `.markdown` files when a folder is opened.
+  * *Outline Tab:* Interactive `H1`–`H6` table of contents synced with the current viewport scroll position.
+* **Command Palette & Quick Open:**
+  * `Ctrl+P`: Fuzzy file finder across the open workspace folder.
+  * `Ctrl+Shift+P`: Fuzzy command launcher (switch mode, toggle theme, export HTML/PDF, toggle word count).
+* **Status Bar (Hideable via Zen Mode `F11`):**
+  * Active mode selector, line/column indicator, word count, estimated reading time (`words / 220 min`), encoding (`UTF-8`), and line ending (`LF`/`CRLF`).
+
+### 5.3 Default Keybindings
+* `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+W`: New, Open file, Save, Save As, Close tab.
+* `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`): Undo / Redo.
+* `Ctrl+F` / `Ctrl+H`: Find / Find & Replace bar.
+* `Ctrl+B` (in editor with selection) / `Ctrl+I` / `Ctrl+K` / `Ctrl+E`: Wrap selection in `**bold**`, `*italic*`, `[link](url)`, or `` `code` ``.
+* `Ctrl+Shift+B` toggles sidebar visibility.
+* `Ctrl++` / `Ctrl+-` / `Ctrl+0`: Zoom editor & reader font scale.
+
+---
+
+## 6. Cross-Platform System Integration (`mden-app`)
+
+### 6.1 Single-Instance IPC
+Run one primary instance per user and graphical session. A later launch with a file path forwards the open request to the primary instance, which opens the file in a tab. Resolve relative paths against the sender's working directory and preserve native file names during transport.
+
+* **Windows 11.** Use a local named pipe with a name scoped to the user and Windows session. Restrict access to that logon session.
+* **Linux / Wayland.** Use a Unix socket at `$XDG_RUNTIME_DIR/mden-<session>.sock` with a stable key derived from the Wayland display socket. When an `XDG_ACTIVATION_TOKEN` is available, forward it with the open request. Use the existing surface to request `xdg-activation` through GPUI or a Wayland adapter in `mden-app` where supported. The file opens regardless of whether focus is available. See the [Wayland activation protocol](https://github.com/wayland-mirror/wayland-protocols/blob/main/staging/xdg-activation/xdg-activation-v1.xml).
+* **Concurrent launch and recovery.** Claim primary ownership atomically within the session. If the primary is still starting, the secondary retries the connection with a timeout. Recover from a stale socket only after confirming ownership is available. Acknowledge accepted requests before the secondary exits.
+
+### 6.2 External File Watcher
+* Watch open file paths with `notify` (`300 ms` debounce).
+* **Clean buffer (`!dirty`):** Reload silently from disk while preserving viewport scroll anchor.
+* **Dirty buffer (`dirty`):** Display a non-intrusive top banner (`"File changed on disk — [Reload] [Ignore]"`).
+
+### 6.3 Configuration Schema (`config.toml`)
+```toml
+[general]
+default_view_mode = "live_preview" # "reader" | "source" | "split" | "live_preview"
+theme = "dark"                     # "dark" | "light" | "sepia" | custom theme name
+auto_save = false
+
+[editor]
+font_family = "JetBrains Mono"
+font_size = 14.0
+line_height = 1.5
+tab_size = 4
+show_line_numbers = true
+assets_dir = "assets"
+
+[reader]
+font_family = "Inter"
+font_size = 16.0
+line_height = 1.65
+max_width_chars = 76
+```
+
+---
+
+## 7. Phased Implementation Plan
+
+Execute milestones sequentially. Do not proceed to the next milestone until all verification checks for the current milestone pass.
+
+### Milestone 1 — Workspace Scaffold & `mden-core`
+* Initialize Cargo workspace with `mden-core`, `mden-ui`, `mden-export`, `mden-app`.
+* Implement `Document`, `Rope` editing, coalesced `UndoStack`, `pulldown-cmark` AST block indexer, `OutlineItem` extractor, and `SearchEngine`.
+* **Verification.** Run `cargo test -p mden-core` headlessly. Cover edits, undo/redo, byte ranges, repeated blocks, distant reference changes, parsing of the Markdown extensions in §4, and search. Benchmark parsing and block indexing as described in §3.2.
+
+### Milestone 2 — GPUI Window, Theme Engine & Reader/Source Views
+* Open a window through `gpui_platform::application()` and implement the title bar specified in §5.2.
+* Implement `Theme` loader (`dark.toml`, `light.toml`).
+* Build virtualized `Reader` view (headings, paragraphs, lists, blockquotes, callouts, images, `tree-sitter` code blocks) and `Source` view (cursor movement, selection, copy/paste, keyboard shortcuts).
+* **Verification.** Run `cargo check --workspace` on Windows 11 and Linux. Inspect the resolved Linux Cargo features to ensure GPUI builds with Wayland alone, then launch in a native Wayland session. Measure startup, peak memory, scrolling, typing, and binary size against §1 using the standard and large-file corpus as specified there.
+* Verify on Windows 11 and native Wayland that the title bar moves the window from the title label and empty space, window buttons remain clickable, and double-click maximizes or restores where supported. Repeat at minimum window width with a long title.
+* Verify that changing a distant link reference updates the rendered block, raw HTML is displayed as text, and `Ctrl+B` applies bold to the current editor selection.
+
+### Milestone 3 — Split View, AST Scroll Sync & Workspace Navigation
+* Implement `Split` view with bidirectional scroll sync mapped via `BlockNode.line_range`.
+* Add the separate document tab row, collapsible sidebar (`Files` tree + live `Outline`), and fuzzy `Quick Open` (`Ctrl+P`).
+* Wire the `notify` file watcher and native open/save dialogs described in §2.
+* **Verification:** Scrolling either pane in `Split` view tracks the exact corresponding block regardless of tall images or code blocks.
+* Verify that overflowing tabs remain reachable, that opening, selecting, or closing tabs leaves the title bar available for dragging, and that `Ctrl+Shift+B` toggles the sidebar.
+
+### Milestone 4 — Live Preview (WYSIWYM) & Interactive GFM
+* Implement `LivePreview` mode: render blocks in reader layout while dynamically swapping only the active cursor block/inline element to raw source editing without layout jitter.
+* Implement clickable task list checkboxes, `Tab`-navigable auto-aligned Markdown tables, and `Ctrl+V` clipboard image pasting into `./assets/`.
+* **Verification:** Editing headings, bold spans, links, and checkboxes in `LivePreview` updates `Document::rope` cleanly with full undo/redo support.
+
+### Milestone 5 — Single-Instance IPC, Export & Packaging
+* Implement single-instance forwarding as specified in §6.1 on Windows 11 and native Wayland.
+* Implement `mden-export` standalone HTML exporter (with `@media print` page-break support) and optional `typst` PDF export (`--features pdf-export`).
+* Configure release profile and OS packaging metadata (`.desktop` + mime-type on Linux; `.exe` + file associations on Windows).
+* **Verification.** Test forwarding of relative paths, concurrent launches, and relaunch after a crash on both platforms. On Wayland, verify that the file opens regardless of focus and test activation with a token on a compositor that supports it. Re-run the §1 benchmarks on the completed application.
+
+---
+
+## 8. Coding Conventions for AI Agents
+
+1. **No Panics in Library Crates:** Never use `.unwrap()` or `.expect()` in `mden-core`, `mden-ui`, or `mden-export`; propagate errors via `thiserror` or `anyhow`.
+2. **Strict Separation:** Never import `gpui` inside `mden-core` or `mden-export`.
+3. **Byte-offset safety.** Validate UTF-8 byte ranges with `Rope::get_byte_slice` before converting them to character offsets for edits.
+4. **Implementation verification.** Run these checks for code changes once the Cargo workspace exists.
+   ```bash
+   cargo check --workspace
+   cargo test -p mden-core
+   cargo clippy --workspace -- -D warnings
+   ```
