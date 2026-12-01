@@ -17,5 +17,6 @@
 
 ## Vérification
 
+- Exécuter `cargo fmt --all` avant chaque commit.
 - Exécuter `cargo fmt --all -- --check`, `cargo check --workspace`, `cargo test --workspace` et `cargo clippy --workspace -- -D warnings` pour les modifications Rust.
 - Pour les interactions GPUI, exécuter les tests concernés avec `--ignored` sur une session graphique native.
