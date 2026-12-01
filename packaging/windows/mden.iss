@@ -1,0 +1,33 @@
+#ifndef MdenVersion
+  #error Provide MdenVersion with /DMdenVersion=<version>
+#endif
+
+[Setup]
+AppId=Mden.Markdown
+AppName=Mden
+AppVersion={#MdenVersion}
+DefaultDirName={localappdata}\Programs\Mden
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.22000
+ChangesAssociations=yes
+UninstallDisplayIcon={app}\mden.exe
+OutputDir=..\..\target\dist
+OutputBaseFilename=mden-{#MdenVersion}-windows-x64
+Compression=lzma2
+SolidCompression=yes
+
+[Files]
+Source: "..\..\target\release\mden.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Mden"; Filename: "{app}\mden.exe"
+
+[Registry]
+Root: HKA; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "Mden.Markdown"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "Mden.Markdown"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Mden.Markdown"; ValueType: string; ValueData: "Markdown document"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Mden.Markdown\DefaultIcon"; ValueType: string; ValueData: "{app}\mden.exe,0"
+Root: HKA; Subkey: "Software\Classes\Mden.Markdown\shell\open\command"; ValueType: string; ValueData: """{app}\mden.exe"" ""%1"""

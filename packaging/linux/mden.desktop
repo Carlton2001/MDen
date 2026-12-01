@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mden
+Comment=Read and edit Markdown
+Exec=mden %f
+TryExec=mden
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/markdown;

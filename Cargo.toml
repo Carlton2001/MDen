@@ -11,6 +11,7 @@ publish = false
 gpui = { git = "https://github.com/zed-industries/zed.git", rev = "9a1128236c49bf49e3e866be655f129838ab6e7c", default-features = false }
 gpui_platform = { git = "https://github.com/zed-industries/zed.git", rev = "9a1128236c49bf49e3e866be655f129838ab6e7c", default-features = false }
 mden-core = { path = "crates/mden-core" }
+mden-export = { path = "crates/mden-export" }
 mden-ui = { path = "crates/mden-ui" }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }
 regex = "1"

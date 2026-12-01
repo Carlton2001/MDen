@@ -4,16 +4,27 @@ use gpui::{
     AppContext, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
 use mden_core::Document;
+use mden_export::Format;
 use mden_ui::{Themes, WatchPaths, Workspace, bind_keys};
 
+mod activation;
+mod ipc;
 mod watch;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    let (document, folder) = match args.next() {
-        None => (None, None),
+    let path = match args.next() {
+        None => None,
         Some(flag) if flag == "--help" || flag == "-h" => {
-            println!("Usage: mden [<file.md>|<folder>]\n       mden --outline <file.md>");
+            println!(
+                "Usage: mden [<file.md>|<folder>]\n       mden --outline <file.md>\n       mden --export-html <file.md> <output.html>"
+            );
+            #[cfg(feature = "pdf-export")]
+            println!("       mden --export-pdf <file.md> <output.pdf>");
+            return Ok(());
+        }
+        Some(flag) if flag == "--version" || flag == "-V" => {
+            println!("{}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         Some(flag) if flag == "--outline" => {
@@ -24,20 +35,53 @@ fn main() -> Result<(), Box<dyn Error>> {
             print_outline(&load(path.into())?);
             return Ok(());
         }
+        Some(flag) if flag == "--export-html" || flag == "--export-pdf" => {
+            let format = if flag == "--export-html" {
+                Format::Html
+            } else {
+                #[cfg(feature = "pdf-export")]
+                {
+                    Format::Pdf
+                }
+                #[cfg(not(feature = "pdf-export"))]
+                {
+                    return Err("PDF support requires the pdf-export feature".into());
+                }
+            };
+            let source = args.next().ok_or("expected an input Markdown file")?;
+            let destination = args.next().ok_or("expected an output file")?;
+            if args.next().is_some() {
+                return Err("expected one input and one output file".into());
+            }
+            let source = dunce::canonicalize(source)?;
+            format.write(&load(source)?, &PathBuf::from(destination))?;
+            return Ok(());
+        }
         Some(path) => {
             if args.next().is_some() {
                 return Err("expected one Markdown file".into());
             }
-            let path = PathBuf::from(path);
-            if path.is_dir() {
-                (None, Some(path))
-            } else {
-                (Some(load(path)?), None)
-            }
+            Some(PathBuf::from(path))
         }
     };
+    let request = ipc::Request::new(
+        path,
+        if cfg!(target_os = "linux") {
+            env::var("XDG_ACTIVATION_TOKEN").ok()
+        } else {
+            None
+        },
+    )?;
+    let Some((_ipc_lifetime, requests)) = ipc::start(&request)? else {
+        return Ok(());
+    };
+    let (document, folder) = match request.path {
+        None => (None, None),
+        Some(path) if path.is_dir() => (None, Some(path)),
+        Some(path) => (Some(load(path)?), None),
+    };
     let themes = Themes::load()?;
-    launch(document, folder, themes)
+    launch(document, folder, themes, requests)
 }
 
 fn load(path: PathBuf) -> std::io::Result<Document> {
@@ -60,6 +104,7 @@ fn launch(
     document: Option<Document>,
     folder: Option<PathBuf>,
     themes: Themes,
+    requests: async_channel::Receiver<ipc::Request>,
 ) -> Result<(), Box<dyn Error>> {
     let result = Rc::new(RefCell::new(Ok(())));
     let launch_result = result.clone();
@@ -99,6 +144,23 @@ fn launch(
             })
         }) {
             Ok(window) => {
+                cx.spawn(async move |cx| {
+                    let activation = activation::Activation::default();
+                    while let Ok(request) = requests.recv().await {
+                        if window
+                            .update(cx, |workspace, window, cx| {
+                                if let Some(path) = request.path {
+                                    workspace.open_path(path, window, cx);
+                                }
+                                activation.activate(window, request.token);
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
                 cx.spawn(async move |cx| {
                     while let Ok(event) = events.recv().await {
                         if window

@@ -128,7 +128,7 @@ fn is_markdown(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
 }
 
-fn fuzzy_score(text: &str, query: &str) -> Option<i32> {
+pub(crate) fn fuzzy_score(text: &str, query: &str) -> Option<i32> {
     let mut remaining = query.chars();
     let mut wanted = remaining.next()?;
     let mut previous: Option<usize> = None;

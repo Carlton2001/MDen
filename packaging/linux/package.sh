@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$root"
+
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+cargo build --locked --release -p mden-app "$@"
+binary="$CARGO_TARGET_DIR/release/mden"
+version=$("$binary" --version)
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+
+install -Dm755 "$binary" "$stage/bin/mden"
+install -Dm644 packaging/linux/mden.desktop "$stage/share/applications/mden.desktop"
+install -Dm644 packaging/linux/mden-markdown.xml "$stage/share/mime/packages/mden-markdown.xml"
+mkdir -p target/dist
+archive="target/dist/mden-$version-linux-$(uname -m).tar.gz"
+tar -czf "$archive" -C "$stage" bin share
+printf '%s\n' "$archive"

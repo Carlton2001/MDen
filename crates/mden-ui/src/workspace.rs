@@ -22,6 +22,7 @@ use crate::{
 };
 
 mod disk;
+mod export;
 mod panels;
 #[cfg(test)]
 mod tests;
@@ -41,6 +42,7 @@ actions!(
         LivePreviewMode,
         ToggleSidebar,
         QuickOpen,
+        CommandPalette,
         NextTab,
         PreviousTab,
     ]
@@ -62,6 +64,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-4", LivePreviewMode, None),
         KeyBinding::new("ctrl-shift-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-p", QuickOpen, None),
+        KeyBinding::new("ctrl-shift-p", CommandPalette, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
     ]);
@@ -73,6 +76,12 @@ enum Mode {
     Source,
     Split,
     LivePreview,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Picker {
+    Files,
+    Commands,
 }
 
 #[derive(Clone, Copy)]
@@ -256,11 +265,13 @@ pub struct Workspace {
     index: FileIndex,
     collapsed: HashSet<PathBuf>,
     rows: Vec<FileRow>,
-    quick_open: bool,
+    picker: Option<Picker>,
     query: Entity<SourceEditor>,
     matches: Vec<usize>,
     match_index: usize,
     quick_scroll: ScrollHandle,
+    show_word_count: bool,
+    word_count: Option<(mden_core::DocumentId, u64, usize)>,
     _query_observer: Subscription,
 }
 
@@ -297,7 +308,7 @@ impl Workspace {
         );
         let query = cx.new(|cx| SourceEditor::query(themes.dark, cx));
         let query_observer = cx.observe(&query, |workspace, _, cx| {
-            if workspace.quick_open {
+            if workspace.picker.is_some() {
                 workspace.update_matches(cx);
             }
         });
@@ -343,11 +354,13 @@ impl Workspace {
             index: FileIndex::default(),
             collapsed: HashSet::new(),
             rows: Vec::new(),
-            quick_open: false,
+            picker: None,
             query,
             matches: Vec::new(),
             match_index: 0,
             quick_scroll: ScrollHandle::new(),
+            show_word_count: false,
+            word_count: None,
             _query_observer: query_observer,
         };
         if let Some(folder) = folder {
@@ -626,6 +639,17 @@ impl Workspace {
             .detach();
     }
 
+    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if path.is_dir() {
+            self.set_folder(path, cx);
+            self.sidebar = Sidebar::Files;
+            self.sidebar_open = true;
+            cx.notify();
+        } else {
+            self.open_file(path, window, cx);
+        }
+    }
+
     fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let path = dunce::canonicalize(&path).unwrap_or(path);
         if let Some(index) = self
@@ -678,7 +702,7 @@ impl Workspace {
                     Ok(index) => {
                         workspace.index = index;
                         workspace.rows = workspace.index.rows(&workspace.collapsed);
-                        if workspace.quick_open {
+                        if workspace.picker == Some(Picker::Files) {
                             workspace.update_matches(cx);
                         }
                     }

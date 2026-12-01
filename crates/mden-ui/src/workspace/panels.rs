@@ -5,13 +5,15 @@ use gpui::{
     MouseButton, ScrollEvent, Window, canvas, div, point, prelude::*, px, rgb,
 };
 use mden_core::{Document, LineEnding};
+use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{reader::reader, scroll};
+use crate::{files::fuzzy_score, reader::reader, scroll};
 
 use super::{
-    Close, CloseDocument, CreateDocument, LivePreviewMode, Mode, NextTab, OpenDocument, OpenFolder,
-    PreviousTab, QuickOpen, ReaderMode, SaveDocument, SaveDocumentAs, Sidebar, SourceMode,
-    SplitMode, ToggleSidebar, Workspace, button,
+    Close, CloseDocument, CommandPalette, CreateDocument, LivePreviewMode, Mode, NextTab,
+    OpenDocument, OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument,
+    SaveDocumentAs, Sidebar, SourceMode, SplitMode, ToggleSidebar, Workspace, button,
+    export::COMMANDS,
 };
 
 const TAB_WIDTH: f32 = 156.;
@@ -446,11 +448,18 @@ impl Workspace {
             self.choose_paths(true, true, window, cx);
             return;
         }
-        if !self.quick_open {
+        self.show_picker(Picker::Files, window, cx);
+    }
+
+    fn show_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open {
+            return;
+        }
+        if self.picker != Some(picker) {
             self.query.update(cx, |query, cx| {
                 query.set_document(Document::new("", None), cx)
             });
-            self.quick_open = true;
+            self.picker = Some(picker);
             self.update_matches(cx);
         }
         let focus = self.query.read(cx).focus_handle(cx);
@@ -460,19 +469,49 @@ impl Workspace {
 
     pub(super) fn update_matches(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).document().rope().to_string();
-        self.matches = self.index.search(&query);
+        self.matches = match self.picker {
+            Some(Picker::Files) => self.index.search(&query),
+            Some(Picker::Commands) => {
+                let query = query.trim().to_lowercase();
+                let mut matches: Vec<_> = COMMANDS
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, (name, _))| {
+                        if query.is_empty() {
+                            Some((0, index))
+                        } else {
+                            fuzzy_score(&name.to_lowercase(), &query).map(|score| (score, index))
+                        }
+                    })
+                    .collect();
+                matches.sort_by_key(|&(score, index)| (std::cmp::Reverse(score), index));
+                matches.into_iter().map(|(_, index)| index).collect()
+            }
+            None => Vec::new(),
+        };
         self.match_index = 0;
         self.quick_scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
 
     fn hide_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.quick_open = false;
+        self.picker = None;
         self.focus_panel(window, cx);
         cx.notify();
     }
 
     fn select_result(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker == Some(Picker::Commands) {
+            if let Some((_, command)) = self
+                .matches
+                .get(index)
+                .and_then(|index| COMMANDS.get(*index))
+            {
+                self.hide_quick_open(window, cx);
+                self.run_command(*command, window, cx);
+            }
+            return;
+        }
         let Some(path) = self
             .matches
             .get(index)
@@ -506,22 +545,26 @@ impl Workspace {
 
     fn quick_open(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
+        let commands = self.picker == Some(Picker::Commands);
         let mut results = div()
             .id("quick-results")
             .max_h(px(320.))
             .overflow_y_scroll()
             .track_scroll(&self.quick_scroll);
-        for (index, file) in self.matches.iter().enumerate() {
-            let path = &self.index.paths[*file];
-            let name = path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned();
-            let parent = path
-                .parent()
-                .map(|parent| parent.to_string_lossy().into_owned())
-                .unwrap_or_default();
+        for (index, result) in self.matches.iter().enumerate() {
+            let (name, parent) = if commands {
+                (COMMANDS[*result].0.to_owned(), None)
+            } else {
+                let path = &self.index.paths[*result];
+                (
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    path.parent()
+                        .map(|parent| parent.to_string_lossy().into_owned()),
+                )
+            };
             results =
                 results.child(
                     div()
@@ -542,14 +585,16 @@ impl Workspace {
                             this.select_result(index, window, cx)
                         }))
                         .child(div().min_w_0().truncate().child(name))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(rgb(theme.muted))
-                                .child(parent),
-                        ),
+                        .when_some(parent, |row, parent| {
+                            row.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(rgb(theme.muted))
+                                    .child(parent),
+                            )
+                        }),
                 );
         }
         if self.matches.is_empty() {
@@ -559,7 +604,9 @@ impl Workspace {
                     .py_2()
                     .text_xs()
                     .text_color(rgb(theme.muted))
-                    .child(if self.scanning {
+                    .child(if commands {
+                        "No matching commands"
+                    } else if self.scanning {
                         "Scanning files…"
                     } else {
                         "No matching Markdown files"
@@ -599,7 +646,11 @@ impl Workspace {
                             .pt_3()
                             .text_xs()
                             .text_color(rgb(theme.muted))
-                            .child("Quick Open · Type a file name or path"),
+                            .child(if commands {
+                                "Command Palette"
+                            } else {
+                                "Quick Open · Type a file name or path"
+                            }),
                     )
                     .child(
                         div()
@@ -787,7 +838,7 @@ impl Render for Workspace {
         let title = title(document);
         let dirty = document.is_dirty();
         let empty = document.rope().len_bytes() == 0 && document.path().is_none();
-        let status = (self.mode != Mode::Reader).then(|| {
+        let mut status = (self.mode != Mode::Reader).then(|| {
             let (line, col) = editor.position();
             let ending = match document.line_ending() {
                 LineEnding::Lf => "LF",
@@ -795,6 +846,23 @@ impl Render for Workspace {
             };
             format!("Ln {}, Col {} · UTF-8 · {ending}", line + 1, col + 1)
         });
+        if self.show_word_count {
+            let key = (document.id(), document.revision());
+            let count = self
+                .word_count
+                .filter(|&(id, revision, _)| (id, revision) == key)
+                .map(|(_, _, count)| count)
+                .unwrap_or_else(|| {
+                    let count = document.rope().to_string().unicode_words().count();
+                    self.word_count = Some((key.0, key.1, count));
+                    count
+                });
+            let words = format!("{count} words");
+            status = Some(match status {
+                Some(position) => format!("{position} · {words}"),
+                None => words,
+            });
+        }
         if self.shown_title != title {
             self.shown_title.clone_from(&title);
             window.set_window_title(&title);
@@ -810,7 +878,7 @@ impl Render for Workspace {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if this.mode == Mode::Reader
-                    && !this.quick_open
+                    && this.picker.is_none()
                     && key.modifiers.control
                     && !key.modifiers.alt
                     && matches!(key.key.as_str(), "z" | "y")
@@ -868,6 +936,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &QuickOpen, window, cx| this.show_quick_open(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
+                this.show_picker(Picker::Commands, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.sidebar_open = !this.sidebar_open;
                 cx.notify();
@@ -933,7 +1004,9 @@ impl Render for Workspace {
                     ),
             )
             .child(self.status_bar(status, cx))
-            .when(self.quick_open, |root| root.child(self.quick_open(cx)))
+            .when(self.picker.is_some(), |root| {
+                root.child(self.quick_open(cx))
+            })
     }
 }
 
