@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::{App, Bounds, Context, Window, WindowBounds, point, px, rems, size};
+use gpui::{App, Bounds, Context, ScrollHandle, Window, WindowBounds, point, px, rems, size};
 use mden_core::Document;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,7 @@ pub struct Session {
     mode: Mode,
     dark: bool,
     full_width: bool,
+    vertical_tabs: bool,
     split_ratio: f32,
     show_word_count: bool,
     folder: Option<SavedPath>,
@@ -46,6 +47,7 @@ impl Default for Session {
             mode: Mode::Reader,
             dark: true,
             full_width: false,
+            vertical_tabs: false,
             split_ratio: 0.5,
             show_word_count: false,
             folder: None,
@@ -236,6 +238,8 @@ impl Workspace {
         let Some(session) = session else { return };
         self.mode = session.mode;
         self.full_width = session.full_width;
+        self.vertical_tabs = session.vertical_tabs;
+        self.tab_scroll = ScrollHandle::new();
         self.split_ratio = if session.split_ratio.is_finite() {
             session.split_ratio.clamp(0.01, 0.99)
         } else {
@@ -306,8 +310,8 @@ impl Workspace {
         if !tabs.is_empty() {
             self.tabs = tabs;
             self.selected = selected;
-            self.reveal_tab(selected, window, cx);
         }
+        self.tab_scroll.scroll_to_item(self.selected);
         let caret_line = self.active().editor.read(cx).position().0;
         self.focus_panel_at(caret_line, window, cx);
         self.update_watch(cx);
@@ -369,6 +373,7 @@ impl Workspace {
             mode: self.mode,
             dark: self.dark,
             full_width: self.full_width,
+            vertical_tabs: self.vertical_tabs,
             split_ratio: self.split_ratio,
             show_word_count: self.show_word_count,
             folder: self.folder.as_deref().map(SavedPath::from),
@@ -398,6 +403,7 @@ mod tests {
         let expected_path = native.to_path_buf();
         let session = Session {
             full_width: true,
+            vertical_tabs: true,
             tabs: vec![
                 SavedTab {
                     path: Some(SavedPath::from(expected_path.as_path())),
@@ -414,6 +420,7 @@ mod tests {
         session.write(&path)?;
         let restored = Session::load(&path)?.ok_or("session was not saved")?;
         assert!(restored.full_width);
+        assert!(restored.vertical_tabs);
         assert_eq!(restored.tabs.len(), 2);
         let draft = restored.tabs[0].document()?;
         assert!(draft.is_dirty());
@@ -431,6 +438,13 @@ mod tests {
                 .tabs
                 .is_empty()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn older_sessions_use_horizontal_tabs() -> Result<(), toml::de::Error> {
+        let session: Session = toml::from_str("full_width = true")?;
+        assert!(!session.vertical_tabs);
         Ok(())
     }
 }

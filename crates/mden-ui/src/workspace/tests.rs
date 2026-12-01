@@ -11,6 +11,95 @@ use super::*;
 
 #[test]
 #[ignore = "requires a native display server"]
+fn switching_tab_layout_keeps_an_overflowing_selection_visible()
+-> Result<(), Box<dyn std::error::Error>> {
+    fn tab_is_visible(workspace: &Workspace) -> bool {
+        let scroll = &workspace.tab_scroll;
+        let viewport = scroll.bounds();
+        let offset = scroll.offset();
+        scroll
+            .bounds_for_item(workspace.selected)
+            .is_some_and(|tab| {
+                tab.left() + offset.x >= viewport.left() - px(1.)
+                    && tab.right() + offset.x <= viewport.right() + px(1.)
+                    && tab.top() + offset.y >= viewport.top() - px(1.)
+                    && tab.bottom() + offset.y <= viewport.bottom() + px(1.)
+            })
+    }
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    gpui_platform::application().run(move |cx| {
+        let bounds = WindowBounds::centered(None, size(px(480.), px(320.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            for index in 0..24 {
+                workspace.add_tab(
+                    Document::new(&format!("# Document {index}"), None),
+                    Mode::Reader,
+                    window,
+                    cx,
+                );
+            }
+            let selected = workspace.active().id();
+            let root = cx.entity();
+            workspace.run_command(export::Command::ToggleVerticalTabs, window, cx);
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    if let Err(message) = root.update(cx, |workspace, cx| {
+                        let offset = workspace.tab_scroll.offset();
+                        if workspace.active().id() != selected
+                            || offset.x != px(0.)
+                            || offset.y >= px(0.)
+                            || !tab_is_visible(workspace)
+                        {
+                            return Err("the selected tab was not revealed vertically");
+                        }
+                        workspace.toggle_vertical_tabs(cx);
+                        Ok(())
+                    }) {
+                        *finished.borrow_mut() = Err(message);
+                        cx.quit();
+                        return;
+                    }
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |_, cx| {
+                            let workspace = root.read(cx);
+                            let offset = workspace.tab_scroll.offset();
+                            *finished.borrow_mut() = if workspace.active().id() == selected
+                                && offset.x < px(0.)
+                                && offset.y == px(0.)
+                                && tab_is_visible(workspace)
+                            {
+                                Ok(())
+                            } else {
+                                Err("the selected tab was not revealed horizontally")
+                            };
+                            cx.quit();
+                        });
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dyn std::error::Error>>
 {
     let files = tempfile::tempdir()?;
@@ -73,6 +162,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                             workspace.open_file(second.clone(), window, cx);
                             workspace.toggle_full_width(cx);
                             workspace.toggle_theme(cx);
+                            workspace.toggle_vertical_tabs(cx);
                             workspace.split_ratio = 0.63;
                             workspace.show_word_count = true;
                             workspace.sidebar = Sidebar::Outline;
@@ -106,6 +196,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                             }
                             if workspace.dark
                                 || !workspace.full_width
+                                || !workspace.vertical_tabs
                                 || workspace.split_ratio != 0.63
                                 || !workspace.show_word_count
                                 || workspace.sidebar != Sidebar::Outline
@@ -130,6 +221,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                             {
                                 return Err("the unsaved draft or external change was lost".into());
                             }
+                            workspace.toggle_vertical_tabs(cx);
                             Ok(())
                         },
                     );

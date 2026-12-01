@@ -10,6 +10,7 @@ use super::{Mode, Workspace};
 pub(super) enum Command {
     Mode(Mode),
     Theme,
+    ToggleVerticalTabs,
     WordCount,
     Export(Format),
 }
@@ -23,6 +24,7 @@ pub(super) const COMMANDS: &[(&str, Command)] = &[
     ("Switch to Split", Command::Mode(Mode::Split)),
     ("Switch to Live Preview", Command::Mode(Mode::LivePreview)),
     ("Toggle theme", Command::Theme),
+    ("Toggle vertical tabs", Command::ToggleVerticalTabs),
     ("Toggle word count", Command::WordCount),
 ];
 
@@ -36,6 +38,7 @@ impl Workspace {
         match command {
             Command::Mode(mode) => self.change_mode(mode, window, cx),
             Command::Theme => self.toggle_theme(cx),
+            Command::ToggleVerticalTabs => self.toggle_vertical_tabs(cx),
             Command::WordCount => {
                 self.show_word_count = !self.show_word_count;
                 cx.notify();

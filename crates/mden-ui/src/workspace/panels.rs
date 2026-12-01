@@ -24,56 +24,35 @@ use super::{
 };
 
 const TAB_WIDTH: Rems = rems(9.75);
+const TAB_HEIGHT: Rems = rems(2.25);
 const SIDEBAR_ROW_HEIGHT: Rems = rems(1.625);
 
 impl Workspace {
-    pub(super) fn reveal_tab(&self, index: usize, window: &Window, _: &mut Context<Self>) {
-        let scroll = self.tab_scroll.clone();
-        window.on_next_frame(move |window, _| {
-            let width = scroll.bounds().size.width;
-            if width <= Pixels::ZERO {
-                return;
-            }
-            let tab_width = TAB_WIDTH.to_pixels(window.rem_size());
-            let left = tab_width * index;
-            let right = left + tab_width;
-            let offset = -scroll.offset().x;
-            let target = if left < offset {
-                left
-            } else if right > offset + width {
-                right - width
-            } else {
-                offset
-            };
-            if target != offset {
-                scroll.set_offset(point(-target.max(Pixels::ZERO), Pixels::ZERO));
-                window.refresh();
-            }
-        });
-    }
-
     fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
+        let vertical = self.vertical_tabs;
         let scroll = self.tab_scroll.clone();
         let mut tabs = div()
             .id("tabs")
             .flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_x_scroll()
+            .size_full()
             .track_scroll(&self.tab_scroll)
-            .on_scroll(cx.listener(move |_, event: &ScrollEvent, window, cx| {
-                let delta = event
-                    .delta
-                    .pixel_delta(rems(2.625).to_pixels(window.rem_size()));
-                if delta.x == Pixels::ZERO && delta.y != Pixels::ZERO {
-                    let offset = (scroll.offset().x + delta.y)
-                        .clamp(-scroll.max_offset().x.abs(), Pixels::ZERO);
-                    scroll.set_offset(point(offset, Pixels::ZERO));
-                    cx.notify();
-                }
-            }));
+            .when(vertical, |tabs| tabs.flex_col().overflow_y_scroll())
+            .when(!vertical, |tabs| {
+                tabs.overflow_x_scroll().on_scroll(cx.listener(
+                    move |_, event: &ScrollEvent, window, cx| {
+                        let delta = event
+                            .delta
+                            .pixel_delta(rems(2.625).to_pixels(window.rem_size()));
+                        if delta.x == Pixels::ZERO && delta.y != Pixels::ZERO {
+                            let offset = (scroll.offset().x + delta.y)
+                                .clamp(-scroll.max_offset().x.abs(), Pixels::ZERO);
+                            scroll.set_offset(point(offset, Pixels::ZERO));
+                            cx.notify();
+                        }
+                    },
+                ))
+            });
         for (index, tab) in self.tabs.iter().enumerate() {
             let id = tab.id();
             let document = tab.editor.read(cx).document();
@@ -85,10 +64,16 @@ impl Workspace {
                     .id(("tab", id))
                     .flex()
                     .items_center()
-                    .h_full()
-                    .w(TAB_WIDTH)
                     .flex_shrink_0()
-                    .border_r(RULE_WIDTH)
+                    .when(vertical, |tab| {
+                        tab.h(TAB_HEIGHT)
+                            .w_full()
+                            .pr(TRACK_WIDTH)
+                            .border_b(RULE_WIDTH)
+                    })
+                    .when(!vertical, |tab| {
+                        tab.h_full().w(TAB_WIDTH).border_r(RULE_WIDTH)
+                    })
                     .border_color(rgb(theme.border))
                     .when(active, |tab| tab.bg(rgb(theme.background)))
                     .hover(move |tab| {
@@ -145,16 +130,77 @@ impl Workspace {
                     ),
             );
         }
-        div()
+        let viewport = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(tabs)
+            .child(scrollbar(
+                if vertical {
+                    "vertical-tab-scrollbar"
+                } else {
+                    "horizontal-tab-scrollbar"
+                },
+                if vertical {
+                    Axis::Vertical
+                } else {
+                    Axis::Horizontal
+                },
+                ScrollTarget::Handle(self.tab_scroll.clone()),
+                theme,
+            ));
+        let toggle = button(
+            "toggle-vertical-tabs",
+            if vertical {
+                "Top tabs"
+            } else {
+                "Vertical tabs"
+            },
+            false,
+            theme,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_vertical_tabs(cx)));
+        let new_tab =
+            button("new-tab", "+", false, theme).on_click(cx.listener(|this, _, window, cx| {
+                this.add_tab(
+                    Document::new("", None),
+                    this.new_document_mode(),
+                    window,
+                    cx,
+                )
+            }));
+        let bar = div()
             .flex()
             .flex_shrink_0()
-            .h(rems(2.25))
+            .text_sm()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.surface));
+        if vertical {
+            return bar
+                .flex_col()
+                .w(gpui::relative(0.32))
+                .max_w(rems(12.5))
+                .h_full()
+                .border_r(RULE_WIDTH)
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .h(TAB_HEIGHT)
+                        .items_center()
+                        .justify_between()
+                        .border_b(RULE_WIDTH)
+                        .border_color(rgb(theme.border))
+                        .child(toggle)
+                        .child(new_tab),
+                )
+                .child(viewport);
+        }
+        bar.h(TAB_HEIGHT)
             .items_center()
             .w_full()
-            .text_sm()
             .border_b(RULE_WIDTH)
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.surface))
             .when(self.tabs.len() > 1, |row| {
                 row.child(
                     button("tabs-left", "‹", false, theme).on_click(
@@ -162,20 +208,7 @@ impl Workspace {
                     ),
                 )
             })
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(tabs)
-                    .child(scrollbar(
-                        "tab-scrollbar",
-                        Axis::Horizontal,
-                        ScrollTarget::Handle(self.tab_scroll.clone()),
-                        theme,
-                    )),
-            )
+            .child(viewport.h_full())
             .when(self.tabs.len() > 1, |row| {
                 row.child(
                     button("tabs-right", "›", false, theme).on_click(
@@ -183,16 +216,8 @@ impl Workspace {
                     ),
                 )
             })
-            .child(button("new-tab", "+", false, theme).on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.add_tab(
-                        Document::new("", None),
-                        this.new_document_mode(),
-                        window,
-                        cx,
-                    )
-                },
-            )))
+            .child(toggle)
+            .child(new_tab)
     }
 
     fn scroll_tabs(&self, direction: f32, window: &Window, cx: &mut Context<Self>) {
@@ -1015,7 +1040,7 @@ impl Render for Workspace {
                     || matches!(window.window_decorations(), Decorations::Client { .. }),
                 |root| root.child(self.title_bar(&title, dirty, window, cx)),
             )
-            .child(self.tab_bar(cx))
+            .when(!self.vertical_tabs, |root| root.child(self.tab_bar(cx)))
             .when_some(self.error.clone(), |root, message| {
                 root.child(
                     div()
@@ -1061,6 +1086,7 @@ impl Render for Workspace {
                     .w_full()
                     .overflow_hidden()
                     .when(self.sidebar_open, |pane| pane.child(self.sidebar(cx)))
+                    .when(self.vertical_tabs, |pane| pane.child(self.tab_bar(cx)))
                     .child(
                         div()
                             .flex_1()

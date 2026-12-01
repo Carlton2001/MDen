@@ -142,7 +142,7 @@ Users switch modes instantly via status bar pills or keyboard shortcuts (`Ctrl+1
 
 ### 5.2 Workspace Chrome
 * **Window title bar.** Give the title bar its own row, 40 logical pixels tall when drawn by Mden. It holds the active document name and system window controls. The full row outside the window buttons, including the title label, acts as a continuous drag area. Truncate long names so the window buttons stay visible. Use the platform's window move behavior and support double-click to maximize or restore where the platform supports it. When the compositor supplies server-side decorations, its title bar serves as this row.
-* **Document tabs.** Place tabs and their dirty indicators in a separate row below the title bar. Keep tab selection and close targets in this row, including when many tabs are open. The view mode selector lives in the status bar.
+* **Document tabs.** Place tabs and their dirty indicators in a separate row below the title bar by default. Allow switching to a scrollable vertical column to the left of the document from the tab bar or command palette. Restore the chosen layout with the session. Keep tab selection and close targets reachable when many tabs are open. The view mode selector lives in the status bar.
 * **Collapsible Left Sidebar (`Ctrl+Shift+B`).**
   * *Files Tab:* Filtered tree of `.md` / `.markdown` files when a folder is opened.
   * *Outline Tab:* Interactive `H1`–`H6` table of contents synced with the current viewport scroll position.

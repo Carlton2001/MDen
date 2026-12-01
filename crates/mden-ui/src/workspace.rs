@@ -245,6 +245,7 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     selected: usize,
     tab_scroll: ScrollHandle,
+    vertical_tabs: bool,
     focus: FocusHandle,
     mode: Mode,
     rem_size: Pixels,
@@ -339,6 +340,7 @@ impl Workspace {
             tabs: vec![tab],
             selected: 0,
             tab_scroll: ScrollHandle::new(),
+            vertical_tabs: false,
             focus,
             mode: Mode::Reader,
             rem_size: window.rem_size(),
@@ -491,9 +493,16 @@ impl Workspace {
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = index;
-        self.reveal_tab(index, window, cx);
+        self.tab_scroll.scroll_to_item(index);
         self.error = None;
         self.focus_panel(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_vertical_tabs(&mut self, cx: &mut Context<Self>) {
+        self.vertical_tabs = !self.vertical_tabs;
+        self.tab_scroll = ScrollHandle::new();
+        self.tab_scroll.scroll_to_item(self.selected);
         cx.notify();
     }
 
