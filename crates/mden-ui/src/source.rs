@@ -819,8 +819,9 @@ impl SourceEditor {
                     origin: point(bounds.left() + gutter, origin + line_height * row),
                     ends_at_wrap: segment.end < text.len(),
                     content: Self::shape(&text[segment], color, window),
-                    line_number: (row == start)
-                        .then(|| Self::shape(&(number + 1).to_string(), self.theme.muted, window)),
+                    line_number: (row == start).then(|| {
+                        Self::shape(&(number + 1).to_string(), self.theme.line_number, window)
+                    }),
                 });
             }
         }

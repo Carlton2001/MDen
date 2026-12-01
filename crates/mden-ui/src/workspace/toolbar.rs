@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, CursorStyle, Focusable, KeyDownEvent, Pixels, Window, anchored, canvas,
-    deferred, div, point, prelude::*, rems, rgb,
+    Bounds, Context, Focusable, KeyDownEvent, Pixels, Window, anchored, canvas, deferred, div,
+    point, prelude::*, rems, rgb,
 };
 
 use crate::{
@@ -164,7 +164,14 @@ impl Workspace {
                     .overflow_x_scroll()
                     .track_scroll(&self.markdown_toolbar_scroll)
                     .children(TOOLS.iter().map(|&(id, label, icon, action)| {
-                        icon.bar_button(id, label, false, false, theme)
+                        let shortcut = match action {
+                            Markdown::Inline(Inline::Bold) => Some("Ctrl+B"),
+                            Markdown::Inline(Inline::Italic) => Some("Ctrl+I"),
+                            Markdown::Inline(Inline::Code) => Some("Ctrl+E"),
+                            Markdown::Inline(Inline::Link) => Some("Ctrl+K"),
+                            _ => None,
+                        };
+                        icon.bar_button(id, (label, shortcut), false, false, theme)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.apply_markdown(action, window, cx);
                             }))
@@ -296,7 +303,6 @@ impl Workspace {
                                 theme.border
                             }))
                             .when(highlighted, |cell| cell.bg(rgb(theme.accent).opacity(0.25)))
-                            .cursor(CursorStyle::PointingHand)
                             .on_hover(cx.listener(move |this, hovered, _, cx| {
                                 if *hovered && this.table_grid.is_some() {
                                     this.table_grid = Some((column, row));

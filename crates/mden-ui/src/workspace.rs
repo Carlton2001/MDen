@@ -6,16 +6,16 @@ use std::{
 };
 
 use gpui::{
-    App, ClickEvent, Context, CursorStyle, Entity, EntityId, FocusHandle, Focusable, FontWeight,
-    KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, PathPromptOptions, Pixels,
-    PromptLevel, ScrollHandle, Stateful, Subscription, Window, WindowControlArea, actions, div,
-    prelude::*, rems, rgb,
+    App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyBinding,
+    ListAlignment, ListOffset, ListState, MouseButton, PathPromptOptions, Pixels, PromptLevel,
+    ScrollHandle, Stateful, Subscription, Window, WindowControlArea, actions, div, prelude::*,
+    rems, rgb,
 };
 use mden_core::Document;
 
 use crate::{
     assets,
-    dimensions::{LIST_OVERDRAW, RULE_WIDTH},
+    dimensions::{BAR_HEIGHT, LIST_OVERDRAW, RULE_WIDTH},
     files::{FileIndex, FileRow},
     icons::Icon,
     scroll::{self, BlockAnchor},
@@ -30,6 +30,7 @@ mod export;
 mod panels;
 mod session;
 mod split;
+mod tabs;
 #[cfg(test)]
 mod tests;
 mod toolbar;
@@ -249,6 +250,9 @@ pub struct Workspace {
     selected: usize,
     tab_scroll: ScrollHandle,
     vertical_tabs: bool,
+    tab_sidebar_width: f32,
+    tab_arrows: Rc<Cell<tabs::TabArrows>>,
+    tab_drag: Option<tabs::TabDrag>,
     focus: FocusHandle,
     mode: Mode,
     rem_size: Pixels,
@@ -267,7 +271,7 @@ pub struct Workspace {
     dark: bool,
     dialog_open: bool,
     drag_pending: bool,
-    shown_title: String,
+    tab_menu: Option<tabs::TabMenu>,
     error: Option<String>,
     watch: Option<WatchPaths>,
     sidebar: Sidebar,
@@ -354,6 +358,9 @@ impl Workspace {
             selected: 0,
             tab_scroll: ScrollHandle::new(),
             vertical_tabs: false,
+            tab_sidebar_width: tabs::DEFAULT_TAB_SIDEBAR_WIDTH,
+            tab_arrows: Default::default(),
+            tab_drag: None,
             focus,
             mode: Mode::Reader,
             rem_size: window.rem_size(),
@@ -372,7 +379,7 @@ impl Workspace {
             dark: true,
             dialog_open: false,
             drag_pending: false,
-            shown_title: String::new(),
+            tab_menu: None,
             error,
             watch,
             sidebar: Sidebar::Files,
@@ -513,8 +520,9 @@ impl Workspace {
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.table_grid = None;
+        self.tab_menu = None;
         self.selected = index;
-        self.tab_scroll.scroll_to_item(index);
+        self.reveal_selected_tab();
         self.error = None;
         self.focus_panel(window, cx);
         cx.notify();
@@ -522,8 +530,11 @@ impl Workspace {
 
     fn toggle_vertical_tabs(&mut self, cx: &mut Context<Self>) {
         self.vertical_tabs = !self.vertical_tabs;
+        self.tab_arrows.set(tabs::TabArrows::default());
+        self.tab_drag = None;
+        self.tab_menu = None;
         self.tab_scroll = ScrollHandle::new();
-        self.tab_scroll.scroll_to_item(self.selected);
+        self.reveal_selected_tab();
         cx.notify();
     }
 
@@ -825,17 +836,27 @@ impl Workspace {
     }
 
     fn save(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let menu = self.tab_menu.take();
+        if menu.is_some() {
+            cx.notify();
+        }
         if self.dialog_open {
             return;
         }
-        let id = self.active().id();
-        let path = self
-            .active()
-            .editor
-            .read(cx)
-            .document()
-            .path()
-            .map(Path::to_owned);
+        let tab = if let Some(menu) = menu {
+            let Some(tab) = self.tabs.iter().find(|tab| tab.id() == menu.id) else {
+                return;
+            };
+            tab
+        } else {
+            self.active()
+        };
+        let document = tab.editor.read(cx).document();
+        if menu.is_some() && !save_as && !document.is_dirty() {
+            return;
+        }
+        let id = tab.id();
+        let path = document.path().map(Path::to_owned);
         if !save_as && let Some(path) = path.clone() {
             self.save_to(id, path, cx);
             return;
@@ -962,8 +983,7 @@ impl Workspace {
 
     fn title_bar(
         &self,
-        title: &str,
-        dirty: bool,
+        custom_chrome: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -973,30 +993,25 @@ impl Workspace {
         let drag = div()
             .id("title-drag")
             .flex()
+            .items_center()
             .flex_1()
             .min_w_0()
             .h_full()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
-                    .truncate()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(title.to_owned()),
+                    .child(Icon::FileText.sized(theme.foreground, rems(1.)))
+                    .child("MDen"),
             )
-            .when(dirty, |row| {
-                row.child(
-                    div()
-                        .flex_shrink_0()
-                        .size(rems(0.375))
-                        .rounded(rems(0.1875))
-                        .bg(rgb(theme.accent)),
-                )
+            .when(custom_chrome, |row| {
+                row.window_control_area(WindowControlArea::Drag)
             })
-            .when(cfg!(target_os = "linux"), |row| {
+            .when(custom_chrome && cfg!(target_os = "linux"), |row| {
                 row.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, _| this.drag_pending = true),
@@ -1026,7 +1041,7 @@ impl Workspace {
         let chrome = div()
             .flex()
             .flex_shrink_0()
-            .h(rems(2.5))
+            .h(BAR_HEIGHT)
             .w_full()
             .items_center()
             .bg(rgb(theme.surface))
@@ -1034,21 +1049,24 @@ impl Workspace {
             .border_color(rgb(theme.border))
             .child(drag);
         chrome
-            .when(controls.minimize && window.is_minimizable(), |row| {
-                row.child(
-                    window_button(
-                        "minimize",
-                        Icon::Minus,
-                        "Minimize",
-                        WindowControlArea::Min,
-                        theme,
+            .when(
+                custom_chrome && controls.minimize && window.is_minimizable(),
+                |row| {
+                    row.child(
+                        window_button(
+                            "minimize",
+                            Icon::Minus,
+                            "Minimize",
+                            WindowControlArea::Min,
+                            theme,
+                        )
+                        .when(cfg!(target_os = "linux"), |button| {
+                            button.on_click(|_, window, _| window.minimize_window())
+                        }),
                     )
-                    .when(cfg!(target_os = "linux"), |button| {
-                        button.on_click(|_, window, _| window.minimize_window())
-                    }),
-                )
-            })
-            .when(maximize, |row| {
+                },
+            )
+            .when(custom_chrome && maximize, |row| {
                 row.child(
                     window_button(
                         "maximize",
@@ -1070,20 +1088,22 @@ impl Workspace {
                     }),
                 )
             })
-            .child(
-                window_button(
-                    "close",
-                    Icon::X,
-                    "Close window",
-                    WindowControlArea::Close,
-                    theme,
+            .when(custom_chrome, |row| {
+                row.child(
+                    window_button(
+                        "close",
+                        Icon::X,
+                        "Close window",
+                        WindowControlArea::Close,
+                        theme,
+                    )
+                    .when(cfg!(target_os = "linux"), |button| {
+                        button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.request_close(Close::Window, window, cx)
+                        }))
+                    }),
                 )
-                .when(cfg!(target_os = "linux"), |button| {
-                    button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.request_close(Close::Window, window, cx)
-                    }))
-                }),
-            )
+            })
     }
 }
 
@@ -1103,7 +1123,6 @@ fn button(
         .rounded_md()
         .px_3()
         .py_1()
-        .cursor(CursorStyle::PointingHand)
         .text_color(rgb(if selected {
             theme.accent
         } else {
@@ -1121,8 +1140,7 @@ fn window_button(
     area: WindowControlArea,
     theme: Palette,
 ) -> Stateful<gpui::Div> {
-    icon.button(id, label, false, false, theme)
-        .h_full()
+    icon.bar_button(id, label, false, false, theme)
         .w(rems(2.875))
         .window_control_area(area)
 }

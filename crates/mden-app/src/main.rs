@@ -131,7 +131,7 @@ fn launch(
             display_id,
             window_min_size: Some(minimum_window_size()),
             titlebar: Some(TitlebarOptions {
-                title: Some("Mden".into()),
+                title: Some("MDen".into()),
                 appears_transparent: true,
                 traffic_light_position: None,
             }),

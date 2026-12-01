@@ -4,9 +4,10 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, ClipboardItem, CursorStyle, Div, Entity, ExternalPaths, FontStyle, FontWeight,
-    HighlightStyle, ListState, ObjectFit, Pixels, Rems, SharedString, StyledText, Window, div, img,
-    list, prelude::*, rems, rgb,
+    AnyElement, App, BorderStyle, Bounds, ClipboardItem, CursorStyle, Div, Entity, ExternalPaths,
+    FontStyle, FontWeight, HighlightStyle, ListState, ObjectFit, Pixels, Rems, SharedString,
+    StyledText, TextLayout, Window, canvas, div, img, list, point, prelude::*, quad, rems, rgb,
+    size,
 };
 
 use mden_core::{BlockKind, BlockNode};
@@ -284,7 +285,7 @@ fn render_block(
     let mut lists = Vec::new();
     let mut images = Vec::new();
     let mut image = None;
-    for span in &block.events {
+    for (index, span) in block.events.iter().enumerate() {
         match &span.event {
             Event::Start(Tag::List(start)) => lists.push(*start),
             Event::End(TagEnd::List(_)) => {
@@ -294,22 +295,29 @@ fn render_block(
                 inline.line_break();
                 let indentation = "\u{2003}".repeat(lists.len().saturating_sub(1));
                 inline.push(&indentation, false);
+                let task = block.events[index + 1..]
+                    .iter()
+                    .find(|span| !matches!(span.event, Event::Start(Tag::Paragraph)))
+                    .is_some_and(|span| matches!(span.event, Event::TaskListMarker(_)));
                 if let Some(Some(number)) = lists.last_mut() {
-                    inline.push(&format!("{number}.  "), false);
+                    if !task {
+                        inline.push(&format!("{number}.  "), false);
+                    }
                     *number = number.saturating_add(1);
-                } else {
+                } else if !task {
                     inline.push("•  ", false);
                 }
             }
             Event::End(TagEnd::Item | TagEnd::Paragraph) => inline.line_break(),
             Event::TaskListMarker(checked) => {
                 let start = inline.text.len();
-                inline.push(if *checked { "☑  " } else { "☐  " }, false);
+                inline.push("\u{2003}", false);
                 inline.targets.push(Target {
                     text: start..inline.text.len(),
                     source: span.byte_range.clone(),
-                    task: true,
+                    task: Some(*checked),
                 });
+                inline.push("\u{00a0}", false);
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
                 image = Some((local_image(path, dest_url), String::new()));
@@ -373,7 +381,7 @@ fn render_block(
                 .child(label),
         );
     }
-    if !inline.text.trim().is_empty() {
+    if !inline.text.trim().is_empty() || !inline.targets.is_empty() {
         body = body.child(inline.interactive(("block-text", index), interaction));
     }
     for (location, alt) in images {
@@ -472,7 +480,7 @@ fn render_table(
 struct Target {
     text: Range<usize>,
     source: Range<usize>,
-    task: bool,
+    task: Option<bool>,
 }
 
 struct Inline {
@@ -562,7 +570,7 @@ impl Inline {
             self.targets.push(Target {
                 text: start..self.text.len(),
                 source: source.clone(),
-                task: false,
+                task: None,
             });
         }
     }
@@ -593,33 +601,57 @@ impl Inline {
         #[cfg(test)]
         let probe = paint_probe::targets(&layout, &self.targets);
         let interaction = interaction.clone();
-        let task_list = !interaction.live && self.targets.iter().any(|target| target.task);
+        let tasks: Vec<_> = self
+            .targets
+            .iter()
+            .filter_map(|target| Some((target.text.start, target.task?)))
+            .collect();
         let text = div()
             .id(id)
-            .when(task_list, |text| text.cursor(CursorStyle::PointingHand))
-            .child(text);
+            .relative()
+            .child(text)
+            .when(!tasks.is_empty(), |text| {
+                let layout = layout.clone();
+                let theme = self.theme;
+                text.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, cx| {
+                            for &(index, checked) in &tasks {
+                                if let Some(bounds) = checkbox_bounds(&layout, index, window) {
+                                    paint_checkbox(bounds, checked, theme, window, cx);
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            });
         #[cfg(test)]
-        let text = text.relative().child(probe);
+        let text = text.child(probe);
         text.on_click(move |event, window, cx| {
-            let Ok(index) = layout.index_for_position(event.position()) else {
-                return;
-            };
-            let Some(target) = self
-                .targets
-                .iter()
-                .find(|target| target.text.contains(&index))
-            else {
+            let position = event.position();
+            let index = layout.index_for_position(position).ok();
+            let Some(target) = self.targets.iter().find(|target| {
+                if target.task.is_some() {
+                    checkbox_bounds(&layout, target.text.start, window)
+                        .is_some_and(|bounds| bounds.contains(&position))
+                } else {
+                    index.is_some_and(|index| target.text.contains(&index))
+                }
+            }) else {
                 return;
             };
             interaction.editor.update(cx, |source, cx| {
                 if source.document().revision() != interaction.revision {
                     return;
                 }
-                if target.task {
+                if target.task.is_some() {
                     source.toggle_task(interaction.revision, target.source.clone(), window, cx);
                 } else {
                     let relative = if target.text.len() == target.source.len() {
-                        index - target.text.start
+                        index.unwrap_or(target.text.start) - target.text.start
                     } else {
                         0
                     };
@@ -629,6 +661,48 @@ impl Inline {
             });
         })
         .into_any_element()
+    }
+}
+
+fn checkbox_bounds(layout: &TextLayout, index: usize, window: &Window) -> Option<Bounds<Pixels>> {
+    let origin = layout.position_for_index(index)?;
+    let edge = rems(1.).to_pixels(window.rem_size());
+    Some(Bounds::new(
+        origin + point(Pixels::ZERO, (layout.line_height() - edge) / 2.),
+        size(edge, edge),
+    ))
+}
+
+fn paint_checkbox(
+    bounds: Bounds<Pixels>,
+    checked: bool,
+    theme: Palette,
+    window: &mut Window,
+    cx: &App,
+) {
+    let rem = window.rem_size();
+    let border = if checked { theme.accent } else { theme.muted };
+    let background = if checked { theme.accent } else { theme.surface };
+    window.paint_quad(quad(
+        bounds,
+        rems(0.25).to_pixels(rem),
+        rgb(background),
+        RULE_WIDTH.to_pixels(rem),
+        rgb(border),
+        BorderStyle::Solid,
+    ));
+    if checked {
+        let edge = rems(0.75).to_pixels(rem);
+        let offset = (bounds.size.width - edge) / 2.;
+        let mark = Bounds::new(bounds.origin + point(offset, offset), size(edge, edge));
+        let _ = window.paint_svg(
+            mark,
+            Icon::Check.path().into(),
+            None,
+            gpui::TransformationMatrix::default(),
+            rgb(theme.background).into(),
+            cx,
+        );
     }
 }
 

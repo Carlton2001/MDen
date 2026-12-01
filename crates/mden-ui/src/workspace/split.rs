@@ -12,7 +12,10 @@ use gpui::{
 
 use crate::{dimensions::RULE_WIDTH, theme::Palette};
 
-use super::Workspace;
+use super::{
+    Workspace,
+    tabs::{MAX_TAB_SIDEBAR_FRACTION, MIN_TAB_SIDEBAR_WIDTH},
+};
 
 const HOVER_DELAY: Duration = Duration::from_millis(250);
 
@@ -23,26 +26,42 @@ struct Pointer {
 }
 
 #[derive(IntoElement)]
-pub(super) struct SplitDivider {
+pub(super) struct Divider {
     pub owner: WeakEntity<Workspace>,
-    pub ratio: f32,
+    pub position: DividerPosition,
     pub theme: Palette,
 }
 
-impl RenderOnce for SplitDivider {
+#[derive(Clone, Copy)]
+pub(super) enum DividerPosition {
+    Split(f32),
+    Tabs(f32),
+}
+
+impl RenderOnce for Divider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pointer = window
-            .use_keyed_state("split-divider", cx, |_, _| Rc::new(Pointer::default()))
-            .read(cx)
-            .clone();
         let Self {
             owner,
-            ratio,
+            position,
             theme,
         } = self;
+        let key = match position {
+            DividerPosition::Split(_) => "split-divider",
+            DividerPosition::Tabs(_) => "tabs-divider",
+        };
+        let pointer = window
+            .use_keyed_state(key, cx, |_, _| Rc::new(Pointer::default()))
+            .read(cx)
+            .clone();
         canvas(
             move |area, window, _| {
-                let center = area.left() + area.size.width * ratio;
+                let width = match position {
+                    DividerPosition::Split(ratio) => area.size.width * ratio,
+                    DividerPosition::Tabs(width) => rems(width)
+                        .to_pixels(window.rem_size())
+                        .min(area.size.width * MAX_TAB_SIDEBAR_FRACTION),
+                };
+                let center = area.left() + width;
                 let hit_width = rems(0.4375).to_pixels(window.rem_size());
                 let bounds = Bounds::new(
                     point(center - hit_width / 2., area.top()),
@@ -84,11 +103,28 @@ impl RenderOnce for SplitDivider {
                     if let Some(grab) = mover.grab.get() {
                         if event.dragging() && area.size.width > Pixels::ZERO {
                             let left = event.position.x - area.left() - grab;
-                            let minimum = (rems(9.375).to_pixels(window.rem_size())
-                                / area.size.width)
-                                .min(0.35);
-                            let ratio = (left / area.size.width).clamp(minimum, 1. - minimum);
-                            set_ratio(&move_owner, ratio, cx);
+                            match position {
+                                DividerPosition::Split(_) => {
+                                    let minimum = (rems(9.375).to_pixels(window.rem_size())
+                                        / area.size.width)
+                                        .min(0.35);
+                                    let ratio =
+                                        (left / area.size.width).clamp(minimum, 1. - minimum);
+                                    set_ratio(&move_owner, ratio, cx);
+                                }
+                                DividerPosition::Tabs(_) => {
+                                    let maximum = area.size.width * MAX_TAB_SIDEBAR_FRACTION
+                                        / window.rem_size();
+                                    let width = (left / window.rem_size())
+                                        .clamp(MIN_TAB_SIDEBAR_WIDTH.min(maximum), maximum);
+                                    let _ = move_owner.update(cx, |workspace, cx| {
+                                        if workspace.tab_sidebar_width != width {
+                                            workspace.tab_sidebar_width = width;
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            }
                             cx.stop_propagation();
                         } else {
                             mover.grab.set(None);
@@ -134,7 +170,14 @@ impl RenderOnce for SplitDivider {
                     }
                     if event.click_count == 2 {
                         pointer.grab.set(None);
-                        set_ratio(&owner, 0.5, cx);
+                        match position {
+                            DividerPosition::Split(_) => set_ratio(&owner, 0.5, cx),
+                            DividerPosition::Tabs(_) => {
+                                let _ = owner.update(cx, |workspace, cx| {
+                                    workspace.fit_tab_sidebar(window, cx)
+                                });
+                            }
+                        }
                     } else {
                         pointer.grab.set(Some(event.position.x - center));
                     }

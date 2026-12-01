@@ -16,7 +16,10 @@ use crate::{
     scroll,
 };
 
-use super::{Mode, Sidebar, Tab, Workspace};
+use super::{
+    Mode, Sidebar, Tab, Workspace,
+    tabs::{DEFAULT_TAB_SIDEBAR_WIDTH, MIN_TAB_SIDEBAR_WIDTH},
+};
 
 pub fn session_path() -> Option<PathBuf> {
     assets::config_directory().map(|directory| directory.join("session.toml"))
@@ -30,6 +33,7 @@ pub struct Session {
     dark: bool,
     full_width: bool,
     vertical_tabs: bool,
+    tab_sidebar_width: f32,
     markdown_toolbar: bool,
     split_ratio: f32,
     split_reversed: bool,
@@ -50,6 +54,7 @@ impl Default for Session {
             dark: true,
             full_width: false,
             vertical_tabs: false,
+            tab_sidebar_width: DEFAULT_TAB_SIDEBAR_WIDTH,
             markdown_toolbar: true,
             split_ratio: 0.5,
             split_reversed: false,
@@ -243,6 +248,11 @@ impl Workspace {
         self.mode = session.mode;
         self.full_width = session.full_width;
         self.vertical_tabs = session.vertical_tabs;
+        self.tab_sidebar_width = if session.tab_sidebar_width.is_finite() {
+            session.tab_sidebar_width.max(MIN_TAB_SIDEBAR_WIDTH)
+        } else {
+            DEFAULT_TAB_SIDEBAR_WIDTH
+        };
         self.markdown_toolbar = session.markdown_toolbar;
         self.tab_scroll = ScrollHandle::new();
         self.split_ratio = if session.split_ratio.is_finite() {
@@ -317,7 +327,7 @@ impl Workspace {
             self.tabs = tabs;
             self.selected = selected;
         }
-        self.tab_scroll.scroll_to_item(self.selected);
+        self.reveal_selected_tab();
         let caret_line = self.active().editor.read(cx).position().0;
         self.focus_panel_at(caret_line, window, cx);
         self.update_watch(cx);
@@ -380,6 +390,7 @@ impl Workspace {
             dark: self.dark,
             full_width: self.full_width,
             vertical_tabs: self.vertical_tabs,
+            tab_sidebar_width: self.tab_sidebar_width,
             markdown_toolbar: self.markdown_toolbar,
             split_ratio: self.split_ratio,
             split_reversed: self.split_reversed,
@@ -412,6 +423,7 @@ mod tests {
         let session = Session {
             full_width: true,
             vertical_tabs: true,
+            tab_sidebar_width: 17.5,
             markdown_toolbar: false,
             split_reversed: true,
             tabs: vec![
@@ -431,6 +443,7 @@ mod tests {
         let restored = Session::load(&path)?.ok_or("session was not saved")?;
         assert!(restored.full_width);
         assert!(restored.vertical_tabs);
+        assert_eq!(restored.tab_sidebar_width, 17.5);
         assert!(!restored.markdown_toolbar);
         assert!(restored.split_reversed);
         assert_eq!(restored.tabs.len(), 2);
@@ -457,6 +470,7 @@ mod tests {
     fn older_sessions_use_default_layout() -> Result<(), toml::de::Error> {
         let session: Session = toml::from_str("full_width = true")?;
         assert!(!session.vertical_tabs);
+        assert_eq!(session.tab_sidebar_width, DEFAULT_TAB_SIDEBAR_WIDTH);
         assert!(session.markdown_toolbar);
         assert!(!session.split_reversed);
         Ok(())

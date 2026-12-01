@@ -1015,3 +1015,255 @@ fn swapping_split_panes_also_reorders_the_status_bar_modes()
     });
     outcome.replace(Ok(())).map_err(Into::into)
 }
+
+#[test]
+#[ignore = "requires a native display server"]
+fn tabs_can_be_reordered_and_the_vertical_sidebar_fits_its_labels()
+-> Result<(), Box<dyn std::error::Error>> {
+    fn drag(from: Point<Pixels>, to: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: from,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: to,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    }
+
+    fn tab_point(workspace: &Workspace, index: usize) -> Point<Pixels> {
+        workspace
+            .tab_scroll
+            .bounds_for_item(index)
+            .unwrap()
+            .center()
+            + workspace.tab_scroll.offset()
+    }
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let bounds = WindowBounds::centered(None, size(px(720.), px(480.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.add_tab(Document::new("# First", None), Mode::Reader, window, cx);
+            let first = workspace.active().id();
+            workspace.add_tab(
+                Document::new(
+                    "# Second",
+                    Some(PathBuf::from("a long name for a Markdown document.md")),
+                ),
+                Mode::Reader,
+                window,
+                cx,
+            );
+            let second = workspace.active().id();
+            let root = cx.entity();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    let workspace = root.read(cx);
+                    let Some(add) = workspace.tab_scroll.bounds_for_item(2) else {
+                        *finished.borrow_mut() =
+                            Err("the New tab button was outside the tab strip");
+                        cx.quit();
+                        return;
+                    };
+                    let prior = workspace.tab_scroll.bounds_for_item(1).unwrap();
+                    if (add.left() - prior.right()).abs() > px(1.) {
+                        *finished.borrow_mut() =
+                            Err("the New tab button did not follow the last tab");
+                        cx.quit();
+                        return;
+                    }
+                    let from = tab_point(workspace, 0);
+                    let to = tab_point(workspace, 1) + gpui::point(px(10.), Pixels::ZERO);
+                    drag(from, to, window, cx);
+                    if root.read(cx).tabs[1].id() != first || root.read(cx).active().id() != second
+                    {
+                        *finished.borrow_mut() =
+                            Err("the horizontal drag failed to reorder the tabs");
+                        cx.quit();
+                        return;
+                    }
+                    root.update(cx, Workspace::toggle_vertical_tabs);
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |window, cx| {
+                            let workspace = root.read(cx);
+                            let from = tab_point(workspace, 1);
+                            let to = tab_point(workspace, 0) - gpui::point(Pixels::ZERO, px(10.));
+                            let viewport = workspace.tab_scroll.bounds();
+                            let center = gpui::point(viewport.right(), viewport.center().y);
+                            let initial = workspace.tab_sidebar_width;
+                            drag(from, to, window, cx);
+                            if root.read(cx).tabs[0].id() != first
+                                || root.read(cx).active().id() != second
+                            {
+                                *finished.borrow_mut() =
+                                    Err("the vertical drag failed to reorder the tabs");
+                                cx.quit();
+                                return;
+                            }
+                            drag(
+                                center,
+                                center + gpui::point(px(32.), Pixels::ZERO),
+                                window,
+                                cx,
+                            );
+                            if root.read(cx).tab_sidebar_width <= initial {
+                                *finished.borrow_mut() =
+                                    Err("dragging the divider did not resize the sidebar");
+                                cx.quit();
+                                return;
+                            }
+                            window.on_next_frame(move |window, _| {
+                                window.on_next_frame(move |window, cx| {
+                                    let workspace = root.read(cx);
+                                    let expanded = workspace.tab_sidebar_width;
+                                    let viewport = workspace.tab_scroll.bounds();
+                                    let position =
+                                        gpui::point(viewport.right(), viewport.center().y);
+                                    window.dispatch_event(
+                                        PlatformInput::MouseDown(MouseDownEvent {
+                                            position,
+                                            button: MouseButton::Left,
+                                            click_count: 2,
+                                            ..Default::default()
+                                        }),
+                                        cx,
+                                    );
+                                    let fitted = root.read(cx).tab_sidebar_width;
+                                    *finished.borrow_mut() = if fitted > expanded {
+                                        Ok(())
+                                    } else {
+                                        Err("double-click did not fit the longest tab label")
+                                    };
+                                    cx.quit();
+                                });
+                            });
+                        });
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_tab_menu_saves_its_document_only_when_dirty() -> Result<(), Box<dyn std::error::Error>> {
+    fn after_layout(window: &Window, run: impl FnOnce(&mut Window, &mut App) + 'static) {
+        window.on_next_frame(move |window, _| window.on_next_frame(run));
+    }
+
+    let themes = Themes::load()?;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("draft.md");
+    let clean_path = directory.path().join("clean.md");
+    fs::write(&path, "original\r\n")?;
+    fs::write(&clean_path, "clean\r\n")?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let document = Document::from_draft("edited\r\n", "original\r\n", Some(path.clone()));
+        let clean = Document::new("clean\r\n", Some(clean_path));
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                let mut workspace = Workspace::new(None, None, themes, None, window, cx);
+                workspace.add_tab(document, Mode::Reader, window, cx);
+                workspace.add_tab(clean, Mode::Reader, window, cx);
+                workspace
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            after_layout(window, move |window, cx| {
+                let workspace = root.read(cx);
+                let scroll = &workspace.tab_scroll;
+                let top = window.client_inset().unwrap_or_default();
+                if (scroll.bounds().top() - top - BAR_HEIGHT.to_pixels(window.rem_size())).abs() > px(1.) {
+                    *finished.borrow_mut() = Err("the title bar did not use the shared bar height");
+                    cx.quit();
+                    return;
+                }
+                let dirty = workspace.tabs[0].id();
+                let active = workspace.active().id();
+                let dirty_position = scroll.bounds_for_item(0).unwrap().center();
+                let clean_position = scroll.bounds_for_item(1).unwrap().center();
+                click_at(clean_position, MouseButton::Right, window, cx);
+                if root.read(cx).tab_menu.is_none_or(|menu| menu.id != active) {
+                    *finished.borrow_mut() = Err("right-click did not open the clean tab menu");
+                    cx.quit();
+                    return;
+                }
+                after_layout(window, move |window, cx| {
+                    let first_item = gpui::point(px(22.), px(16.));
+                    click_at(clean_position + first_item, MouseButton::Left, window, cx);
+                    if root.read(cx).tab_menu.is_none_or(|menu| menu.id != active) {
+                        *finished.borrow_mut() = Err("Save was interactive for a clean document");
+                        cx.quit();
+                        return;
+                    }
+                    click_at(dirty_position, MouseButton::Right, window, cx);
+                    if root.read(cx).tab_menu.is_none_or(|menu| menu.id != dirty)
+                        || root.read(cx).active().id() != active
+                    {
+                        *finished.borrow_mut() = Err("right-click did not target the inactive dirty tab");
+                        cx.quit();
+                        return;
+                    }
+                    after_layout(window, move |window, cx| {
+                        click_at(dirty_position + first_item, MouseButton::Left, window, cx);
+                        let workspace = root.read(cx);
+                        *finished.borrow_mut() = if workspace.tab_menu.is_none()
+                            && workspace.active().id() == active
+                            && !workspace.tabs[0].editor.read(cx).document().is_dirty()
+                            && fs::read(&path).is_ok_and(|bytes| bytes == b"edited\r\n")
+                        {
+                            Ok(())
+                        } else {
+                            Err("Save did not write the clicked tab’s draft with its original line endings")
+                        };
+                        cx.quit();
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}

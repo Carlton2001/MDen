@@ -5,6 +5,7 @@ active_line = 0x202631
 border = 0x333b49
 foreground = 0xe7ebf2
 muted = 0xa2adbe
+line_number = 0x737f90
 accent = 0x9abff9
 selection = 0x344c6b
 danger = 0xff9b9b

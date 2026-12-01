@@ -9,6 +9,7 @@ pub(crate) struct Palette {
     pub border: u32,
     pub foreground: u32,
     pub muted: u32,
+    pub line_number: u32,
     pub accent: u32,
     pub selection: u32,
     pub danger: u32,

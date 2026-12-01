@@ -5,9 +5,8 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AssetSource, Bounds, Context, CursorStyle, Div, Pixels, Rems, Render, Role,
-    SharedString, Stateful, Svg, Window, anchored, canvas, div, point, prelude::*, px, rems, rgb,
-    svg,
+    Anchor, AssetSource, Bounds, Context, Div, Pixels, Rems, Render, Role, SharedString, Stateful,
+    Svg, Window, anchored, canvas, div, point, prelude::*, px, rems, rgb, svg,
 };
 
 use crate::{
@@ -26,7 +25,7 @@ macro_rules! lucide_icons {
         }
 
         impl Icon {
-            fn path(self) -> &'static str {
+            pub(crate) fn path(self) -> &'static str {
                 match self {
                     $(Self::$icon => concat!("icons/lucide/", $file, ".svg")),+
                 }
@@ -61,6 +60,7 @@ lucide_icons! {
     ChevronDown => "chevron-down",
     ChevronLeft => "chevron-left",
     ChevronRight => "chevron-right",
+    Check => "check",
     Code => "code",
     CodeXml => "code-xml",
     Columns => "columns-2",
@@ -105,7 +105,7 @@ impl Icon {
         self.sized(color, rems(0.9375))
     }
 
-    fn sized(self, color: u32, size: Rems) -> Svg {
+    pub(crate) fn sized(self, color: u32, size: Rems) -> Svg {
         svg()
             .path(self.path())
             .size(size)
@@ -116,7 +116,7 @@ impl Icon {
     pub fn button(
         self,
         id: &'static str,
-        label: &'static str,
+        label: impl Into<ControlLabel>,
         show_label: bool,
         selected: bool,
         theme: Palette,
@@ -131,7 +131,7 @@ impl Icon {
     pub fn bar_button(
         self,
         id: &'static str,
-        label: &'static str,
+        label: impl Into<ControlLabel>,
         show_label: bool,
         selected: bool,
         theme: Palette,
@@ -145,12 +145,13 @@ impl Icon {
     fn control(
         self,
         id: &'static str,
-        label: &'static str,
+        label: impl Into<ControlLabel>,
         show_label: bool,
         selected: bool,
         theme: Palette,
         icon_size: Rems,
     ) -> Stateful<Div> {
+        let ControlLabel { label, shortcut } = label.into();
         let color = if selected {
             theme.accent
         } else {
@@ -165,19 +166,52 @@ impl Icon {
             .items_center()
             .justify_center()
             .gap_1()
-            .cursor(CursorStyle::PointingHand)
             .text_color(rgb(color))
             .when(selected, |button| button.bg(rgb(theme.raised)))
             .hover(move |button| button.bg(rgb(theme.raised)))
             .child(self.sized(color, icon_size))
             .when(show_label, |button| button.child(label))
-            .when(!show_label, |button| attach_tooltip(button, label, theme))
+            .when(!show_label || shortcut.is_some(), |button| {
+                attach_tooltip(button, label, shortcut, theme)
+            })
+    }
+}
+
+pub(crate) struct ControlLabel {
+    label: &'static str,
+    shortcut: Option<&'static str>,
+}
+
+impl From<&'static str> for ControlLabel {
+    fn from(label: &'static str) -> Self {
+        Self {
+            label,
+            shortcut: None,
+        }
+    }
+}
+
+impl From<(&'static str, &'static str)> for ControlLabel {
+    fn from((label, shortcut): (&'static str, &'static str)) -> Self {
+        (label, Some(shortcut)).into()
+    }
+}
+
+impl From<(&'static str, Option<&'static str>)> for ControlLabel {
+    fn from((label, shortcut): (&'static str, Option<&'static str>)) -> Self {
+        Self { label, shortcut }
     }
 }
 
 type TooltipAnchor = Rc<Cell<Bounds<Pixels>>>;
 
-fn attach_tooltip(button: Stateful<Div>, label: &'static str, theme: Palette) -> Stateful<Div> {
+pub(crate) fn attach_tooltip(
+    button: Stateful<Div>,
+    label: impl Into<SharedString>,
+    shortcut: Option<&'static str>,
+    theme: Palette,
+) -> Stateful<Div> {
+    let label = label.into();
     let anchor = Rc::new(OnceCell::<TooltipAnchor>::new());
     let measured = anchor.clone();
     button
@@ -204,7 +238,8 @@ fn attach_tooltip(button: Stateful<Div>, label: &'static str, theme: Palette) ->
         )
         .tooltip(move |_, cx| {
             cx.new(|_| IconTooltip {
-                label,
+                label: label.clone(),
+                shortcut,
                 theme,
                 anchor: anchor.clone(),
             })
@@ -213,23 +248,45 @@ fn attach_tooltip(button: Stateful<Div>, label: &'static str, theme: Palette) ->
 }
 
 struct IconTooltip {
-    label: &'static str,
+    label: SharedString,
+    shortcut: Option<&'static str>,
     theme: Palette,
     anchor: Rc<OnceCell<TooltipAnchor>>,
 }
 
 impl Render for IconTooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let content = div()
             .rounded_md()
             .border(RULE_WIDTH)
             .border_color(rgb(self.theme.border))
             .bg(rgb(self.theme.surface))
             .text_color(rgb(self.theme.foreground))
-            .text_xs()
+            .flex()
+            .items_baseline()
+            .gap(rems(0.75))
+            .max_w(
+                (window.viewport_size().width - px(16.))
+                    .min(rems(36.).to_pixels(window.rem_size())),
+            )
             .px_2()
             .py_1()
-            .child(self.label);
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(rems(0.8125))
+                    .child(self.label.clone()),
+            )
+            .when_some(self.shortcut, |row, shortcut| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .text_color(rgb(self.theme.muted))
+                        .child(shortcut),
+                )
+            });
         #[cfg(test)]
         let content = div().relative().child(content).child(
             canvas(
@@ -342,7 +399,7 @@ mod tests {
                                         && (bounds.top() - (top + button_size + px(4.))).abs() <= px(1.)
                                 });
                                 if positioned {
-                                    move_pointer(point(x + px(3.), bottom - px(3.)), window, cx);
+                                    move_pointer(point(x + px(3.), (top + bottom) / 2.), window, cx);
                                 } else {
                                     *finished.borrow_mut() = Err("the tooltip was not centered beneath the first control");
                                     cx.quit();
@@ -352,6 +409,11 @@ mod tests {
                             if !matches!(advance, Ok(true)) {
                                 return;
                             }
+                            cx.background_executor().timer(Duration::from_millis(100)).await;
+                            let _ = cx.update(|window, cx| {
+                                TOOLTIP_BOUNDS.set(None);
+                                move_pointer(point(x + px(3.), bottom - px(3.)), window, cx);
+                            });
                             cx.background_executor().timer(Duration::from_millis(650)).await;
                             let _ = cx.update(|_, cx| {
                                 let positioned = TOOLTIP_BOUNDS.take().is_some_and(|bounds| {

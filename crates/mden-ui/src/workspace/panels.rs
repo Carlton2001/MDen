@@ -1,9 +1,8 @@
-use std::{path::Path, rc::Rc};
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Decorations, EntityId, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, Pixels, Point, Rems, ScrollEvent, Window, canvas, div, point, prelude::*, rems,
-    rgb,
+    AnyElement, Context, Decorations, EntityId, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    Pixels, Point, Rems, Window, canvas, div, point, prelude::*, rems, rgb,
 };
 use mden_core::{Document, LineEnding};
 use unicode_segmentation::UnicodeSegmentation;
@@ -21,225 +20,13 @@ use super::{
     Close, CloseDocument, CommandPalette, CreateDocument, LivePreviewMode, Mode, NextTab,
     OpenDocument, OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument,
     SaveDocumentAs, Sidebar, SourceMode, SplitMode, ToggleSidebar, Workspace, button,
-    export::COMMANDS, split::SplitDivider,
+    export::COMMANDS,
+    split::{Divider, DividerPosition},
 };
 
-const TAB_WIDTH: Rems = rems(9.75);
 const SIDEBAR_ROW_HEIGHT: Rems = rems(1.625);
 
 impl Workspace {
-    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.palette();
-        let vertical = self.vertical_tabs;
-        let scroll = self.tab_scroll.clone();
-        let mut tabs = div()
-            .id("tabs")
-            .flex()
-            .size_full()
-            .track_scroll(&self.tab_scroll)
-            .when(vertical, |tabs| tabs.flex_col().overflow_y_scroll())
-            .when(!vertical, |tabs| {
-                tabs.overflow_x_scroll().on_scroll(cx.listener(
-                    move |_, event: &ScrollEvent, window, cx| {
-                        let delta = event
-                            .delta
-                            .pixel_delta(rems(2.625).to_pixels(window.rem_size()));
-                        if delta.x == Pixels::ZERO && delta.y != Pixels::ZERO {
-                            let offset = (scroll.offset().x + delta.y)
-                                .clamp(-scroll.max_offset().x.abs(), Pixels::ZERO);
-                            scroll.set_offset(point(offset, Pixels::ZERO));
-                            cx.notify();
-                        }
-                    },
-                ))
-            });
-        for (index, tab) in self.tabs.iter().enumerate() {
-            let id = tab.id();
-            let document = tab.editor.read(cx).document();
-            let dirty = document.is_dirty();
-            let active = index == self.selected;
-            let title = title(document);
-            tabs = tabs.child(
-                div()
-                    .id(("tab", id))
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .when(vertical, |tab| {
-                        tab.h(BAR_HEIGHT)
-                            .w_full()
-                            .pr(TRACK_WIDTH)
-                            .border_b(RULE_WIDTH)
-                    })
-                    .when(!vertical, |tab| {
-                        tab.h_full().w(TAB_WIDTH).border_r(RULE_WIDTH)
-                    })
-                    .border_color(rgb(theme.border))
-                    .when(active, |tab| tab.bg(rgb(theme.background)))
-                    .hover(move |tab| {
-                        tab.bg(rgb(if active {
-                            theme.background
-                        } else {
-                            theme.raised
-                        }))
-                    })
-                    .on_aux_click(
-                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                            if event.is_middle_click() {
-                                this.request_close(Close::Tab(id), window, cx);
-                                cx.stop_propagation();
-                            }
-                        }),
-                    )
-                    .child(
-                        div()
-                            .id("select")
-                            .flex()
-                            .min_w_0()
-                            .flex_1()
-                            .h_full()
-                            .items_center()
-                            .gap_2()
-                            .pl_3()
-                            .pr_1()
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(index) = this.tabs.iter().position(|tab| tab.id() == id)
-                                {
-                                    this.select_tab(index, window, cx);
-                                }
-                            }))
-                            .child(div().truncate().child(title))
-                            .when(dirty, |tab| {
-                                tab.child(
-                                    div()
-                                        .size(rems(0.375))
-                                        .flex_shrink_0()
-                                        .rounded(rems(0.1875))
-                                        .bg(rgb(theme.accent)),
-                                )
-                            }),
-                    )
-                    .child(
-                        Icon::X
-                            .bar_button("close-tab", "Close tab", false, false, theme)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.request_close(Close::Tab(id), window, cx)
-                            })),
-                    ),
-            );
-        }
-        let viewport = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(tabs)
-            .child(scrollbar(
-                if vertical {
-                    "vertical-tab-scrollbar"
-                } else {
-                    "horizontal-tab-scrollbar"
-                },
-                if vertical {
-                    Axis::Vertical
-                } else {
-                    Axis::Horizontal
-                },
-                ScrollTarget::Handle(self.tab_scroll.clone()),
-                theme,
-            ));
-        let toggle = if vertical {
-            Icon::PanelTop
-        } else {
-            Icon::PanelLeft
-        }
-        .bar_button(
-            "toggle-vertical-tabs",
-            if vertical {
-                "Top tabs"
-            } else {
-                "Vertical tabs"
-            },
-            false,
-            false,
-            theme,
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_vertical_tabs(cx)));
-        let new_tab = Icon::Plus
-            .bar_button("new-tab", "New tab", false, false, theme)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.add_tab(
-                    Document::new("", None),
-                    this.new_document_mode(),
-                    window,
-                    cx,
-                )
-            }));
-        let bar = div()
-            .flex()
-            .flex_shrink_0()
-            .text_sm()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.surface));
-        if vertical {
-            return bar
-                .flex_col()
-                .w(gpui::relative(0.32))
-                .max_w(rems(12.5))
-                .h_full()
-                .border_r(RULE_WIDTH)
-                .child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .h(BAR_HEIGHT)
-                        .items_center()
-                        .justify_between()
-                        .border_b(RULE_WIDTH)
-                        .border_color(rgb(theme.border))
-                        .child(toggle)
-                        .child(new_tab),
-                )
-                .child(viewport);
-        }
-        bar.h(BAR_HEIGHT)
-            .items_center()
-            .w_full()
-            .border_b(RULE_WIDTH)
-            .when(self.tabs.len() > 1, |row| {
-                row.child(
-                    Icon::ChevronLeft
-                        .bar_button("tabs-left", "Scroll tabs left", false, false, theme)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.scroll_tabs(1., window, cx)),
-                        ),
-                )
-            })
-            .child(viewport.h_full())
-            .when(self.tabs.len() > 1, |row| {
-                row.child(
-                    Icon::ChevronRight
-                        .bar_button("tabs-right", "Scroll tabs right", false, false, theme)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.scroll_tabs(-1., window, cx)),
-                        ),
-                )
-            })
-            .child(toggle)
-            .child(new_tab)
-    }
-
-    fn scroll_tabs(&self, direction: f32, window: &Window, cx: &mut Context<Self>) {
-        let offset =
-            self.tab_scroll.offset().x + TAB_WIDTH.to_pixels(window.rem_size()) * direction;
-        self.tab_scroll.set_offset(point(
-            offset.clamp(-self.tab_scroll.max_offset().x.abs(), Pixels::ZERO),
-            Pixels::ZERO,
-        ));
-        cx.notify();
-    }
-
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let body = match self.sidebar {
@@ -429,7 +216,6 @@ impl Workspace {
                         .h(SIDEBAR_ROW_HEIGHT)
                         .pl(rems(0.5 + 0.8125 * file.depth.min(16) as f32))
                         .pr_2()
-                        .cursor(CursorStyle::PointingHand)
                         .when(selected, |row| {
                             row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
                         })
@@ -500,7 +286,6 @@ impl Workspace {
                         .h(SIDEBAR_ROW_HEIGHT)
                         .pl(rems(0.75 + heading.level.saturating_sub(1) as f32 * 0.625))
                         .pr_2()
-                        .cursor(CursorStyle::PointingHand)
                         .when(active == Some(index), |row| {
                             row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
                         })
@@ -543,6 +328,7 @@ impl Workspace {
     }
 
     fn show_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_menu = None;
         if self.dialog_open {
             return;
         }
@@ -669,7 +455,6 @@ impl Workspace {
                         .h(rems(1.875))
                         .px_3()
                         .text_sm()
-                        .cursor(CursorStyle::PointingHand)
                         .when(index == self.match_index, |row| {
                             row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
                         })
@@ -856,9 +641,9 @@ impl Workspace {
                             .overflow_hidden()
                             .child(right),
                     )
-                    .child(SplitDivider {
+                    .child(Divider {
                         owner: cx.weak_entity(),
-                        ratio: self.split_ratio,
+                        position: DividerPosition::Split(self.split_ratio),
                         theme,
                     })
                     .into_any_element()
@@ -908,14 +693,28 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = self.palette();
         let show_label = window.viewport_size().width >= rems(45.).to_pixels(window.rem_size());
-        let item = |icon: Icon, id, label, mode, cx: &mut Context<Self>| {
-            icon.bar_button(id, label, show_label, self.mode == mode, theme)
+        let item = |icon: Icon, id, label, shortcut, mode, cx: &mut Context<Self>| {
+            icon.bar_button(id, (label, shortcut), show_label, self.mode == mode, theme)
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.change_mode(mode, window, cx)),
                 )
         };
-        let reader = item(Icon::BookOpen, "reader", "Reader", Mode::Reader, cx);
-        let source = item(Icon::CodeXml, "source", "Source", Mode::Source, cx);
+        let reader = item(
+            Icon::BookOpen,
+            "reader",
+            "Reader",
+            "Ctrl+1",
+            Mode::Reader,
+            cx,
+        );
+        let source = item(
+            Icon::CodeXml,
+            "source",
+            "Source",
+            "Ctrl+2",
+            Mode::Source,
+            cx,
+        );
         let modes = if self.split_reversed {
             [reader, source]
         } else {
@@ -933,18 +732,32 @@ impl Workspace {
             .border_color(rgb(theme.border))
             .child(
                 Icon::PanelLeft
-                    .bar_button("sidebar", "Toggle sidebar", false, self.sidebar_open, theme)
+                    .bar_button(
+                        "sidebar",
+                        ("Toggle sidebar", "Ctrl+Shift+B"),
+                        false,
+                        self.sidebar_open,
+                        theme,
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar_open = !this.sidebar_open;
                         cx.notify();
                     })),
             )
             .children(modes)
-            .child(item(Icon::Columns, "split", "Split", Mode::Split, cx))
+            .child(item(
+                Icon::Columns,
+                "split",
+                "Split",
+                "Ctrl+3",
+                Mode::Split,
+                cx,
+            ))
             .child(item(
                 Icon::Eye,
                 "live",
                 "Live Preview",
+                "Ctrl+4",
                 Mode::LivePreview,
                 cx,
             ))
@@ -1021,11 +834,12 @@ impl Render for Workspace {
                 tab.reader.remeasure();
             }
         }
+        if !cx.has_active_drag() {
+            self.tab_drag = None;
+        }
         let theme = self.palette();
         let editor = self.active().editor.read(cx);
         let document = editor.document();
-        let title = title(document);
-        let dirty = document.is_dirty();
         let empty = document.rope().len_bytes() == 0 && document.path().is_none();
         let mut status = (self.mode != Mode::Reader).then(|| {
             let (line, col) = editor.position();
@@ -1052,10 +866,6 @@ impl Render for Workspace {
                 None => words,
             });
         }
-        if self.shown_title != title {
-            self.shown_title.clone_from(&title);
-            window.set_window_title(&title);
-        }
         div()
             .relative()
             .size_full()
@@ -1066,6 +876,14 @@ impl Render for Workspace {
             .text_color(rgb(theme.foreground))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                if key.key == "escape"
+                    && (this.tab_menu.take().is_some()
+                        || (this.tab_drag.take().is_some() && cx.stop_active_drag(window)))
+                {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.mode == Mode::Reader
                     && this.picker.is_none()
                     && key.modifiers.control
@@ -1132,11 +950,12 @@ impl Render for Workspace {
                 this.sidebar_open = !this.sidebar_open;
                 cx.notify();
             }))
-            .when(
+            .child(self.title_bar(
                 cfg!(target_os = "windows")
                     || matches!(window.window_decorations(), Decorations::Client { .. }),
-                |root| root.child(self.title_bar(&title, dirty, window, cx)),
-            )
+                window,
+                cx,
+            ))
             .when(!self.vertical_tabs, |root| root.child(self.tab_bar(cx)))
             .when_some(self.error.clone(), |root, message| {
                 root.child(
@@ -1183,27 +1002,35 @@ impl Render for Workspace {
                     .w_full()
                     .overflow_hidden()
                     .when(self.sidebar_open, |pane| pane.child(self.sidebar(cx)))
-                    .when(self.vertical_tabs, |pane| pane.child(self.tab_bar(cx)))
                     .child(
                         div()
+                            .relative()
+                            .flex()
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .overflow_hidden()
-                            .child(self.body(empty, window, cx)),
+                            .when(self.vertical_tabs, |pane| pane.child(self.tab_bar(cx)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .overflow_hidden()
+                                    .child(self.body(empty, window, cx)),
+                            )
+                            .when(self.vertical_tabs, |pane| {
+                                pane.child(Divider {
+                                    owner: cx.weak_entity(),
+                                    position: DividerPosition::Tabs(self.tab_sidebar_width),
+                                    theme,
+                                })
+                            }),
                     ),
             )
             .child(self.status_bar(status, window, cx))
+            .children(self.tab_context_menu(cx))
             .when(self.picker.is_some(), |root| {
                 root.child(self.quick_open(cx))
             })
     }
-}
-
-fn title(document: &Document) -> String {
-    document
-        .path()
-        .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Untitled".to_owned())
 }

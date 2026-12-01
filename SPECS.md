@@ -111,7 +111,7 @@ pub struct BlockNode {
 1. **CommonMark with selected GFM extensions.**
    * Support CommonMark headings (`H1`–`H6`), emphasis, strong emphasis, inline code, delimited autolinks, and reference links. Enable GFM strikethrough (`~~`), tables, task lists, and [extended autolinks](https://github.github.com/gfm/#autolinks-extension) for bare URLs and email addresses. If the parser lacks extended autolinks, add support that preserves their source byte ranges.
    * Enable footnotes (`[^1]`) as a separate extension. Display raw HTML as literal text in Reader, Live Preview, and exports. Recognize the page-break marker below before applying that rule.
-   * **Interactive Task Lists:** Clicking a rendered `- [ ]` / `- [x]` checkbox mutates the exact `[ ]` $\leftrightarrow$ `[x]` byte in `Document::rope` without disrupting cursor focus or scroll position.
+   * **Interactive Task Lists:** Display rounded checkboxes in place of list markers. Checked boxes use the accent color and a Lucide check mark. Clicking a rendered `- [ ]` / `- [x]` checkbox mutates the exact `[ ]` $\leftrightarrow$ `[x]` byte in `Document::rope` without disrupting cursor focus or scroll position.
    * **GFM Tables:** Rendered with column alignment (`Left`, `Center`, `Right`). In `Source` / `LivePreview` mode, pressing `Tab` / `Shift+Tab` inside a table advances cells and auto-pads pipe columns.
 2. **Frontmatter:**
    * Detects leading `---` (YAML) or `+++` (TOML) blocks; renders as a collapsible metadata pill/table in `Reader` mode rather than raw horizontal rules.
@@ -136,16 +136,21 @@ Users switch modes instantly via status bar buttons or keyboard shortcuts (`Ctrl
 | Shortcut | Mode | Behavior |
 | :--- | :--- | :--- |
 | `Ctrl+1` | **Reader** | Centered typographic column (default max-width `76ch`, configurable), zero editing chrome. |
-| `Ctrl+2` | **Source** | Raw Markdown editor with optional line numbers, active line highlight, soft wrap, and syntax coloring. |
+| `Ctrl+2` | **Source** | Raw Markdown editor with optional muted line numbers, active line highlight, soft wrap, and syntax coloring. |
 | `Ctrl+3` | **Split** | Side-by-side `Source` (left by default) and `Reader` (right by default) with **AST-anchored bidirectional scroll sync** (interpolating scroll offset via matching `BlockNode.line_range` rather than naive percentage). |
 | `Ctrl+4` | **Live Preview (WYSIWYM)** | Renders the document as formatted blocks; when the caret enters a `BlockNode` (or inline span), that specific element reveals its raw Markdown delimiters (`#`, `**`, `` ` ``, `[text](url)`) in-place for editing without shifting surrounding blocks. |
 
 ### 5.2 Workspace Chrome
 * **Icons.** Use the [Lucide 0.468.0 SVGs](https://github.com/lucide-icons/lucide/tree/0.468.0/icons) for the status bar, sidebar, tab bar, window controls drawn by Mden, and editor toolbar. Embed them through the GPUI asset source. Icon-only commands have tooltips, and the Linux and Windows packages include the Lucide license.
-  * Center tooltips horizontally beneath their controls with a four-pixel gap. Place them above the control when space below is insufficient and keep them within the window.
-* **Bar dimensions.** The status bar, tab strip, tab rows in both layouts, and Markdown toolbar share a height of 2.25 rem. Their buttons fill the row height and use centered 1 rem icons. Icon-only buttons use square cells with a full-cell hover or selection fill. Labelled status controls expand to fit their text.
-* **Window title bar.** Give the title bar its own row, 40 logical pixels tall when drawn by Mden. It holds the active document name and system window controls. The full row outside the window buttons, including the title label, acts as a continuous drag area. Truncate long names so the window buttons stay visible. Use the platform's window move behavior and support double-click to maximize or restore where the platform supports it. When the compositor supplies server-side decorations, its title bar serves as this row.
-* **Document tabs.** Place tabs and their dirty indicators in a separate row below the title bar by default. Allow switching to a scrollable vertical column to the left of the document from the tab bar or command palette. Restore the chosen layout with the session. Keep tab selection and close targets reachable when many tabs are open. Middle-click a tab in either layout to close it through the same unsaved-changes prompt as the close button. The view mode selector lives in the status bar.
+  * Center tooltips horizontally beneath their controls with a four-pixel gap. Place them above the control when space below is insufficient and keep them within the window. Show the shortcut in muted text to the right of the command label when available.
+  * Use the default pointer for controls, the text cursor for editing, and resize cursors for dividers.
+* **Bar dimensions.** The title bar, status bar, tab strip, tab rows in both layouts, and Markdown toolbar share a height of 2.25 rem. Their buttons fill the row height and use centered 1 rem icons. Icon-only buttons use square cells with a full-cell hover or selection fill. Labelled status controls expand to fit their text.
+* **Window title bar.** Show the MDen name and a placeholder icon. In MDen’s window decorations, drag the title row outside the window buttons to move the window, or double-click to maximize or restore where supported. With server-side decorations, MDen shows its branding below the system title bar.
+* **Document tabs.** Place tabs and their dirty indicators below the title bar by default. In the horizontal strip, **New tab** directly follows the last tab. Each scroll arrow appears when there is more content in its direction.
+  * Drag a tab to reorder it in either orientation. A preview follows the pointer, other tabs slide aside at the destination, and holding the pointer at a scroll edge reveals additional tabs. Releasing outside the strip cancels the reorder. Keep the active tab selected and restore the order with the session.
+  * Switch to the vertical layout from the tab bar or command palette. Drag its right divider to resize it, or double-click the divider to fit the longest tab label within the available space. Truncate labels with an ellipsis when space is limited. Restore the width and layout with the session.
+  * Show the full file path in each saved tab’s tooltip. Align the 2.25 rem close button with the right edge of each tab. Middle-click also closes the tab through the same unsaved-changes prompt. The view mode selector lives in the status bar.
+  * Right-click a tab for **Save** and **Save As…**, with their shortcuts. Both commands apply to that tab. **Save** is disabled while its document has no unsaved changes.
 * **Collapsible Left Sidebar (`Ctrl+Shift+B`).**
   * *Files Tab:* Filtered tree of `.md` / `.markdown` files when a folder is opened.
   * *Outline Tab:* Interactive `H1`–`H6` table of contents synced with the current viewport scroll position.
@@ -221,7 +226,7 @@ Execute milestones sequentially. Do not proceed to the next milestone until all 
 * Implement `Theme` loader (`dark.toml`, `light.toml`).
 * Build virtualized `Reader` view (headings, paragraphs, lists, blockquotes, callouts, images, `tree-sitter` code blocks) and `Source` view (cursor movement, selection, copy/paste, keyboard shortcuts).
 * **Verification.** Run `cargo check --workspace` on Windows 11 and Linux. Inspect the resolved Linux Cargo features to ensure GPUI builds with Wayland alone, then launch in a native Wayland session. Measure startup, peak memory, scrolling, typing, and binary size against §1 using the standard and large-file corpus as specified there.
-* Verify on Windows 11 and native Wayland that the title bar moves the window from the title label and empty space, window buttons remain clickable, and double-click maximizes or restores where supported. Repeat at minimum window width with a long title.
+* Verify on Windows 11 and native Wayland that the title bar moves the window from the app label and empty space, the system buttons remain clickable, and double-click maximizes or restores where supported. Repeat at minimum window width.
 * Verify that changing a distant link reference updates the rendered block, raw HTML is displayed as text, and `Ctrl+B` applies bold to the current editor selection.
 
 ### Milestone 3 — Split View, AST Scroll Sync & Workspace Navigation
