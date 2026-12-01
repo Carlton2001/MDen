@@ -1,9 +1,12 @@
 use std::{ops::Range, rc::Rc};
 
-use gpui::{ListAlignment, ListOffset, ListState, Pixels, px};
+use gpui::{ListAlignment, ListOffset, ListState, Pixels, Rems, px, rems};
 use mden_core::Document;
 
-use crate::syntax::Syntax;
+use crate::{dimensions::LIST_OVERDRAW, scrollbar::LIST_ROW_HINT, syntax::Syntax};
+
+pub(crate) const ROW_PADDING: Rems = rems(0.5);
+pub(crate) const FIRST_ROW_TOP_PADDING: Rems = rems(2.);
 
 #[derive(Clone, Copy)]
 pub enum Content {
@@ -17,25 +20,39 @@ pub struct Row {
     pub content: Content,
 }
 
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+pub(crate) struct PreviewPosition {
+    line: usize,
+    offset: f32,
+    editing: bool,
+}
+
 pub struct LivePreview {
     pub list: ListState,
     pub syntax: Rc<Syntax>,
     pub rows: Vec<Row>,
     pub active: usize,
     pub editing: bool,
+    pub full_width: bool,
     pub height: Option<Pixels>,
     pub scroll: Pixels,
+    rem_size: Pixels,
 }
 
 impl LivePreview {
-    pub fn new(document: &Document, syntax: Rc<Syntax>, line: usize) -> Self {
+    pub fn new(document: &Document, syntax: Rc<Syntax>, line: usize, rem_size: Pixels) -> Self {
         let mut rows = Vec::new();
         rebuild_rows(document, &mut rows);
         let active = row_at(&rows, line);
-        let list = ListState::new(rows.len(), ListAlignment::Top, px(280.));
+        let list = ListState::new(
+            rows.len(),
+            ListAlignment::Top,
+            LIST_OVERDRAW.to_pixels(rem_size),
+        )
+        .with_uniform_item_height(LIST_ROW_HINT.to_pixels(rem_size));
         list.scroll_to(ListOffset {
             item_ix: active,
-            offset_in_item: px(0.),
+            offset_in_item: Pixels::ZERO,
         });
         Self {
             list,
@@ -43,8 +60,10 @@ impl LivePreview {
             rows,
             active,
             editing: document.rope().len_bytes() == 0,
+            full_width: false,
             height: None,
-            scroll: px(0.),
+            scroll: Pixels::ZERO,
+            rem_size,
         }
     }
 
@@ -53,7 +72,8 @@ impl LivePreview {
         let top_line = self.top_line();
         rebuild_rows(document, &mut self.rows);
         if self.rows.len() != self.list.item_count() {
-            self.list.reset(self.rows.len());
+            self.list
+                .reset_with_uniform_height(self.rows.len(), LIST_ROW_HINT.to_pixels(self.rem_size));
             self.list.scroll_to(ListOffset {
                 item_ix: row_at(&self.rows, top_line),
                 offset_in_item: top.offset_in_item,
@@ -66,15 +86,40 @@ impl LivePreview {
         self.rows[index.min(self.rows.len() - 1)].lines.start
     }
 
+    pub fn position(&self) -> PreviewPosition {
+        PreviewPosition {
+            line: self.top_line(),
+            offset: f32::from(self.list.logical_scroll_top().offset_in_item),
+            editing: self.editing,
+        }
+    }
+
+    pub fn restore_position(&mut self, position: PreviewPosition) {
+        self.list.scroll_to(ListOffset {
+            item_ix: row_at(&self.rows, position.line),
+            offset_in_item: px(if position.offset.is_finite() {
+                position.offset.max(0.)
+            } else {
+                0.
+            }),
+        });
+        self.editing = position.editing;
+    }
+
     pub fn show_line(&mut self, line: usize) {
         let row = row_at(&self.rows, line);
         let bounds = self.list.bounds_for_item(row);
         if row != self.active || !self.editing {
             self.active = row;
             // The first row has extra top padding. The editor occupies only the content area.
-            self.height =
-                bounds.map(|bounds| bounds.size.height - px(if row == 0 { 40. } else { 16. }));
-            self.scroll = px(0.);
+            let top = if row == 0 {
+                FIRST_ROW_TOP_PADDING
+            } else {
+                ROW_PADDING
+            };
+            self.height = bounds
+                .map(|bounds| bounds.size.height - (top + ROW_PADDING).to_pixels(self.rem_size));
+            self.scroll = Pixels::ZERO;
         }
         self.editing = true;
         if bounds.is_none_or(|bounds| {
@@ -83,8 +128,17 @@ impl LivePreview {
         }) {
             self.list.scroll_to(ListOffset {
                 item_ix: row,
-                offset_in_item: px(0.),
+                offset_in_item: Pixels::ZERO,
             });
+        }
+    }
+
+    pub fn set_rem_size(&mut self, rem_size: Pixels) {
+        if self.rem_size != rem_size {
+            self.scroll = self.scroll * (rem_size / self.rem_size);
+            self.rem_size = rem_size;
+            self.height = None;
+            self.list.remeasure();
         }
     }
 }

@@ -1,33 +1,42 @@
-use std::path::Path;
+use std::{path::Path, rc::Rc};
 
 use gpui::{
     AnyElement, Context, CursorStyle, Decorations, EntityId, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, ScrollEvent, Window, canvas, div, point, prelude::*, px, rgb,
+    MouseButton, Pixels, Point, Rems, ScrollEvent, Window, canvas, div, point, prelude::*, rems,
+    rgb,
 };
 use mden_core::{Document, LineEnding};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{files::fuzzy_score, reader::reader, scroll};
+use crate::{
+    dimensions::RULE_WIDTH,
+    files::fuzzy_score,
+    reader::{READING_COLUMN_WIDTH, SPLIT_COLUMN_WIDTH, reader},
+    scroll,
+    scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
+};
 
 use super::{
     Close, CloseDocument, CommandPalette, CreateDocument, LivePreviewMode, Mode, NextTab,
     OpenDocument, OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument,
     SaveDocumentAs, Sidebar, SourceMode, SplitMode, ToggleSidebar, Workspace, button,
-    export::COMMANDS,
+    export::COMMANDS, split::SplitDivider,
 };
 
-const TAB_WIDTH: f32 = 156.;
+const TAB_WIDTH: Rems = rems(9.75);
+const SIDEBAR_ROW_HEIGHT: Rems = rems(1.625);
 
 impl Workspace {
     pub(super) fn reveal_tab(&self, index: usize, window: &Window, _: &mut Context<Self>) {
         let scroll = self.tab_scroll.clone();
         window.on_next_frame(move |window, _| {
             let width = scroll.bounds().size.width;
-            if width <= px(0.) {
+            if width <= Pixels::ZERO {
                 return;
             }
-            let left = px(index as f32 * TAB_WIDTH);
-            let right = left + px(TAB_WIDTH);
+            let tab_width = TAB_WIDTH.to_pixels(window.rem_size());
+            let left = tab_width * index;
+            let right = left + tab_width;
             let offset = -scroll.offset().x;
             let target = if left < offset {
                 left
@@ -37,7 +46,7 @@ impl Workspace {
                 offset
             };
             if target != offset {
-                scroll.set_offset(point(-target.max(px(0.)), px(0.)));
+                scroll.set_offset(point(-target.max(Pixels::ZERO), Pixels::ZERO));
                 window.refresh();
             }
         });
@@ -54,12 +63,14 @@ impl Workspace {
             .h_full()
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll)
-            .on_scroll(cx.listener(move |_, event: &ScrollEvent, _, cx| {
-                let delta = event.delta.pixel_delta(px(42.));
-                if delta.x == px(0.) && delta.y != px(0.) {
-                    let offset =
-                        (scroll.offset().x + delta.y).clamp(-scroll.max_offset().x.abs(), px(0.));
-                    scroll.set_offset(point(offset, px(0.)));
+            .on_scroll(cx.listener(move |_, event: &ScrollEvent, window, cx| {
+                let delta = event
+                    .delta
+                    .pixel_delta(rems(2.625).to_pixels(window.rem_size()));
+                if delta.x == Pixels::ZERO && delta.y != Pixels::ZERO {
+                    let offset = (scroll.offset().x + delta.y)
+                        .clamp(-scroll.max_offset().x.abs(), Pixels::ZERO);
+                    scroll.set_offset(point(offset, Pixels::ZERO));
                     cx.notify();
                 }
             }));
@@ -75,9 +86,9 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .h_full()
-                    .w(px(TAB_WIDTH))
+                    .w(TAB_WIDTH)
                     .flex_shrink_0()
-                    .border_r_1()
+                    .border_r(RULE_WIDTH)
                     .border_color(rgb(theme.border))
                     .when(active, |tab| tab.bg(rgb(theme.background)))
                     .hover(move |tab| {
@@ -109,9 +120,9 @@ impl Workspace {
                             .when(dirty, |tab| {
                                 tab.child(
                                     div()
-                                        .size(px(6.))
+                                        .size(rems(0.375))
                                         .flex_shrink_0()
-                                        .rounded_full()
+                                        .rounded(rems(0.1875))
                                         .bg(rgb(theme.accent)),
                                 )
                             }),
@@ -137,24 +148,39 @@ impl Workspace {
         div()
             .flex()
             .flex_shrink_0()
-            .h(px(36.))
+            .h(rems(2.25))
             .items_center()
             .w_full()
             .text_sm()
-            .border_b_1()
+            .border_b(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .bg(rgb(theme.surface))
             .when(self.tabs.len() > 1, |row| {
                 row.child(
-                    button("tabs-left", "‹", false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(1., cx))),
+                    button("tabs-left", "‹", false, theme).on_click(
+                        cx.listener(|this, _, window, cx| this.scroll_tabs(1., window, cx)),
+                    ),
                 )
             })
-            .child(tabs)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(tabs)
+                    .child(scrollbar(
+                        "tab-scrollbar",
+                        Axis::Horizontal,
+                        ScrollTarget::Handle(self.tab_scroll.clone()),
+                        theme,
+                    )),
+            )
             .when(self.tabs.len() > 1, |row| {
                 row.child(
-                    button("tabs-right", "›", false, theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(-1., cx))),
+                    button("tabs-right", "›", false, theme).on_click(
+                        cx.listener(|this, _, window, cx| this.scroll_tabs(-1., window, cx)),
+                    ),
                 )
             })
             .child(button("new-tab", "+", false, theme).on_click(cx.listener(
@@ -169,11 +195,12 @@ impl Workspace {
             )))
     }
 
-    fn scroll_tabs(&self, direction: f32, cx: &mut Context<Self>) {
-        let offset = self.tab_scroll.offset().x + px(TAB_WIDTH * direction);
+    fn scroll_tabs(&self, direction: f32, window: &Window, cx: &mut Context<Self>) {
+        let offset =
+            self.tab_scroll.offset().x + TAB_WIDTH.to_pixels(window.rem_size()) * direction;
         self.tab_scroll.set_offset(point(
-            offset.clamp(-self.tab_scroll.max_offset().x.abs(), px(0.)),
-            px(0.),
+            offset.clamp(-self.tab_scroll.max_offset().x.abs(), Pixels::ZERO),
+            Pixels::ZERO,
         ));
         cx.notify();
     }
@@ -190,9 +217,9 @@ impl Workspace {
             .flex_col()
             .flex_shrink_0()
             .w(gpui::relative(0.35))
-            .max_w(px(238.))
+            .max_w(rems(14.875))
             .h_full()
-            .border_r_1()
+            .border_r(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .bg(rgb(theme.surface))
             .child(
@@ -222,18 +249,30 @@ impl Workspace {
             )
             .child(
                 div()
-                    .id("sidebar-scroll")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_scroll)
-                    .child(body),
+                    .child(
+                        div()
+                            .id("sidebar-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.sidebar_scroll)
+                            .pr(TRACK_WIDTH)
+                            .child(body),
+                    )
+                    .child(scrollbar(
+                        "sidebar-scrollbar",
+                        Axis::Vertical,
+                        ScrollTarget::Handle(self.sidebar_scroll.clone()),
+                        theme,
+                    )),
             )
     }
 
     fn change_sidebar(&mut self, panel: Sidebar, cx: &mut Context<Self>) {
         self.sidebar = panel;
-        self.sidebar_scroll.set_offset(point(px(0.), px(0.)));
+        self.sidebar_scroll.set_offset(Point::default());
         cx.notify();
     }
 
@@ -250,18 +289,19 @@ impl Workspace {
         else {
             return;
         };
-        let first = px(26. * index as f32);
+        let row_height = SIDEBAR_ROW_HEIGHT.to_pixels(self.rem_size);
+        let first = row_height * index;
         let height = self.sidebar_scroll.bounds().size.height;
         let offset = -self.sidebar_scroll.offset().y;
-        if height > px(0.) {
+        if height > Pixels::ZERO {
             let target = if first < offset {
                 first
             } else {
-                (first + px(26.) - height).max(offset)
+                (first + row_height - height).max(offset)
             };
             if target != offset {
                 self.sidebar_scroll
-                    .set_offset(point(px(0.), -target.max(px(0.))));
+                    .set_offset(point(Pixels::ZERO, -target.max(Pixels::ZERO)));
             }
         }
     }
@@ -335,8 +375,8 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .w_full()
-                        .h(px(26.))
-                        .pl(px(8. + 13. * file.depth.min(16) as f32))
+                        .h(SIDEBAR_ROW_HEIGHT)
+                        .pl(rems(0.5 + 0.8125 * file.depth.min(16) as f32))
                         .pr_2()
                         .cursor(CursorStyle::PointingHand)
                         .when(selected, |row| {
@@ -356,7 +396,7 @@ impl Workspace {
                         }))
                         .child(
                             div()
-                                .w(px(14.))
+                                .w(rems(0.875))
                                 .flex_shrink_0()
                                 .text_color(rgb(theme.muted))
                                 .child(caret),
@@ -406,8 +446,8 @@ impl Workspace {
                         .id(("outline-heading", index))
                         .flex()
                         .items_center()
-                        .h(px(26.))
-                        .pl(px(12. + heading.level.saturating_sub(1) as f32 * 10.))
+                        .h(SIDEBAR_ROW_HEIGHT)
+                        .pl(rems(0.75 + heading.level.saturating_sub(1) as f32 * 0.625))
                         .pr_2()
                         .cursor(CursorStyle::PointingHand)
                         .when(active == Some(index), |row| {
@@ -490,7 +530,7 @@ impl Workspace {
             None => Vec::new(),
         };
         self.match_index = 0;
-        self.quick_scroll.set_offset(point(px(0.), px(0.)));
+        self.quick_scroll.set_offset(Point::default());
         cx.notify();
     }
 
@@ -548,8 +588,9 @@ impl Workspace {
         let commands = self.picker == Some(Picker::Commands);
         let mut results = div()
             .id("quick-results")
-            .max_h(px(320.))
+            .max_h(rems(20.))
             .overflow_y_scroll()
+            .pr(TRACK_WIDTH)
             .track_scroll(&self.quick_scroll);
         for (index, result) in self.matches.iter().enumerate() {
             let (name, parent) = if commands {
@@ -573,7 +614,7 @@ impl Workspace {
                         .items_center()
                         .gap_3()
                         .w_full()
-                        .h(px(30.))
+                        .h(rems(1.875))
                         .px_3()
                         .text_sm()
                         .cursor(CursorStyle::PointingHand)
@@ -633,11 +674,11 @@ impl Workspace {
                 div()
                     .id("quick-open")
                     .w_full()
-                    .max_w(px(560.))
+                    .max_w(rems(35.))
                     .rounded_lg()
                     .overflow_hidden()
                     .bg(rgb(theme.surface))
-                    .border_1()
+                    .border(RULE_WIDTH)
                     .border_color(rgb(theme.border))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -654,23 +695,32 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .h(px(42.))
-                            .border_b_1()
+                            .h(rems(2.625))
+                            .border_b(RULE_WIDTH)
                             .border_color(rgb(theme.border))
                             .child(self.query.clone()),
                     )
-                    .child(results),
+                    .child(div().relative().child(results).child(scrollbar(
+                        "picker-scrollbar",
+                        Axis::Vertical,
+                        ScrollTarget::Handle(self.quick_scroll.clone()),
+                        theme,
+                    ))),
             )
     }
 
-    fn reader_panel(
-        &self,
-        id: EntityId,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn reader_panel(&self, id: EntityId, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.active();
         let weak = cx.weak_entity();
+        let scroll_owner = weak.clone();
+        let on_scroll = Rc::new(move |cx: &mut gpui::App| {
+            let _ = scroll_owner.update(cx, |workspace, cx| workspace.reader_scrolled(id, cx));
+        });
+        let width_limit = (!self.full_width).then_some(if self.mode == Mode::Split {
+            SPLIT_COLUMN_WIDTH
+        } else {
+            READING_COLUMN_WIDTH
+        });
         div()
             .relative()
             .size_full()
@@ -679,11 +729,13 @@ impl Workspace {
                 tab.reader.clone(),
                 self.syntax.clone(),
                 self.palette(),
-                if self.mode == Mode::Split {
-                    window.viewport_size().height
-                } else {
-                    px(0.)
-                },
+                width_limit,
+            ))
+            .child(scrollbar(
+                ("reader-scrollbar", id),
+                Axis::Vertical,
+                ScrollTarget::List(tab.reader.clone(), Some(on_scroll)),
+                self.palette(),
             ))
             .when(tab.pending_reader.is_some(), |pane| {
                 pane.child(
@@ -704,28 +756,28 @@ impl Workspace {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .size(px(1.)),
+                    .size(RULE_WIDTH),
                 )
             })
     }
 
-    fn body(&self, empty: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn body(&self, empty: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.palette();
         match (self.mode, empty) {
             (Mode::Source | Mode::LivePreview, _) => {
                 self.active().editor.clone().into_any_element()
             }
             (Mode::Split, _) => div()
+                .relative()
                 .size_full()
                 .flex()
                 .child(
                     div()
-                        .flex_1()
+                        .flex_shrink_0()
+                        .w(gpui::relative(self.split_ratio))
                         .min_w_0()
                         .h_full()
                         .overflow_hidden()
-                        .border_r_1()
-                        .border_color(rgb(theme.border))
                         .child(self.active().editor.clone()),
                 )
                 .child(
@@ -734,12 +786,15 @@ impl Workspace {
                         .min_w_0()
                         .h_full()
                         .overflow_hidden()
-                        .child(self.reader_panel(self.active().id(), window, cx)),
+                        .child(self.reader_panel(self.active().id(), cx)),
                 )
+                .child(SplitDivider {
+                    owner: cx.weak_entity(),
+                    ratio: self.split_ratio,
+                    theme,
+                })
                 .into_any_element(),
-            (Mode::Reader, false) => self
-                .reader_panel(self.active().id(), window, cx)
-                .into_any_element(),
+            (Mode::Reader, false) => self.reader_panel(self.active().id(), cx).into_any_element(),
             (Mode::Reader, true) => div()
                 .size_full()
                 .flex()
@@ -784,14 +839,14 @@ impl Workspace {
         div()
             .flex()
             .flex_shrink_0()
-            .h(px(40.))
+            .h(rems(2.5))
             .items_center()
             .gap_1()
             .px_2()
             .text_xs()
             .overflow_hidden()
             .bg(rgb(theme.surface))
-            .border_t_1()
+            .border_t(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .child(
                 button("sidebar", "Sidebar", self.sidebar_open, theme).on_click(cx.listener(
@@ -805,6 +860,12 @@ impl Workspace {
             .child(item("source", "Source", Mode::Source, cx))
             .child(item("split", "Split", Mode::Split, cx))
             .child(item("live", "Live Preview", Mode::LivePreview, cx))
+            .when(self.mode != Mode::Source, |bar| {
+                bar.child(
+                    button("full-width", "Full width", self.full_width, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_full_width(cx))),
+                )
+            })
             .child(div().flex_1().min_w_0().when_some(status, |bar, status| {
                 bar.child(
                     div()
@@ -832,6 +893,12 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.rem_size != window.rem_size() {
+            self.rem_size = window.rem_size();
+            for tab in &self.tabs {
+                tab.reader.remeasure();
+            }
+        }
         let theme = self.palette();
         let editor = self.active().editor.read(cx);
         let document = editor.document();
@@ -1000,7 +1067,7 @@ impl Render for Workspace {
                             .min_w_0()
                             .h_full()
                             .overflow_hidden()
-                            .child(self.body(empty, window, cx)),
+                            .child(self.body(empty, cx)),
                     ),
             )
             .child(self.status_bar(status, cx))

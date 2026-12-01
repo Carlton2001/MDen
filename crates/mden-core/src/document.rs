@@ -130,6 +130,16 @@ impl Document {
         }
     }
 
+    /// Restore unsaved text alongside its original on-disk baseline for conflict detection.
+    pub fn from_draft(source: &str, saved: &str, path: Option<PathBuf>) -> Self {
+        let mut document = Self::new(source, path);
+        document.saved_rope = Rope::from_str(saved);
+        document.line_ending = LineEnding::detect(saved);
+        document.revision = document.next_revision;
+        document.next_revision += 1;
+        document
+    }
+
     pub fn id(&self) -> DocumentId {
         self.id
     }
@@ -160,6 +170,10 @@ impl Document {
 
     pub fn matches_saved_text(&self, source: &str) -> bool {
         self.saved_rope == source
+    }
+
+    pub fn saved_text(&self) -> String {
+        self.saved_rope.to_string()
     }
 
     pub fn write_to(&self, writer: impl Write) -> io::Result<()> {

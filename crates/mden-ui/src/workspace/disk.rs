@@ -185,7 +185,7 @@ impl Workspace {
             .map_or(source_line, |line| scroll::after_reload(old, &next, line));
         let reader_anchor = scroll::for_line(&next, reader_line);
         tab.disk = None;
-        tab.reset_reader(&next);
+        tab.reset_reader(&next, self.rem_size);
         if let Some(anchor) = reader_anchor {
             tab.scroll_reader(anchor);
         }

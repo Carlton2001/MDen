@@ -6,16 +6,18 @@ use std::{
 
 use gpui::{
     App, ClickEvent, Context, CursorStyle, Entity, EntityId, FocusHandle, Focusable, FontWeight,
-    KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, PathPromptOptions, PromptLevel,
-    ScrollHandle, Stateful, Subscription, Window, WindowControlArea, actions, div, prelude::*, px,
-    rgb,
+    KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, PathPromptOptions, Pixels,
+    PromptLevel, ScrollHandle, Stateful, Subscription, Window, WindowControlArea, actions, div,
+    prelude::*, rems, rgb,
 };
 use mden_core::Document;
 
 use crate::{
     assets,
+    dimensions::{LIST_OVERDRAW, RULE_WIDTH},
     files::{FileIndex, FileRow},
     scroll::{self, BlockAnchor},
+    scrollbar::LIST_ROW_HINT,
     source::{ImageError, SourceEditor, SourceScrolled},
     syntax::Syntax,
     theme::{Palette, Themes},
@@ -24,8 +26,12 @@ use crate::{
 mod disk;
 mod export;
 mod panels;
+mod session;
+mod split;
 #[cfg(test)]
 mod tests;
+
+pub use session::{Session, session_path};
 
 actions!(
     mden,
@@ -70,7 +76,8 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Mode {
     Reader,
     Source,
@@ -90,7 +97,8 @@ enum Close {
     Window,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Sidebar {
     Files,
     Outline,
@@ -99,7 +107,6 @@ enum Sidebar {
 struct Tab {
     editor: Entity<SourceEditor>,
     reader: ListState,
-    reader_tail: bool,
     revision: u64,
     pending_reader: Option<BlockAnchor>,
     disk: Option<disk::ExternalChange>,
@@ -111,9 +118,15 @@ impl Tab {
         document: Document,
         theme: Palette,
         assets_dir: PathBuf,
+        rem_size: Pixels,
         cx: &mut Context<Workspace>,
     ) -> Self {
-        let reader = ListState::new(block_count(&document), ListAlignment::Top, px(280.));
+        let reader = ListState::new(
+            block_count(&document),
+            ListAlignment::Top,
+            LIST_OVERDRAW.to_pixels(rem_size),
+        )
+        .with_uniform_item_height(LIST_ROW_HINT.to_pixels(rem_size));
         let revision = document.revision();
         let editor = cx.new(|cx| SourceEditor::new(document, theme, cx).with_assets(assets_dir));
         let id = editor.entity_id();
@@ -122,7 +135,7 @@ impl Tab {
             if let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id() == id)
                 && tab.revision != document.revision()
             {
-                tab.reset_reader(document);
+                tab.reset_reader(document, workspace.rem_size);
             }
             if workspace.active().id() == id {
                 cx.notify();
@@ -132,9 +145,16 @@ impl Tab {
             cx.subscribe(&editor, move |workspace, _, event: &SourceScrolled, cx| {
                 if workspace.active().id() == id {
                     if workspace.mode == Mode::Split {
-                        workspace.follow_source(event.0, cx);
+                        if event.at_end {
+                            let tab = &mut workspace.tabs[workspace.selected];
+                            tab.pending_reader = None;
+                            tab.reader.scroll_to_end();
+                            cx.notify();
+                        } else {
+                            workspace.follow_source(event.line, cx);
+                        }
                     }
-                    workspace.reveal_outline(event.0, cx);
+                    workspace.reveal_outline(event.line, cx);
                 }
             });
         let weak = cx.weak_entity();
@@ -152,7 +172,6 @@ impl Tab {
         Self {
             editor,
             reader,
-            reader_tail: false,
             revision,
             pending_reader: None,
             disk: None,
@@ -164,36 +183,17 @@ impl Tab {
         self.editor.entity_id()
     }
 
-    fn reset_reader(&mut self, document: &Document) {
+    fn reset_reader(&mut self, document: &Document, rem_size: Pixels) {
         let top = self.reader.logical_scroll_top();
         self.reader
-            .reset(block_count(document) + usize::from(self.reader_tail));
+            .reset_with_uniform_height(block_count(document), LIST_ROW_HINT.to_pixels(rem_size));
         self.reader.scroll_to(top);
         self.revision = document.revision();
         self.pending_reader = None;
     }
 
-    fn set_reader_tail(&mut self, enabled: bool) {
-        if self.reader_tail != enabled {
-            let count = self.reader.item_count();
-            let end_of_document = count - usize::from(self.reader_tail);
-            self.reader
-                .splice(end_of_document..count, usize::from(enabled));
-            self.reader_tail = enabled;
-        }
-    }
-
     fn reader_anchor(&self) -> BlockAnchor {
         let top = self.reader.logical_scroll_top();
-        if self.reader_tail {
-            let end_of_document = self.reader.item_count() - 1;
-            if end_of_document > 0 && top.item_ix >= end_of_document {
-                return BlockAnchor {
-                    item: end_of_document - 1,
-                    fraction: 0.999_9,
-                };
-            }
-        }
         let height = self
             .reader
             .bounds_for_item(top.item_ix)
@@ -212,11 +212,11 @@ impl Tab {
         let height = self
             .reader
             .bounds_for_item(anchor.item)
-            .map_or(0., |bounds| f32::from(bounds.size.height));
-        self.pending_reader = (height <= 0. && anchor.fraction > 0.).then_some(anchor);
+            .map_or(Pixels::ZERO, |bounds| bounds.size.height);
+        self.pending_reader = (height <= Pixels::ZERO && anchor.fraction > 0.).then_some(anchor);
         self.reader.scroll_to(ListOffset {
             item_ix: anchor.item,
-            offset_in_item: px(height * anchor.fraction),
+            offset_in_item: height * anchor.fraction,
         });
     }
 
@@ -228,7 +228,7 @@ impl Tab {
             .reader
             .bounds_for_item(anchor.item)
             .map(|bounds| bounds.size.height)
-            .filter(|height| *height > px(0.))
+            .filter(|height| *height > Pixels::ZERO)
         else {
             return false;
         };
@@ -247,6 +247,10 @@ pub struct Workspace {
     tab_scroll: ScrollHandle,
     focus: FocusHandle,
     mode: Mode,
+    rem_size: Pixels,
+    split_ratio: f32,
+    full_width: bool,
+    session_path: Option<PathBuf>,
     syntax: Rc<Syntax>,
     assets_dir: PathBuf,
     themes: Themes,
@@ -304,6 +308,7 @@ impl Workspace {
             document.unwrap_or_else(|| Document::new("", None)),
             themes.dark,
             assets_dir.clone(),
+            window.rem_size(),
             cx,
         );
         let query = cx.new(|cx| SourceEditor::query(themes.dark, cx));
@@ -325,7 +330,7 @@ impl Workspace {
                     this.request_close(Close::Window, window, cx);
                     false
                 } else {
-                    true
+                    this.can_close_window(false, window, cx)
                 }
             })
             .unwrap_or(true)
@@ -336,6 +341,10 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             focus,
             mode: Mode::Reader,
+            rem_size: window.rem_size(),
+            split_ratio: 0.5,
+            full_width: false,
+            session_path: None,
             syntax: Rc::new(Syntax::default()),
             assets_dir,
             themes,
@@ -390,11 +399,10 @@ impl Workspace {
     }
 
     fn focus_panel_at(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs[self.selected].set_reader_tail(self.mode == Mode::Split);
         let syntax = (self.mode == Mode::LivePreview).then(|| self.syntax.clone());
         self.active().editor.update(cx, |editor, cx| {
-            editor.set_split_scroll(self.mode == Mode::Split, cx);
-            editor.set_live(syntax, line, cx);
+            editor.set_live(syntax, line, window, cx);
+            editor.set_preview_full_width(self.full_width, cx);
         });
         let focus = if self.mode == Mode::Reader {
             self.focus.clone()
@@ -436,7 +444,7 @@ impl Workspace {
                 Some(tab.reader_anchor())
             };
             let line = anchor.and_then(|anchor| scroll::for_block(document, anchor));
-            tab.reset_reader(document);
+            tab.reset_reader(document, self.rem_size);
             if let Some(anchor) = anchor {
                 tab.scroll_reader(anchor);
             }
@@ -462,12 +470,20 @@ impl Workspace {
         }
         let tab = &mut self.tabs[self.selected];
         tab.pending_reader = None;
-        let anchor = tab.reader_anchor();
-        if let Some(line) = scroll::for_block(tab.editor.read(cx).document(), anchor) {
-            if self.mode == Mode::Split {
+        let document = tab.editor.read(cx).document();
+        let line = scroll::for_block(document, tab.reader_anchor());
+        if self.mode == Mode::Split {
+            let source_line = if tab.reader.is_scrolled_to_end() == Some(true) {
+                Some(document.rope().len_lines() as f32)
+            } else {
+                line
+            };
+            if let Some(source_line) = source_line {
                 tab.editor
-                    .update(cx, |editor, cx| editor.scroll_to_line(line, cx));
+                    .update(cx, |editor, cx| editor.scroll_to_line(source_line, cx));
             }
+        }
+        if let Some(line) = line {
             self.reveal_outline(line, cx);
         }
         cx.notify();
@@ -506,7 +522,13 @@ impl Workspace {
             let document = self.active().editor.read(cx).document();
             document.path().is_none() && !document.is_dirty() && document.rope().len_bytes() == 0
         };
-        let tab = Tab::new(document, self.palette(), self.assets_dir.clone(), cx);
+        let tab = Tab::new(
+            document,
+            self.palette(),
+            self.assets_dir.clone(),
+            window.rem_size(),
+            cx,
+        );
         if placeholder {
             self.tabs.clear();
         }
@@ -529,26 +551,39 @@ impl Workspace {
             return;
         }
         self.dialog_open = true;
+        let keep_session = matches!(close, Close::Window) && self.session_path.is_some();
         let detail = match close {
             Close::Tab(_) => "Discard edits to this document?",
+            Close::Window if keep_session => "Keep unsaved edits as drafts for the next session?",
             Close::Window => "Discard edits to all open documents?",
+        };
+        let options: &[&str] = if keep_session {
+            &["Cancel", "Keep for next session", "Discard"]
+        } else {
+            &["Cancel", "Discard"]
         };
         let answer = window.prompt(
             PromptLevel::Warning,
             "Unsaved changes",
             Some(detail),
-            &["Cancel", "Discard"],
+            options,
             cx,
         );
         let weak = cx.weak_entity();
         window
             .spawn(cx, async move |cx| {
-                let discard = matches!(answer.await, Ok(1));
+                let answer = answer.await.ok();
                 let _ = cx.update(|window, cx| {
                     weak.update(cx, |this, cx| {
                         this.dialog_open = false;
-                        if discard {
-                            this.close(close, window, cx);
+                        match (keep_session, answer) {
+                            (true, Some(1)) => {
+                                if this.can_close_window(true, window, cx) {
+                                    window.remove_window();
+                                }
+                            }
+                            (true, Some(2)) | (false, Some(1)) => this.close(close, window, cx),
+                            _ => {}
                         }
                     })
                 });
@@ -558,7 +593,9 @@ impl Workspace {
 
     fn close(&mut self, close: Close, window: &mut Window, cx: &mut Context<Self>) {
         let Close::Tab(id) = close else {
-            window.remove_window();
+            if self.can_close_window(false, window, cx) {
+                window.remove_window();
+            }
             return;
         };
         let Some(index) = self.tabs.iter().position(|tab| tab.id() == id) else {
@@ -570,6 +607,7 @@ impl Workspace {
                 Document::new("", None),
                 self.palette(),
                 self.assets_dir.clone(),
+                window.rem_size(),
                 cx,
             ));
             self.mode = Mode::Reader;
@@ -581,6 +619,46 @@ impl Workspace {
         };
         self.select_tab(selected, window, cx);
         self.update_watch(cx);
+    }
+
+    fn can_close_window(
+        &mut self,
+        keep_drafts: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.dialog_open {
+            return false;
+        }
+        let Err(error) = self.persist_session(keep_drafts, window, cx) else {
+            return true;
+        };
+        self.show_error("Could not save the session", &error, cx);
+        if !keep_drafts {
+            self.dialog_open = true;
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                "Could not save the session",
+                Some(&error.to_string()),
+                &["Cancel", "Close without saving the session"],
+                cx,
+            );
+            let weak = cx.weak_entity();
+            window
+                .spawn(cx, async move |cx| {
+                    let close = matches!(answer.await, Ok(1));
+                    let _ = cx.update(|window, cx| {
+                        let _ = weak.update(cx, |workspace, _| {
+                            workspace.dialog_open = false;
+                            if close {
+                                window.remove_window();
+                            }
+                        });
+                    });
+                })
+                .detach();
+        }
+        false
     }
 
     fn choose_paths(
@@ -823,6 +901,17 @@ impl Workspace {
         cx.notify();
     }
 
+    fn toggle_full_width(&mut self, cx: &mut Context<Self>) {
+        self.full_width = !self.full_width;
+        for tab in &self.tabs {
+            tab.reader.remeasure();
+        }
+        self.active().editor.update(cx, |editor, cx| {
+            editor.set_preview_full_width(self.full_width, cx);
+        });
+        cx.notify();
+    }
+
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.dark = !self.dark;
         let palette = self.palette();
@@ -866,8 +955,8 @@ impl Workspace {
                 row.child(
                     div()
                         .flex_shrink_0()
-                        .size(px(6.))
-                        .rounded_full()
+                        .size(rems(0.375))
+                        .rounded(rems(0.1875))
                         .bg(rgb(theme.accent)),
                 )
             })
@@ -901,11 +990,11 @@ impl Workspace {
         let chrome = div()
             .flex()
             .flex_shrink_0()
-            .h(px(40.))
+            .h(rems(2.5))
             .w_full()
             .items_center()
             .bg(rgb(theme.surface))
-            .border_b_1()
+            .border_b(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .child(drag);
         chrome
@@ -979,7 +1068,7 @@ fn window_button(
     div()
         .id(id)
         .h_full()
-        .w(px(46.))
+        .w(rems(2.875))
         .flex_shrink_0()
         .flex()
         .items_center()

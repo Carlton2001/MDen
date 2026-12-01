@@ -1,11 +1,12 @@
 use std::{cell::RefCell, env, error::Error, fs, path::PathBuf, rc::Rc};
 
-use gpui::{
-    AppContext, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px, size,
-};
+use gpui::{AppContext, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions};
 use mden_core::Document;
 use mden_export::Format;
-use mden_ui::{Themes, WatchPaths, Workspace, bind_keys};
+use mden_ui::{
+    Session, Themes, WatchPaths, Workspace, bind_keys, default_window_size, minimum_window_size,
+    session_path,
+};
 
 mod activation;
 mod ipc;
@@ -75,13 +76,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let Some((_ipc_lifetime, requests)) = ipc::start(&request)? else {
         return Ok(());
     };
-    let (document, folder) = match request.path {
-        None => (None, None),
-        Some(path) if path.is_dir() => (None, Some(path)),
-        Some(path) => (Some(load(path)?), None),
-    };
     let themes = Themes::load()?;
-    launch(document, folder, themes, requests)
+    launch(request.path, themes, requests)
 }
 
 fn load(path: PathBuf) -> std::io::Result<Document> {
@@ -101,11 +97,15 @@ fn print_outline(document: &Document) {
 }
 
 fn launch(
-    document: Option<Document>,
-    folder: Option<PathBuf>,
+    open_path: Option<PathBuf>,
     themes: Themes,
     requests: async_channel::Receiver<ipc::Request>,
 ) -> Result<(), Box<dyn Error>> {
+    let session_file = session_path();
+    let (session, session_error) = match session_file.as_deref().map(Session::load).transpose() {
+        Ok(session) => (session.flatten(), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
     let result = Rc::new(RefCell::new(Ok(())));
     let launch_result = result.clone();
     gpui_platform::application().run(move |cx| {
@@ -116,10 +116,19 @@ fn launch(
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1000.), px(750.)), cx);
+        let bounds = session
+            .as_ref()
+            .and_then(|session| session.window_bounds(cx))
+            .unwrap_or_else(|| WindowBounds::centered(None, default_window_size(), cx));
+        let display_id = cx
+            .displays()
+            .into_iter()
+            .find(|display| display.bounds().contains(&bounds.get_bounds().center()))
+            .map(|display| display.id());
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(420.), px(320.))),
+            window_bounds: Some(bounds),
+            display_id,
+            window_min_size: Some(minimum_window_size()),
             titlebar: Some(TitlebarOptions {
                 title: Some("Mden".into()),
                 appears_transparent: true,
@@ -136,7 +145,16 @@ fn launch(
         };
         match cx.open_window(options, move |window, cx| {
             cx.new(move |cx| {
-                let mut workspace = Workspace::new(document, folder, themes, watch, window, cx);
+                let mut workspace = Workspace::new(None, None, themes, watch, window, cx);
+                if let Some(path) = session_file {
+                    workspace.enable_session(path, session, window, cx);
+                }
+                if let Some(path) = open_path {
+                    workspace.open_path(path, window, cx);
+                }
+                if let Some(error) = session_error {
+                    workspace.session_load_failed(error, cx);
+                }
                 if let Some(error) = watch_error {
                     workspace.watch_failed(error, cx);
                 }

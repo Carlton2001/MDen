@@ -1,0 +1,161 @@
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use gpui::{
+    App, Bounds, CursorStyle, DispatchPhase, HitboxBehavior, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, WeakEntity, Window, canvas, fill, point, prelude::*,
+    rems, rgb, size,
+};
+
+use crate::{dimensions::RULE_WIDTH, theme::Palette};
+
+use super::Workspace;
+
+const HOVER_DELAY: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+struct Pointer {
+    grab: Cell<Option<Pixels>>,
+    hover: Cell<Option<Instant>>,
+}
+
+#[derive(IntoElement)]
+pub(super) struct SplitDivider {
+    pub owner: WeakEntity<Workspace>,
+    pub ratio: f32,
+    pub theme: Palette,
+}
+
+impl RenderOnce for SplitDivider {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pointer = window
+            .use_keyed_state("split-divider", cx, |_, _| Rc::new(Pointer::default()))
+            .read(cx)
+            .clone();
+        let Self {
+            owner,
+            ratio,
+            theme,
+        } = self;
+        canvas(
+            move |area, window, _| {
+                let center = area.left() + area.size.width * ratio;
+                let hit_width = rems(0.4375).to_pixels(window.rem_size());
+                let bounds = Bounds::new(
+                    point(center - hit_width / 2., area.top()),
+                    size(hit_width, area.size.height),
+                );
+                (
+                    area,
+                    center,
+                    window.insert_hitbox(bounds, HitboxBehavior::BlockMouse),
+                )
+            },
+            move |_, (area, center, hit), window, _| {
+                let dragging = pointer.grab.get().is_some();
+                let active = dragging
+                    || pointer
+                        .hover
+                        .get()
+                        .is_some_and(|start| start.elapsed() >= HOVER_DELAY);
+                let width =
+                    if active { rems(0.1875) } else { RULE_WIDTH }.to_pixels(window.rem_size());
+                let color = rgb(if active { theme.accent } else { theme.border });
+                let line = Bounds::new(
+                    point(center - width / 2., area.top()),
+                    size(width, area.size.height),
+                );
+                window.paint_quad(fill(line, color));
+                window.set_cursor_style(CursorStyle::ResizeLeftRight, &hit);
+                if dragging {
+                    window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
+                }
+
+                let mover = pointer.clone();
+                let move_hit = hit.clone();
+                let move_owner = owner.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    if let Some(grab) = mover.grab.get() {
+                        if event.dragging() && area.size.width > Pixels::ZERO {
+                            let left = event.position.x - area.left() - grab;
+                            let minimum = (rems(9.375).to_pixels(window.rem_size())
+                                / area.size.width)
+                                .min(0.35);
+                            let ratio = (left / area.size.width).clamp(minimum, 1. - minimum);
+                            set_ratio(&move_owner, ratio, cx);
+                            cx.stop_propagation();
+                        } else {
+                            mover.grab.set(None);
+                            window.refresh();
+                        }
+                    }
+                    if move_hit.is_hovered(window) {
+                        if mover.hover.get().is_none() {
+                            let start = Instant::now();
+                            mover.hover.set(Some(start));
+                            let pointer = mover.clone();
+                            window
+                                .spawn(cx, async move |cx| {
+                                    cx.background_executor().timer(HOVER_DELAY).await;
+                                    if pointer.hover.get() == Some(start) {
+                                        let _ = cx.update(|window, _| window.refresh());
+                                    }
+                                })
+                                .detach();
+                        }
+                    } else if mover.hover.replace(None).is_some() {
+                        window.refresh();
+                    }
+                });
+
+                let release = pointer.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && event.button == MouseButton::Left
+                        && release.grab.replace(None).is_some()
+                    {
+                        window.refresh();
+                        cx.stop_propagation();
+                    }
+                });
+
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble
+                        || event.button != MouseButton::Left
+                        || !hit.is_hovered(window)
+                    {
+                        return;
+                    }
+                    if event.click_count == 2 {
+                        pointer.grab.set(None);
+                        set_ratio(&owner, 0.5, cx);
+                    } else {
+                        pointer.grab.set(Some(event.position.x - center));
+                    }
+                    window.refresh();
+                    cx.stop_propagation();
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+fn set_ratio(owner: &WeakEntity<Workspace>, ratio: f32, cx: &mut App) {
+    let _ = owner.update(cx, |workspace, cx| {
+        if workspace.split_ratio != ratio {
+            workspace.split_ratio = ratio;
+            let tab = &mut workspace.tabs[workspace.selected];
+            let source = tab.editor.read(cx);
+            tab.pending_reader = crate::scroll::for_line(source.document(), source.top_line());
+            cx.notify();
+        }
+    });
+}

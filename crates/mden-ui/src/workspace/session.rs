@@ -1,0 +1,436 @@
+use std::{
+    error::Error,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use gpui::{App, Bounds, Context, Window, WindowBounds, point, px, rems, size};
+use mden_core::Document;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    assets,
+    dimensions::{DEFAULT_REM_SIZE, default_window_size},
+    live::PreviewPosition,
+    scroll,
+};
+
+use super::{Mode, Sidebar, Tab, Workspace};
+
+pub fn session_path() -> Option<PathBuf> {
+    assets::config_directory().map(|directory| directory.join("session.toml"))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(default)]
+pub struct Session {
+    window: Option<SavedWindow>,
+    mode: Mode,
+    dark: bool,
+    full_width: bool,
+    split_ratio: f32,
+    show_word_count: bool,
+    folder: Option<SavedPath>,
+    sidebar: Sidebar,
+    sidebar_open: bool,
+    collapsed: Vec<SavedPath>,
+    selected: usize,
+    tabs: Vec<SavedTab>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            window: None,
+            mode: Mode::Reader,
+            dark: true,
+            full_width: false,
+            split_ratio: 0.5,
+            show_word_count: false,
+            folder: None,
+            sidebar: Sidebar::Files,
+            sidebar_open: false,
+            collapsed: Vec::new(),
+            selected: 0,
+            tabs: Vec::new(),
+        }
+    }
+}
+
+impl Session {
+    pub fn load(path: &Path) -> Result<Option<Self>, Box<dyn Error>> {
+        match fs::read_to_string(path) {
+            Ok(text) => Ok(Some(toml::from_str(&text)?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn window_bounds(&self, cx: &App) -> Option<WindowBounds> {
+        let window = self.window.as_ref()?;
+        let [x, y, width, height] = window.bounds;
+        if !window.bounds.iter().all(|value| value.is_finite()) || width <= 0. || height <= 0. {
+            return None;
+        }
+        let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        let visible_length = rems(4.).to_pixels(DEFAULT_REM_SIZE);
+        let visible = cx.displays().iter().any(|display| {
+            let overlap = display.bounds().intersect(&bounds);
+            overlap.size.width >= visible_length && overlap.size.height >= visible_length
+        });
+        let bounds = if visible {
+            bounds
+        } else {
+            Bounds::centered(None, bounds.size.min(&default_window_size()), cx)
+        };
+        Some(match window.mode {
+            WindowMode::Windowed => WindowBounds::Windowed(bounds),
+            WindowMode::Maximized => WindowBounds::Maximized(bounds),
+            WindowMode::Fullscreen => WindowBounds::Fullscreen(bounds),
+        })
+    }
+
+    fn write(&self, path: &Path) -> Result<(), Box<dyn Error>> {
+        let directory = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing session directory"))?;
+        fs::create_dir_all(directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        file.write_all(toml::to_string(self)?.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedWindow {
+    bounds: [f32; 4],
+    mode: WindowMode,
+}
+
+impl From<WindowBounds> for SavedWindow {
+    fn from(value: WindowBounds) -> Self {
+        let bounds = value.get_bounds();
+        Self {
+            bounds: [
+                bounds.origin.x.into(),
+                bounds.origin.y.into(),
+                bounds.size.width.into(),
+                bounds.size.height.into(),
+            ],
+            mode: match value {
+                WindowBounds::Windowed(_) => WindowMode::Windowed,
+                WindowBounds::Maximized(_) => WindowMode::Maximized,
+                WindowBounds::Fullscreen(_) => WindowMode::Fullscreen,
+            },
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WindowMode {
+    Windowed,
+    Maximized,
+    Fullscreen,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct SavedTab {
+    path: Option<SavedPath>,
+    caret: usize,
+    source_line: f32,
+    reader_line: f32,
+    preview: Option<PreviewPosition>,
+    draft: Option<Draft>,
+}
+
+impl SavedTab {
+    fn document(&self) -> io::Result<Document> {
+        let path = self.path.as_ref().map(SavedPath::to_path_buf);
+        if let Some(draft) = &self.draft {
+            return Ok(Document::from_draft(&draft.text, &draft.saved, path));
+        }
+        let text = path
+            .as_deref()
+            .map(fs::read_to_string)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Document::new(&text, path))
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Draft {
+    text: String,
+    saved: String,
+}
+
+#[cfg(windows)]
+type NativeUnit = u16;
+#[cfg(unix)]
+type NativeUnit = u8;
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum SavedPath {
+    Text(String),
+    Native(Vec<NativeUnit>),
+}
+
+impl From<&Path> for SavedPath {
+    fn from(path: &Path) -> Self {
+        if let Some(text) = path.to_str() {
+            return Self::Text(text.to_owned());
+        }
+        #[cfg(windows)]
+        let units = {
+            use std::os::windows::ffi::OsStrExt;
+            path.as_os_str().encode_wide().collect()
+        };
+        #[cfg(unix)]
+        let units = {
+            use std::os::unix::ffi::OsStrExt;
+            path.as_os_str().as_bytes().to_vec()
+        };
+        Self::Native(units)
+    }
+}
+
+impl SavedPath {
+    fn to_path_buf(&self) -> PathBuf {
+        match self {
+            Self::Text(path) => path.into(),
+            Self::Native(units) => {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::ffi::OsStringExt;
+                    std::ffi::OsString::from_wide(units).into()
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::ffi::OsStringExt;
+                    std::ffi::OsString::from_vec(units.clone()).into()
+                }
+            }
+        }
+    }
+}
+
+impl Workspace {
+    pub fn session_load_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        self.show_error("Could not restore the session", error, cx);
+    }
+
+    pub fn enable_session(
+        &mut self,
+        path: PathBuf,
+        session: Option<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.session_path = Some(path);
+        let Some(session) = session else { return };
+        self.mode = session.mode;
+        self.full_width = session.full_width;
+        self.split_ratio = if session.split_ratio.is_finite() {
+            session.split_ratio.clamp(0.01, 0.99)
+        } else {
+            0.5
+        };
+        self.sidebar = session.sidebar;
+        self.sidebar_open = session.sidebar_open;
+        self.show_word_count = session.show_word_count;
+        if self.dark != session.dark {
+            self.toggle_theme(cx);
+        }
+        if let Some(folder) = session
+            .folder
+            .as_ref()
+            .map(SavedPath::to_path_buf)
+            .filter(|path| path.is_dir())
+        {
+            self.set_folder(folder, cx);
+            self.collapsed = session
+                .collapsed
+                .iter()
+                .map(SavedPath::to_path_buf)
+                .collect();
+        }
+
+        let mut tabs = Vec::new();
+        let mut selected = 0;
+        let mut missing = 0;
+        let mut drafts_on_disk = Vec::new();
+        for (index, saved) in session.tabs.into_iter().enumerate() {
+            let Ok(document) = saved.document() else {
+                missing += 1;
+                continue;
+            };
+            if document.is_dirty()
+                && let Some(path) = document.path()
+            {
+                drafts_on_disk.push(path.to_owned());
+            }
+            if index <= session.selected {
+                selected = tabs.len();
+            }
+            let reader_anchor = saved
+                .reader_line
+                .is_finite()
+                .then(|| scroll::for_line(&document, saved.reader_line))
+                .flatten();
+            let source_line = if saved.source_line.is_finite() {
+                saved.source_line
+            } else {
+                0.
+            };
+            let mut tab = Tab::new(
+                document,
+                self.palette(),
+                self.assets_dir.clone(),
+                window.rem_size(),
+                cx,
+            );
+            tab.editor.update(cx, |editor, cx| {
+                editor.restore_position(saved.caret, source_line, saved.preview, cx);
+            });
+            if let Some(anchor) = reader_anchor {
+                tab.scroll_reader(anchor);
+            }
+            tabs.push(tab);
+        }
+        if !tabs.is_empty() {
+            self.tabs = tabs;
+            self.selected = selected;
+            self.reveal_tab(selected, window, cx);
+        }
+        let caret_line = self.active().editor.read(cx).position().0;
+        self.focus_panel_at(caret_line, window, cx);
+        self.update_watch(cx);
+        if !drafts_on_disk.is_empty() {
+            self.files_changed(drafts_on_disk, cx);
+        }
+        if missing > 0 {
+            self.show_error(
+                "Session restored",
+                format!("{missing} tabs could not be reopened"),
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    pub(super) fn persist_session(
+        &self,
+        keep_drafts: bool,
+        window: &Window,
+        cx: &App,
+    ) -> Result<(), Box<dyn Error>> {
+        let Some(path) = &self.session_path else {
+            return Ok(());
+        };
+        let mut selected = 0;
+        let mut tabs = Vec::with_capacity(self.tabs.len());
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let editor = tab.editor.read(cx);
+            let document = editor.document();
+            if !keep_drafts && document.path().is_none() && document.is_dirty() {
+                continue;
+            }
+            if index <= self.selected {
+                selected = tabs.len();
+            }
+            let (caret, source_line, preview) = editor.session_position();
+            let reader_line = scroll::for_block(
+                document,
+                tab.pending_reader.unwrap_or_else(|| tab.reader_anchor()),
+            )
+            .unwrap_or(source_line);
+            tabs.push(SavedTab {
+                path: document.path().map(SavedPath::from),
+                caret,
+                source_line,
+                reader_line,
+                preview,
+                draft: (keep_drafts && document.is_dirty()).then(|| Draft {
+                    text: document.rope().to_string(),
+                    saved: document.saved_text(),
+                }),
+            });
+        }
+        let mut collapsed: Vec<_> = self.collapsed.iter().map(PathBuf::as_path).collect();
+        collapsed.sort_unstable();
+        Session {
+            window: Some(window.window_bounds().into()),
+            mode: self.mode,
+            dark: self.dark,
+            full_width: self.full_width,
+            split_ratio: self.split_ratio,
+            show_word_count: self.show_word_count,
+            folder: self.folder.as_deref().map(SavedPath::from),
+            sidebar: self.sidebar,
+            sidebar_open: self.sidebar_open,
+            collapsed: collapsed.into_iter().map(SavedPath::from).collect(),
+            selected,
+            tabs,
+        }
+        .write(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_round_trips_native_paths_and_dirty_conflict_baselines() -> Result<(), Box<dyn Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("session.toml");
+        #[cfg(windows)]
+        let native = SavedPath::Native(vec![0xd800]);
+        #[cfg(unix)]
+        let native = SavedPath::Native(vec![0xff]);
+        let expected_path = native.to_path_buf();
+        let session = Session {
+            full_width: true,
+            tabs: vec![
+                SavedTab {
+                    path: Some(SavedPath::from(expected_path.as_path())),
+                    draft: Some(Draft {
+                        text: "draft\r\n".to_owned(),
+                        saved: "original\r\n".to_owned(),
+                    }),
+                    ..SavedTab::default()
+                },
+                SavedTab::default(),
+            ],
+            ..Session::default()
+        };
+        session.write(&path)?;
+        let restored = Session::load(&path)?.ok_or("session was not saved")?;
+        assert!(restored.full_width);
+        assert_eq!(restored.tabs.len(), 2);
+        let draft = restored.tabs[0].document()?;
+        assert!(draft.is_dirty());
+        assert_eq!(draft.path(), Some(expected_path.as_path()));
+        assert_eq!(draft.rope(), "draft\r\n");
+        assert!(draft.matches_saved_text("original\r\n"));
+        assert!(!draft.matches_saved_text("external change\r\n"));
+        let blank = restored.tabs[1].document()?;
+        assert!(blank.path().is_none() && !blank.is_dirty());
+
+        Session::default().write(&path)?;
+        assert!(
+            Session::load(&path)?
+                .ok_or("session was not replaced")?
+                .tabs
+                .is_empty()
+        );
+        Ok(())
+    }
+}

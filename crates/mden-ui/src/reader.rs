@@ -5,14 +5,18 @@ use std::{
 
 use gpui::{
     AnyElement, App, ClipboardItem, CursorStyle, Div, Entity, ExternalPaths, FontStyle, FontWeight,
-    HighlightStyle, ListState, ObjectFit, Pixels, SharedString, StyledText, div, img, list,
-    prelude::*, px, rgb,
+    HighlightStyle, ListState, ObjectFit, Pixels, Rems, SharedString, StyledText, div, img, list,
+    prelude::*, rems, rgb,
 };
+
+pub(crate) const READING_COLUMN_WIDTH: Rems = rems(42.5);
+pub(crate) const SPLIT_COLUMN_WIDTH: Rems = rems(60.);
 use mden_core::{BlockKind, BlockNode};
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, Tag, TagEnd};
 
 use crate::{
-    live::Content,
+    dimensions::RULE_WIDTH,
+    live::{Content, FIRST_ROW_TOP_PADDING, ROW_PADDING},
     source::{LINE_HEIGHT, SourceEditor},
     syntax::Syntax,
     theme::{MONOSPACE, Palette},
@@ -23,28 +27,23 @@ pub(crate) fn reader(
     state: ListState,
     syntax: std::rc::Rc<Syntax>,
     theme: Palette,
-    tail_height: Pixels,
+    width_limit: Option<Rems>,
 ) -> impl IntoElement {
-    list(state, move |index, _, cx: &mut App| {
+    list(state, move |index, window, cx: &mut App| {
         let document = editor.read(cx).document();
         let ast = document.ast();
         if let Some(frontmatter) = &ast.frontmatter
             && index == 0
         {
-            return column()
-                .child(metadata(&frontmatter.contents, theme))
-                .into_any_element();
+            return center_column(
+                column(width_limit).child(metadata(&frontmatter.contents, theme)),
+            );
         }
         let offset = usize::from(ast.frontmatter.is_some());
         let Some(block) = ast.blocks.get(index.saturating_sub(offset)) else {
-            // A tail item lets the last block align with Source without reducing the
-            // list's paintable area as list padding would.
-            if tail_height > px(0.) && index == ast.blocks.len() + offset {
-                return div().w_full().h(tail_height).into_any_element();
-            }
             return div().into_any_element();
         };
-        let row = column()
+        let row = column(width_limit)
             .when(index == 0, |row| row.pt_8())
             .child(render_block(
                 index,
@@ -56,11 +55,12 @@ pub(crate) fn reader(
                     editor: editor.clone(),
                     revision: document.revision(),
                     live: false,
+                    rem_size: window.rem_size(),
                 },
             ));
         #[cfg(test)]
         let row = paint_probe::observe(row, index);
-        row.into_any_element()
+        center_column(row)
     })
     .size_full()
 }
@@ -72,7 +72,7 @@ pub(crate) fn preview(
     theme: Palette,
     focused: bool,
 ) -> impl IntoElement {
-    list(state, move |index, _, cx: &mut App| {
+    list(state, move |index, window, cx: &mut App| {
         let source = editor.read(cx);
         let Some(live) = source.live() else {
             return div().into_any_element();
@@ -81,6 +81,7 @@ pub(crate) fn preview(
             return div().into_any_element();
         };
         let document = source.document();
+        let rem_size = window.rem_size();
         let active = focused && live.editing && index == live.active;
         let render = || match row.content {
             Content::Frontmatter => document
@@ -99,14 +100,15 @@ pub(crate) fn preview(
                     editor: editor.clone(),
                     revision: document.revision(),
                     live: true,
+                    rem_size,
                 },
             ),
             Content::Source => div().into_any_element(),
         };
-        let body = div().relative().min_h(px(LINE_HEIGHT));
+        let body = div().relative().min_h(LINE_HEIGHT);
         let body = if active {
             let body = if let Some(height) = live.height {
-                body.h(height.max(px(LINE_HEIGHT)))
+                body.h(height.max(LINE_HEIGHT.to_pixels(rem_size)))
             } else {
                 body.child(div().invisible().child(render()))
             };
@@ -143,13 +145,13 @@ pub(crate) fn preview(
                 .child(render())
                 .into_any_element()
         };
-        let row = column()
-            .py(px(8.))
-            .when(index == 0, |row| row.pt(px(32.)))
+        let row = column((!live.full_width).then_some(READING_COLUMN_WIDTH))
+            .py(ROW_PADDING)
+            .when(index == 0, |row| row.pt(FIRST_ROW_TOP_PADDING))
             .child(body);
         #[cfg(test)]
         let row = paint_probe::observe(row, index);
-        row.into_any_element()
+        center_column(row)
     })
     .size_full()
 }
@@ -165,8 +167,21 @@ fn metadata(contents: &str, theme: Palette) -> Div {
         .child(contents.to_owned())
 }
 
-fn column() -> Div {
-    div().w_full().max_w(px(680.)).mx_auto().px_6().py_2()
+fn column(width_limit: Option<Rems>) -> Div {
+    div()
+        .w_full()
+        .when_some(width_limit, |column, limit| column.max_w(limit))
+        .px_6()
+        .py_2()
+}
+
+fn center_column(column: Div) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .child(column)
+        .into_any_element()
 }
 
 #[derive(Clone)]
@@ -174,6 +189,7 @@ struct Interaction {
     editor: Entity<SourceEditor>,
     revision: u64,
     live: bool,
+    rem_size: Pixels,
 }
 
 fn render_block(
@@ -187,7 +203,7 @@ fn render_block(
     if matches!(block.kind, BlockKind::ThematicBreak | BlockKind::PageBreak) {
         return div()
             .w_full()
-            .h(px(1.))
+            .h(RULE_WIDTH)
             .bg(rgb(theme.border))
             .my_3()
             .into_any_element();
@@ -212,7 +228,7 @@ fn render_block(
             .id(("code-block", index))
             .group("code-block")
             .rounded_md()
-            .border_1()
+            .border(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .bg(rgb(theme.surface))
             .font_family(MONOSPACE)
@@ -250,7 +266,7 @@ fn render_block(
     if block.kind == BlockKind::Table {
         return render_table(index, block, theme, interaction).into_any_element();
     }
-    let mut inline = Inline::new(theme);
+    let mut inline = Inline::new(theme, interaction.rem_size);
     let mut lists = Vec::new();
     let mut images = Vec::new();
     let mut image = None;
@@ -310,24 +326,24 @@ fn render_block(
     };
     let heading_size = block.events.iter().find_map(|span| match &span.event {
         Event::Start(Tag::Heading { level, .. }) => Some(match level {
-            pulldown_cmark::HeadingLevel::H1 => 34.,
-            pulldown_cmark::HeadingLevel::H2 => 27.,
-            pulldown_cmark::HeadingLevel::H3 => 22.,
-            _ => 18.,
+            pulldown_cmark::HeadingLevel::H1 => 2.125,
+            pulldown_cmark::HeadingLevel::H2 => 1.6875,
+            pulldown_cmark::HeadingLevel::H3 => 1.375,
+            _ => 1.125,
         }),
         _ => None,
     });
-    let mut body = div().text_size(px(16.)).line_height(px(26.));
+    let mut body = div().text_size(rems(1.)).line_height(rems(1.625));
     if let Some(size) = heading_size {
         body = body
-            .text_size(px(size))
-            .line_height(px(size * 1.25))
+            .text_size(rems(size))
+            .line_height(rems(size * 1.25))
             .font_weight(FontWeight::SEMIBOLD)
             .pt_2();
     }
     if matches!(block.kind, BlockKind::BlockQuote | BlockKind::Callout(_)) {
         body = body
-            .border_l_2()
+            .border_l(rems(0.125))
             .border_color(rgb(theme.accent))
             .pl_4()
             .pr_3()
@@ -353,7 +369,7 @@ fn render_block(
                 .child(
                     img(location)
                         .w_full()
-                        .h(px(300.))
+                        .h(rems(18.75))
                         .object_fit(ObjectFit::Contain),
                 )
                 .when(!alt.is_empty(), |row| {
@@ -387,12 +403,12 @@ fn render_table(
 ) -> impl IntoElement {
     let mut table = div()
         .id(("table", index))
-        .border_1()
+        .border(RULE_WIDTH)
         .rounded_md()
         .border_color(rgb(theme.border))
         .overflow_hidden();
     let mut row = div();
-    let mut cell = Inline::new(theme);
+    let mut cell = Inline::new(theme, interaction.rem_size);
     let mut align = &[][..];
     let mut column = 0;
     let mut row_number = 0;
@@ -405,7 +421,7 @@ fn render_table(
                 if matches!(span.event, Event::Start(Tag::TableHead)) {
                     row = row.bg(rgb(theme.surface)).font_weight(FontWeight::SEMIBOLD);
                 } else {
-                    row = row.border_t_1().border_color(rgb(theme.border));
+                    row = row.border_t(RULE_WIDTH).border_color(rgb(theme.border));
                 }
             }
             Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
@@ -415,7 +431,8 @@ fn render_table(
             Event::End(TagEnd::TableCell) => {
                 let id = ("table-cell", row_number * align.len() + column);
                 let rendered =
-                    std::mem::replace(&mut cell, Inline::new(theme)).interactive(id, interaction);
+                    std::mem::replace(&mut cell, Inline::new(theme, interaction.rem_size))
+                        .interactive(id, interaction);
                 row = row.child(
                     div()
                         .flex_1()
@@ -453,10 +470,11 @@ struct Inline {
     link: usize,
     strike: usize,
     targets: Vec<Target>,
+    strikethrough_thickness: Pixels,
 }
 
 impl Inline {
-    fn new(theme: Palette) -> Self {
+    fn new(theme: Palette, rem_size: Pixels) -> Self {
         Self {
             text: String::new(),
             highlights: Vec::new(),
@@ -466,6 +484,7 @@ impl Inline {
             link: 0,
             strike: 0,
             targets: Vec::new(),
+            strikethrough_thickness: RULE_WIDTH.to_pixels(rem_size),
         }
     }
 
@@ -487,7 +506,7 @@ impl Inline {
                     color: (self.link > 0 || code).then(|| rgb(self.theme.accent).into()),
                     background_color: code.then(|| rgb(self.theme.raised).into()),
                     strikethrough: (self.strike > 0).then_some(gpui::StrikethroughStyle {
-                        thickness: px(1.),
+                        thickness: self.strikethrough_thickness,
                         color: None,
                     }),
                     ..Default::default()
@@ -607,7 +626,7 @@ pub(crate) mod paint_probe {
                 |_, _, _| (),
                 move |bounds, (), window, _| {
                     let visible = bounds.intersect(&window.content_mask().bounds);
-                    if visible.size.width > px(0.) && visible.size.height > px(0.) {
+                    if visible.size.width > Pixels::ZERO && visible.size.height > Pixels::ZERO {
                         PAINTED_BLOCKS.with_borrow_mut(|painted| painted.push((index, visible)));
                     }
                 },
@@ -632,7 +651,11 @@ pub(crate) mod paint_probe {
             move |_, (), window, _| {
                 for &(text, source) in &offsets {
                     if let Some(position) = layout.position_for_index(text) {
-                        let hit = position + point(px(2.), layout.line_height() / 2.);
+                        let hit = position
+                            + point(
+                                rems(0.125).to_pixels(window.rem_size()),
+                                layout.line_height() / 2.,
+                            );
                         if window.content_mask().bounds.contains(&hit) {
                             PAINTED_TARGETS.with_borrow_mut(|targets| targets.push((source, hit)));
                         }
@@ -641,7 +664,7 @@ pub(crate) mod paint_probe {
             },
         )
         .absolute()
-        .size(px(1.))
+        .size(RULE_WIDTH)
         .into_any_element()
     }
 

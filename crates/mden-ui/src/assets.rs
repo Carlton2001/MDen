@@ -33,16 +33,22 @@ pub fn default_directory() -> PathBuf {
     EditorConfig::default().assets_dir
 }
 
-pub fn directory() -> Result<PathBuf, Box<dyn Error>> {
+pub(crate) fn config_directory() -> Option<PathBuf> {
     let config_home = if cfg!(target_os = "windows") {
-        env::var_os("APPDATA").map(PathBuf::from)
+        env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
     } else {
         env::var_os("XDG_CONFIG_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
     };
-    let Some(path) = config_home.map(|home| home.join("mden/config.toml")) else {
+    config_home.map(|home| home.join("mden"))
+}
+
+pub fn directory() -> Result<PathBuf, Box<dyn Error>> {
+    let Some(path) = config_directory().map(|directory| directory.join("config.toml")) else {
         return Ok(default_directory());
     };
     let config: Config = match fs::read_to_string(path) {

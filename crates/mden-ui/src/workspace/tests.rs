@@ -1,12 +1,375 @@
 use std::{cell::RefCell, fs, rc::Rc};
 
 use gpui::{
-    AppContext, Bounds, Keystroke, MouseDownEvent, MouseUpEvent, PlatformInput, Point,
-    TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, size,
+    AppContext, Bounds, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    Point, ScrollDelta, ScrollEvent, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowOptions, px, size,
 };
 use mden_core::BlockKind;
 
 use super::*;
+
+#[test]
+#[ignore = "requires a native display server"]
+fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dyn std::error::Error>>
+{
+    let files = tempfile::tempdir()?;
+    let folder = dunce::canonicalize(files.path())?;
+    let first = folder.join("first.md");
+    let second = folder.join("second.md");
+    let session_file = folder.join("session.toml");
+    let paragraphs = "A paragraph in the restored document.\n\n".repeat(80);
+    fs::write(&first, "# First\n")?;
+    fs::write(&second, &paragraphs)?;
+    let themes = Themes::load()?;
+    let finished = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let outcome = finished.clone();
+    gpui_platform::application().run(move |cx| {
+        crate::reader::paint_probe::take();
+        let bounds = WindowBounds::centered(None, size(px(1200.), px(620.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| {
+                    Workspace::new(
+                        Some(Document::new("# First\n", Some(first))),
+                        None,
+                        themes,
+                        None,
+                        window,
+                        cx,
+                    )
+                })
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    let column = painted_column();
+                    let pane_width = window.viewport_size().width;
+                    let default_width = pane_width
+                        .min(crate::reader::READING_COLUMN_WIDTH.to_pixels(window.rem_size()));
+                    let restored = root.update(
+                        cx,
+                        |workspace, cx| -> Result<(), Box<dyn std::error::Error>> {
+                            if (column.size.width - default_width).abs() > px(1.)
+                                || (column.center().x - pane_width / 2.).abs() > px(1.)
+                            {
+                                return Err(
+                                    "the default rendering column was not capped and centered"
+                                        .into(),
+                                );
+                            }
+                            workspace.open_file(second.clone(), window, cx);
+                            workspace.toggle_full_width(cx);
+                            workspace.toggle_theme(cx);
+                            workspace.split_ratio = 0.63;
+                            workspace.show_word_count = true;
+                            workspace.sidebar = Sidebar::Outline;
+                            workspace.follow_source(27.5, cx);
+                            workspace.active().editor.update(cx, |editor, cx| {
+                                let rope = editor.document().rope();
+                                let (end, caret) = (rope.len_bytes(), rope.line_to_byte(30));
+                                editor
+                                    .document_mut()
+                                    .apply_edit(end..end, "Unsaved draft\n")?;
+                                editor.restore_position(caret, 24.5, None, cx);
+                                Ok::<_, mden_core::EditError>(())
+                            })?;
+                            workspace.enable_session(session_file.clone(), None, window, cx);
+                            workspace.persist_session(true, window, cx)?;
+                            fs::write(&second, "Changed on disk\n")?;
+                            let restored =
+                                Session::load(&session_file)?.ok_or("the session was not saved")?;
+                            if restored.window_bounds(cx).is_none() {
+                                return Err("window geometry was not saved".into());
+                            }
+                            workspace.enable_session(session_file, Some(restored), window, cx);
+                            let editor = workspace.active().editor.read(cx);
+                            if workspace.tabs.len() != 2
+                                || workspace.selected != 1
+                                || editor.document().path() != Some(second.as_path())
+                            {
+                                return Err(
+                                    "the open tabs or their selection were not restored".into()
+                                );
+                            }
+                            if workspace.dark
+                                || !workspace.full_width
+                                || workspace.split_ratio != 0.63
+                                || !workspace.show_word_count
+                                || workspace.sidebar != Sidebar::Outline
+                            {
+                                return Err(
+                                    "the appearance and layout settings were not restored".into()
+                                );
+                            }
+                            if editor.position() != (30, 0) || editor.top_line() != 24.5 {
+                                return Err(
+                                    "the cursor or source scroll position was not restored".into(),
+                                );
+                            }
+                            let draft = format!("{paragraphs}Unsaved draft\n");
+                            if editor.document().rope() != draft.as_str()
+                                || !editor.document().is_dirty()
+                                || workspace
+                                    .active()
+                                    .disk
+                                    .as_ref()
+                                    .is_none_or(|change| !change.visible)
+                            {
+                                return Err("the unsaved draft or external change was lost".into());
+                            }
+                            Ok(())
+                        },
+                    );
+                    if let Err(error) = restored {
+                        *finished.borrow_mut() = Err(error.to_string());
+                        cx.quit();
+                        return;
+                    }
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |window, cx| {
+                            let wide = painted_column().size.width;
+                            if (wide - window.viewport_size().width).abs() > px(1.) {
+                                *finished.borrow_mut() = Err(
+                                    "Full width did not expand the rendering column".to_owned(),
+                                );
+                                cx.quit();
+                                return;
+                            }
+                            window.set_rem_size(crate::dimensions::DEFAULT_REM_SIZE * 1.25);
+                            root.update(cx, |workspace, cx| {
+                                workspace.toggle_full_width(cx);
+                                workspace.split_ratio = 0.15;
+                                workspace.change_mode(Mode::Split, window, cx);
+                            });
+                            window.on_next_frame(move |window, _| {
+                                window.on_next_frame(move |window, cx| {
+                                    let column = painted_column();
+                                    let pane = root.read(cx).active().reader.viewport_bounds();
+                                    let width = pane.size.width.min(
+                                        crate::reader::SPLIT_COLUMN_WIDTH
+                                            .to_pixels(window.rem_size()),
+                                    );
+                                    *finished.borrow_mut() = if (column.size.width - width).abs()
+                                        <= px(1.)
+                                        && (column.center().x - pane.center().x).abs() <= px(1.)
+                                    {
+                                        Ok(())
+                                    } else {
+                                        Err("Split did not use the wider centered column"
+                                            .to_owned())
+                                    };
+                                    cx.quit();
+                                });
+                            });
+                        });
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+fn painted_column() -> Bounds<gpui::Pixels> {
+    crate::reader::paint_probe::take()
+        .into_iter()
+        .map(|(_, bounds)| bounds)
+        .max_by_key(|bounds| bounds.size.width)
+        .unwrap_or_default()
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn split_divider_and_wrapped_source_are_interactive() -> Result<(), Box<dyn std::error::Error>> {
+    let text = format!(
+        "{}\n\n{}",
+        "groupe 👩‍💻 mot ".repeat(180),
+        "A short paragraph.\n\n".repeat(150),
+    );
+    let document = Document::new(&text, None);
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    gpui_platform::application().run(move |cx| {
+        let bounds = Bounds::centered(None, size(px(940.), px(620.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            move |window, cx| {
+                window.set_rem_size(crate::dimensions::DEFAULT_REM_SIZE * 1.25);
+                cx.new(move |cx| Workspace::new(Some(document), None, themes, None, window, cx))
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.change_mode(Mode::Split, window, cx);
+            let root = cx.entity();
+            let editor = workspace.active().editor.clone();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    let width = window.viewport_size().width;
+                    let y = window.viewport_size().height / 2.;
+                    let initial = editor.read(cx).scrollbar_position().0;
+                    let press = move |x, count| {
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            position: gpui::point(x, y),
+                            button: MouseButton::Left,
+                            click_count: count,
+                            ..Default::default()
+                        })
+                    };
+                    let release = move |x| {
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            position: gpui::point(x, y),
+                            button: MouseButton::Left,
+                            ..Default::default()
+                        })
+                    };
+                    let result = (|| {
+                        let scrollbar = width / 2. - px(8.);
+                        window.dispatch_event(press(scrollbar, 1), cx);
+                        window.dispatch_event(release(scrollbar), cx);
+                        if editor.read(cx).top_line() <= 0. {
+                            return Err("clicking the Source rail did not scroll".to_owned());
+                        }
+                        for key in ["end", "up"] {
+                            window.dispatch_keystroke(
+                                Keystroke::parse(key).map_err(|error| error.to_string())?,
+                                cx,
+                            );
+                        }
+                        let (line, column) = editor.read(cx).position();
+                        if line != 0
+                            || column == 0
+                            || column >= text.lines().next().unwrap_or_default().chars().count()
+                            || editor.read(cx).document().rope() != text.as_str()
+                        {
+                            return Err("Up did not move within the wrapped source line".to_owned());
+                        }
+                        let target = width * 0.68;
+                        window.dispatch_event(press(width / 2., 1), cx);
+                        window.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: gpui::point(target, y),
+                                pressed_button: Some(MouseButton::Left),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        window.dispatch_event(release(target), cx);
+                        if (root.read(cx).split_ratio - 0.68).abs() > 0.01 {
+                            return Err("dragging did not resize both panes".to_owned());
+                        }
+                        Ok(target)
+                    })();
+                    let target = match result {
+                        Ok(target) => target,
+                        Err(error) => {
+                            *finished.borrow_mut() = Err(error);
+                            cx.quit();
+                            return;
+                        }
+                    };
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |window, cx| {
+                            let checked = (|| {
+                                if editor.read(cx).scrollbar_position().0 >= initial {
+                                    return Err(
+                                        "widening Source did not reduce the number of wrapped rows"
+                                            .to_owned(),
+                                    );
+                                }
+                                window.dispatch_event(press(target, 2), cx);
+                                window.dispatch_event(release(target), cx);
+                                if root.read(cx).split_ratio != 0.5 {
+                                    return Err(
+                                        "double-click did not reset the split to 50%".to_owned()
+                                    );
+                                }
+                                editor.update(cx, |editor, cx| editor.scroll_to_line(0., cx));
+                                root.update(cx, |workspace, cx| workspace.follow_source(0., cx));
+                                Ok(())
+                            })();
+                            if checked.is_err() {
+                                *finished.borrow_mut() = checked;
+                                cx.quit();
+                                return;
+                            }
+                            window.on_next_frame(move |window, _| {
+                                window.on_next_frame(move |window, cx| {
+                                    let rail = width - px(8.);
+                                    window.dispatch_event(press(rail, 1), cx);
+                                    window.dispatch_event(release(rail), cx);
+                                    window.on_next_frame(move |window, _| {
+                                        window.on_next_frame(move |window, cx| {
+                                            if editor.read(cx).top_line() <= 40. {
+                                                *finished.borrow_mut() = Err("the Reader rail did not reach unmeasured paragraphs and sync Source".to_owned());
+                                                cx.quit();
+                                                return;
+                                            }
+                                            window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
+                                                position: gpui::point(width / 4., y),
+                                                delta: ScrollDelta::Pixels(gpui::point(px(0.), px(-100_000.))),
+                                                ..Default::default()
+                                            }), cx);
+                                            window.on_next_frame(move |window, _| {
+                                                window.on_next_frame(move |_, cx| {
+                                                    *finished.borrow_mut() = check_split_scroll_end(root.read(cx), cx);
+                                                    cx.quit();
+                                                });
+                                            });
+                                        });
+                                    });
+                                });
+                            });
+                        });
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+fn check_split_scroll_end(workspace: &Workspace, cx: &App) -> Result<(), String> {
+    let tab = workspace.active();
+    let editor = tab.editor.read(cx);
+    let viewport = tab.reader.viewport_bounds();
+    let visible_lines =
+        viewport.size.height / crate::source::LINE_HEIGHT.to_pixels(workspace.rem_size);
+    // The test document ends with short lines that each fit on a single visual row.
+    let remaining_lines = editor.document().rope().len_lines() as f32 - editor.top_line();
+    if (remaining_lines - visible_lines).abs() > 1. {
+        return Err(
+            "Source did not stop with the last lines at the bottom of the viewport".to_owned(),
+        );
+    }
+    let last = tab.reader.bounds_for_item(tab.reader.item_count() - 1);
+    if last.is_none_or(|bounds| (bounds.bottom() - viewport.bottom()).abs() > px(1.)) {
+        return Err("Reader did not keep its last block at the bottom of the viewport".to_owned());
+    }
+    Ok(())
+}
 
 #[test]
 #[ignore = "requires a native display server"]
@@ -70,8 +433,9 @@ fn split_scroll_and_dirty_tabs_in_a_native_window() -> Result<(), Box<dyn std::e
                     window.on_next_frame(move |window, cx| {
                         let checked = weak.update(cx, |workspace, cx| -> Result<(), String> {
                             let split = window.viewport_size().width / 2.;
-                            if !crate::reader::paint_probe::take().iter().any(|(index, bounds)| {
-                                *index == code_item && bounds.left() >= split
+                            let painted = crate::reader::paint_probe::take();
+                            if !painted.iter().any(|(index, bounds)| {
+                                *index == code_item && bounds.left() >= split - px(1.)
                             }) {
                                 return Err("the Reader did not paint the visible Markdown block in the right pane".to_owned());
                             }
