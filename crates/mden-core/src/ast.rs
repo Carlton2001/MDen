@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, hash_map::Entry},
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
 };
@@ -73,6 +74,7 @@ impl BlockNode {
 pub struct OutlineItem {
     pub level: u8,
     pub title: String,
+    pub anchor: String,
     pub byte_range: Range<usize>,
     pub line: usize,
 }
@@ -82,6 +84,7 @@ pub struct DocumentAst {
     pub blocks: Vec<BlockNode>,
     pub outline: Vec<OutlineItem>,
     pub frontmatter: Option<Frontmatter>,
+    pub link_references: Vec<String>,
     next_id: u64,
 }
 
@@ -156,6 +159,7 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
         outline: Vec::with_capacity(previous.outline.len()),
         next_id: previous.next_id,
         frontmatter: None,
+        link_references: Vec::new(),
     };
     let mut unchanged = previous
         .blocks
@@ -167,6 +171,13 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
         })
         .peekable();
     let mut parser = Parser::new_ext(source, options).into_offset_iter();
+    ast.link_references = parser
+        .reference_definitions()
+        .iter()
+        .map(|(label, _)| label.to_owned())
+        .collect();
+    ast.link_references.sort_unstable();
+    let mut anchors = HashMap::new();
     while let Some((event, range)) = parser.next() {
         let mut depth = usize::from(matches!(event, Event::Start(_)));
         let metadata_kind = match event {
@@ -261,12 +272,7 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
             continue;
         }
 
-        if matches!(
-            kind,
-            BlockKind::Heading | BlockKind::BlockQuote | BlockKind::Callout(_) | BlockKind::List
-        ) {
-            append_outline(&events, &line_at, &mut ast.outline);
-        }
+        append_outline(&events, &line_at, &mut ast.outline, &mut anchors);
         let line_range = block_line_at(range.start)..block_line_at(range.end.saturating_sub(1)) + 1;
         ast.blocks.push(BlockNode {
             id,
@@ -284,6 +290,7 @@ fn append_outline(
     events: &[SpannedEvent],
     line_at: &impl Fn(usize) -> usize,
     outline: &mut Vec<OutlineItem>,
+    anchors: &mut HashMap<String, usize>,
 ) {
     let mut heading: Option<OutlineItem> = None;
     for span in events {
@@ -300,11 +307,32 @@ fn append_outline(
                 heading = Some(OutlineItem {
                     level,
                     title: String::new(),
+                    anchor: String::new(),
                     byte_range: span.byte_range.clone(),
                     line: line_at(span.byte_range.start),
                 });
             }
-            Event::End(TagEnd::Heading(_)) => outline.extend(heading.take()),
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some(mut item) = heading.take() {
+                    let mut base: String = item
+                        .title
+                        .trim()
+                        .chars()
+                        .flat_map(char::to_lowercase)
+                        .filter_map(|character| match character {
+                            character if character.is_whitespace() => Some('-'),
+                            '-' | '_' => Some(character),
+                            character if character.is_alphanumeric() => Some(character),
+                            _ => None,
+                        })
+                        .collect();
+                    if base.is_empty() {
+                        base = "heading".into();
+                    }
+                    item.anchor = unique_anchor(anchors, base);
+                    outline.push(item);
+                }
+            }
             Event::Text(text) | Event::Code(text) if let Some(item) = &mut heading => {
                 item.title.push_str(text)
             }
@@ -313,5 +341,24 @@ fn append_outline(
             }
             _ => {}
         }
+    }
+}
+
+fn unique_anchor(anchors: &mut HashMap<String, usize>, base: String) -> String {
+    let mut suffix = match anchors.entry(base.clone()) {
+        Entry::Vacant(entry) => {
+            entry.insert(1);
+            return base;
+        }
+        Entry::Occupied(entry) => *entry.get(),
+    };
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if let Entry::Vacant(entry) = anchors.entry(candidate.clone()) {
+            entry.insert(1);
+            anchors.insert(base, suffix + 1);
+            return candidate;
+        }
+        suffix += 1;
     }
 }

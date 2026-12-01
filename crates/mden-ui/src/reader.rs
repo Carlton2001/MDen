@@ -403,6 +403,10 @@ fn render_block(
 }
 
 fn local_image(path: Option<&Path>, destination: &str) -> Option<PathBuf> {
+    let decoded = percent_encoding::percent_decode_str(destination)
+        .decode_utf8()
+        .ok()?;
+    let destination = decoded.as_ref();
     if destination.contains("://")
         || destination.starts_with("//")
         || destination.starts_with("\\\\")

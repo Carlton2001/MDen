@@ -52,11 +52,28 @@ pub fn render(document: &Document) -> String {
                 .map(|span| literal_html(span.event.clone())),
         )
     });
+    let mut headings = document.ast().outline.iter();
     let mut images = Vec::new();
     let mut links = Vec::new();
     push_html(
         &mut output,
         events.filter_map(|event| match event {
+            Event::Start(Tag::Heading {
+                level,
+                id,
+                classes,
+                attrs,
+            }) => {
+                let anchor = headings
+                    .next()
+                    .map(|heading| heading.anchor.as_str().into());
+                Some(Event::Start(Tag::Heading {
+                    level,
+                    id: id.or(anchor),
+                    classes,
+                    attrs,
+                }))
+            }
             Event::Start(Tag::Image {
                 link_type,
                 dest_url,

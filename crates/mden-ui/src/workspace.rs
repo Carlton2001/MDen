@@ -6,10 +6,9 @@ use std::{
 };
 
 use gpui::{
-    App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyBinding,
-    ListAlignment, ListOffset, ListState, MouseButton, PathPromptOptions, Pixels, PromptLevel,
-    ScrollHandle, Stateful, Subscription, Window, WindowControlArea, actions, div, prelude::*,
-    rems, rgb,
+    App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, KeyBinding, ListAlignment,
+    ListOffset, ListState, MouseButton, PathPromptOptions, Pixels, PromptLevel, ScrollHandle,
+    Stateful, Subscription, Window, WindowControlArea, actions, div, prelude::*, rems, rgb,
 };
 use mden_core::Document;
 
@@ -29,6 +28,7 @@ mod disk;
 mod export;
 mod panels;
 mod session;
+mod settings;
 mod split;
 mod tabs;
 #[cfg(test)]
@@ -260,6 +260,9 @@ pub struct Workspace {
     split_reversed: bool,
     full_width: bool,
     markdown_toolbar: bool,
+    markdown_completion: bool,
+    settings_open: bool,
+    settings_focus: FocusHandle,
     markdown_toolbar_overflow: Rc<Cell<bool>>,
     markdown_toolbar_scroll: ScrollHandle,
     table_grid: Option<(usize, usize)>,
@@ -280,7 +283,7 @@ pub struct Workspace {
     folder: Option<PathBuf>,
     scan_ticket: u64,
     scanning: bool,
-    index: FileIndex,
+    index: Rc<FileIndex>,
     collapsed: HashSet<PathBuf>,
     rows: Vec<FileRow>,
     picker: Option<Picker>,
@@ -368,6 +371,9 @@ impl Workspace {
             split_reversed: false,
             full_width: false,
             markdown_toolbar: true,
+            markdown_completion: true,
+            settings_open: false,
+            settings_focus: cx.focus_handle(),
             markdown_toolbar_overflow: Rc::default(),
             markdown_toolbar_scroll: ScrollHandle::new(),
             table_grid: None,
@@ -388,7 +394,7 @@ impl Workspace {
             folder: None,
             scan_ticket: 0,
             scanning: false,
-            index: FileIndex::default(),
+            index: Rc::default(),
             collapsed: HashSet::new(),
             rows: Vec::new(),
             picker: None,
@@ -427,17 +433,37 @@ impl Workspace {
     }
 
     fn focus_panel_at(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
         let syntax = (self.mode == Mode::LivePreview).then(|| self.syntax.clone());
         self.active().editor.update(cx, |editor, cx| {
             editor.set_live(syntax, line, window, cx);
             editor.set_preview_full_width(self.full_width, cx);
         });
+        self.configure_editor_completion(cx);
         let focus = if self.mode == Mode::Reader {
             self.focus.clone()
         } else {
             self.active().editor.read(cx).focus_handle(cx)
         };
         window.focus(&focus, cx);
+    }
+
+    fn configure_editor_completion(&self, cx: &mut Context<Self>) {
+        self.active().editor.update(cx, |editor, cx| {
+            editor.configure_completion(
+                self.markdown_completion,
+                self.folder
+                    .as_ref()
+                    .map(|root| (root.clone(), self.index.clone())),
+                cx,
+            );
+        });
+    }
+
+    fn toggle_markdown_completion(&mut self, cx: &mut Context<Self>) {
+        self.markdown_completion = !self.markdown_completion;
+        self.configure_editor_completion(cx);
+        cx.notify();
     }
 
     fn change_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -799,10 +825,11 @@ impl Workspace {
     fn set_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let path = dunce::canonicalize(&path).unwrap_or(path);
         if self.folder.as_ref() != Some(&path) {
-            self.index = FileIndex::default();
+            self.index = Rc::default();
             self.collapsed.clear();
             self.rows.clear();
             self.folder = Some(path.clone());
+            self.configure_editor_completion(cx);
         }
         self.scan_ticket += 1;
         let ticket = self.scan_ticket;
@@ -819,8 +846,9 @@ impl Workspace {
                 workspace.scanning = false;
                 match scanned {
                     Ok(index) => {
-                        workspace.index = index;
+                        workspace.index = Rc::new(index);
                         workspace.rows = workspace.index.rows(&workspace.collapsed);
+                        workspace.configure_editor_completion(cx);
                         if workspace.picker == Some(Picker::Files) {
                             workspace.update_matches(cx);
                         }
@@ -997,17 +1025,6 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(Icon::FileText.sized(theme.foreground, rems(1.)))
-                    .child("MDen"),
-            )
             .when(custom_chrome, |row| {
                 row.window_control_area(WindowControlArea::Drag)
             })
@@ -1047,6 +1064,7 @@ impl Workspace {
             .bg(rgb(theme.surface))
             .border_b(RULE_WIDTH)
             .border_color(rgb(theme.border))
+            .child(self.settings_button(cx))
             .child(drag);
         chrome
             .when(

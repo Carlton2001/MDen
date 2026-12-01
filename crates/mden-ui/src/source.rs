@@ -20,6 +20,7 @@ use crate::{
     theme::{MONOSPACE, Palette},
 };
 
+mod completion;
 pub(crate) mod markdown;
 mod wrap;
 use markdown::{Inline, Markdown};
@@ -43,6 +44,7 @@ pub(crate) struct SourceEditor {
     anchor: usize,
     caret: usize,
     marked: Option<Range<usize>>,
+    completion: completion::Completion,
     top_line: f32,
     source_height: Pixels,
     source_rem_size: Pixels,
@@ -94,6 +96,7 @@ impl SourceEditor {
             anchor: 0,
             caret: 0,
             marked: None,
+            completion: completion::Completion::default(),
             top_line: 0.,
             source_height: Pixels::ZERO,
             source_rem_size: DEFAULT_REM_SIZE,
@@ -167,6 +170,7 @@ impl SourceEditor {
         }
         self.layout = None;
         self.marked = None;
+        self.completion.dismiss();
         cx.notify();
     }
 
@@ -215,6 +219,7 @@ impl SourceEditor {
         self.anchor = 0;
         self.caret = 0;
         self.marked = None;
+        self.completion.reset();
         self.layout = None;
         self.top_line = 0.;
         self.wraps = WrapMap::default();
@@ -318,6 +323,7 @@ impl SourceEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.completion.dismiss();
         self.caret = caret;
         self.caret_at_wrap_end = wrap_end;
         if !extend {
@@ -389,6 +395,7 @@ impl SourceEditor {
             return self.selection();
         }
         let start = range.start;
+        let old_end = range.end;
         let revision = self.document.revision();
         let rope = self.document.rope();
         let old_lines = rope.byte_to_line(start)..rope.byte_to_line(range.end) + 1;
@@ -406,6 +413,7 @@ impl SourceEditor {
         };
         let end = self.document.rope().len_bytes() - unedited + start;
         if changed {
+            self.completion.edit(start, old_end, end);
             self.refresh_live();
             self.wraps
                 .update(&self.document, revision, old_lines, end, window);
@@ -484,6 +492,7 @@ impl SourceEditor {
             let rope = self.document.rope();
             let caret = rope.char_to_byte(rope.byte_to_char(self.caret.min(rope.len_bytes())));
             self.marked = None;
+            self.completion.reset();
             self.layout = None;
             self.refresh_live();
             if self.live.as_ref().is_some_and(|live| !live.editing) {
@@ -573,10 +582,16 @@ impl SourceEditor {
         if self.query && matches!(key.key.as_str(), "up" | "down" | "enter" | "escape" | "tab") {
             return;
         }
+        if self.completion_key(key, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         let extend = key.modifiers.shift;
         let selected = self.selection();
         if key.modifiers.control && !key.modifiers.alt {
             match key.key.as_str() {
+                "space" if !self.query && self.completion.enabled() => self.refresh_completion(cx),
                 "a" => {
                     self.anchor = 0;
                     self.choose(self.document.rope().len_bytes(), true, window, cx);
@@ -649,6 +664,8 @@ impl SourceEditor {
                     let range = if selected.is_empty() {
                         if key.key == "delete" {
                             self.caret..self.adjacent(self.caret, true)
+                        } else if let Some(pair) = self.empty_pair() {
+                            pair
                         } else {
                             self.adjacent(self.caret, false)..self.caret
                         }
@@ -656,9 +673,18 @@ impl SourceEditor {
                         selected
                     };
                     self.replace(range, "", window, cx);
+                    self.refresh_completion(cx);
                 }
                 "enter" => {
-                    self.replace(selected, "\n", window, cx);
+                    if !extend
+                        && selected.is_empty()
+                        && let Some((range, text)) =
+                            markdown::continue_list(&self.document, self.caret)
+                    {
+                        self.replace(range, &text, window, cx);
+                    } else if extend || !selected.is_empty() || !self.complete_block(window, cx) {
+                        self.replace(selected, "\n", window, cx);
+                    }
                 }
                 "escape" if self.live.as_ref().is_some_and(|live| live.editing) => {
                     if let Some(live) = &mut self.live {
@@ -1008,6 +1034,9 @@ impl Render for SourceEditor {
             .overflow_hidden()
             .on_key_down(cx.listener(Self::key_down))
             .child(body)
+            .when_some(self.completion_popup(window, cx), |pane, popup| {
+                pane.child(popup)
+            })
             .when_some(target, |pane, target| {
                 pane.child(scrollbar(
                     (
@@ -1118,6 +1147,7 @@ impl SourceEditor {
                     move |bounds, layout, window, cx| {
                         painter.update(cx, |editor, cx| {
                             editor.paint(&layout, window, cx);
+                            editor.position_completion(&layout, cx);
                             if let Some(live) = &mut editor.live {
                                 live.height = Some(bounds.size.height);
                                 live.scroll = layout.scroll;
@@ -1191,7 +1221,17 @@ impl EntityInputHandler for SourceEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace(self.incoming_range(range), text, window, cx);
+        let typed = !self.query
+            && self.completion.enabled()
+            && range.is_none()
+            && self.marked.is_none()
+            && text.chars().count() == 1;
+        if !typed || !self.selection().is_empty() || !self.paired_input(text, window, cx) {
+            self.replace(self.incoming_range(range), text, window, cx);
+        }
+        if typed {
+            self.refresh_completion(cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(

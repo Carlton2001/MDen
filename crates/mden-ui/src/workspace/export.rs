@@ -5,6 +5,7 @@ use mden_core::Document;
 use mden_export::Format;
 
 use super::{Mode, Workspace};
+use crate::source::markdown::Markdown;
 
 #[derive(Clone, Copy)]
 pub(super) enum Command {
@@ -12,6 +13,8 @@ pub(super) enum Command {
     Theme,
     ToggleVerticalTabs,
     ToggleMarkdownToolbar,
+    Settings,
+    Template(Markdown),
     SwapSplitPanes,
     WordCount,
     Export(Format),
@@ -28,6 +31,19 @@ pub(super) const COMMANDS: &[(&str, Command)] = &[
     ("Toggle theme", Command::Theme),
     ("Toggle vertical tabs", Command::ToggleVerticalTabs),
     ("Toggle Markdown toolbar", Command::ToggleMarkdownToolbar),
+    ("Open Settings", Command::Settings),
+    (
+        "Insert Markdown table",
+        Command::Template(Markdown::TableTemplate),
+    ),
+    (
+        "Insert Markdown code block with language",
+        Command::Template(Markdown::CodeTemplate),
+    ),
+    (
+        "Insert Markdown note callout",
+        Command::Template(Markdown::NoteTemplate),
+    ),
     ("Swap split panes", Command::SwapSplitPanes),
     ("Toggle word count", Command::WordCount),
 ];
@@ -44,6 +60,17 @@ impl Workspace {
             Command::Theme => self.toggle_theme(cx),
             Command::ToggleVerticalTabs => self.toggle_vertical_tabs(cx),
             Command::ToggleMarkdownToolbar => self.toggle_markdown_toolbar(window, cx),
+            Command::Settings => self.open_settings(window, cx),
+            Command::Template(template) => {
+                if self.markdown_completion {
+                    if self.mode == Mode::Reader {
+                        self.change_mode(Mode::Source, window, cx);
+                    }
+                    self.active()
+                        .editor
+                        .update(cx, |editor, cx| editor.apply_markdown(template, window, cx));
+                }
+            }
             Command::SwapSplitPanes => self.swap_split_panes(window, cx),
             Command::WordCount => {
                 self.show_word_count = !self.show_word_count;

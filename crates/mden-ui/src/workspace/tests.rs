@@ -639,6 +639,347 @@ fn split_scroll_and_dirty_tabs_in_a_native_window() -> Result<(), Box<dyn std::e
 
 #[test]
 #[ignore = "requires a native display server"]
+fn the_title_bar_settings_switch_accepts_mouse_and_keyboard()
+-> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let space = Keystroke::parse("space")?;
+    let escape = Keystroke::parse("escape")?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_decorations: Some(WindowDecorations::Client),
+                ..Default::default()
+            },
+            move |window, cx| cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx)),
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                let inset = window.client_inset().unwrap_or_default();
+                let bar_height = BAR_HEIGHT.to_pixels(window.rem_size());
+                let trigger = gpui::point(inset + px(26.), inset + bar_height / 2.);
+                click_at(trigger, MouseButton::Left, window, cx);
+                if !root.read(cx).settings_open {
+                    *finished.borrow_mut() = Err("clicking MDen did not open settings");
+                    cx.quit();
+                    return;
+                }
+                window.on_next_frame(move |window, cx| {
+                    let row = gpui::point(trigger.x, inset + bar_height + rems(2.375).to_pixels(window.rem_size()));
+                    click_at(row, MouseButton::Left, window, cx);
+                    let result = if root.read(cx).markdown_completion || !root.read(cx).settings_open {
+                        Err("the settings row did not disable completion")
+                    } else {
+                        window.dispatch_keystroke(space, cx);
+                        window.dispatch_keystroke(escape, cx);
+                        let workspace = root.read(cx);
+                        if !workspace.markdown_completion || workspace.settings_open || !workspace.focus.is_focused(window) {
+                            Err("keyboard activation or dismissal did not restore the expected state")
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    *finished.borrow_mut() = result;
+                    cx.quit();
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn markdown_typing_shortcuts_work_in_code_and_live_preview()
+-> Result<(), Box<dyn std::error::Error>> {
+    const MARKDOWN: &str = "9. Été\r\n";
+
+    let themes = Themes::load()?;
+    let enter = Keystroke::parse("enter")?;
+    let undo = Keystroke::parse("ctrl-z")?;
+    let plain = Keystroke::parse("shift-enter")?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                Workspace::new(
+                    Some(Document::new(MARKDOWN, None)),
+                    None,
+                    themes,
+                    None,
+                    window,
+                    cx,
+                )
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.change_mode(Mode::Split, window, cx);
+            let root = cx.entity();
+            let editor = workspace.active().editor.clone();
+            let live_editor = editor.clone();
+            let settings = root.clone();
+            let verify = move |window: &mut Window, cx: &mut App| {
+                let caret = MARKDOWN.len() - 2;
+                editor.update(cx, |source, cx| source.activate_at(caret, window, cx));
+                window.dispatch_keystroke(enter.clone(), cx);
+                if editor.read(cx).document().rope() != "9. Été\r\n10. \r\n"
+                    || editor.read(cx).position() != (1, 4)
+                {
+                    return Err("Enter did not place the caret after the next item");
+                }
+                window.dispatch_keystroke(undo.clone(), cx);
+                if editor.read(cx).document().rope() != MARKDOWN {
+                    return Err("undo did not restore the list in one step");
+                }
+                editor.update(cx, |source, cx| source.activate_at(caret, window, cx));
+                window.dispatch_keystroke(plain.clone(), cx);
+                if editor.read(cx).document().rope() != "9. Été\r\n\r\n" {
+                    return Err("Shift+Enter did not insert a plain line break");
+                }
+                window.dispatch_keystroke(undo.clone(), cx);
+                editor.update(cx, |source, cx| {
+                    source.activate_at(MARKDOWN.len(), window, cx)
+                });
+                for (key, suffix, column) in [
+                    ("*", "*", 1),
+                    ("*", "****", 2),
+                    ("backspace", "", 0),
+                    ("*", "*", 1),
+                    ("*", "****", 2),
+                    ("*", "***", 3),
+                    ("ctrl-z", "****", 3),
+                    ("ctrl-z", "*", 1),
+                    ("*", "****", 2),
+                    ("e->é", "**é**", 3),
+                    ("*", "**é**", 4),
+                    ("*", "**é**", 5),
+                ] {
+                    window.dispatch_keystroke(
+                        Keystroke::parse(key).map_err(|_| "invalid test key")?,
+                        cx,
+                    );
+                    let source = editor.read(cx);
+                    if source.document().rope() != format!("{MARKDOWN}{suffix}").as_str()
+                        || source.position() != (1, column)
+                    {
+                        return Err("bold delimiter pairing produced unexpected text or caret");
+                    }
+                }
+                const INTRO: &str = "Intro\r\n\r\n";
+                for (keys, trigger, expected, position) in [
+                    (
+                        &["`", "`", "`", "r", "s", "enter"][..],
+                        "```rs",
+                        "```rs\r\n\r\n```",
+                        (3, 0),
+                    ),
+                    (
+                        &["|", "|", "enter"][..],
+                        "||",
+                        "| Column 1 | Column 2 | Column 3 |\r\n| -------- | -------- | -------- |\r\n| Text     | Text     | Text     |\r\n| Text     | Text     | Text     |",
+                        (2, 10),
+                    ),
+                ] {
+                    editor.update(cx, |source, cx| {
+                        source.set_document(Document::new(INTRO, None), cx);
+                        source.activate_at(INTRO.len(), window, cx);
+                    });
+                    for &key in keys {
+                        window.dispatch_keystroke(
+                            Keystroke::parse(key).map_err(|_| "invalid test key")?,
+                            cx,
+                        );
+                    }
+                    let source = editor.read(cx);
+                    if source.document().rope() != format!("{INTRO}{expected}").as_str()
+                        || source.position() != position
+                    {
+                        eprintln!(
+                            "{trigger:?} produced {:?} at {:?}",
+                            source.document().rope().to_string(),
+                            source.position()
+                        );
+                        return Err(
+                            "Enter did not expand the typed block template with the expected caret",
+                        );
+                    }
+                    if trigger == "||" {
+                        window.dispatch_keystroke(Keystroke::parse("x").map_err(|_| "invalid test key")?, cx);
+                        let updated = expected.replacen("Column 1", "x", 1);
+                        if editor.read(cx).document().rope() != format!("{INTRO}{updated}").as_str() {
+                            return Err("typing did not replace the first table placeholder");
+                        }
+                        window.dispatch_keystroke(undo.clone(), cx);
+                    }
+                    window.dispatch_keystroke(undo.clone(), cx);
+                    if editor.read(cx).document().rope() != format!("{INTRO}{trigger}").as_str() {
+                        return Err("undo did not restore the typed block trigger in one step");
+                    }
+                }
+                let headings = "# Guide\n\n[Jump](#gu)";
+                editor.update(cx, |source, cx| {
+                    source.set_document(Document::new(headings, None), cx);
+                    source.activate_at(headings.len() - 1, window, cx);
+                });
+                for key in ["ctrl-space", "tab"] {
+                    window.dispatch_keystroke(
+                        Keystroke::parse(key).map_err(|_| "invalid test key")?,
+                        cx,
+                    );
+                }
+                if editor.read(cx).document().rope() != "# Guide\n\n[Jump](#guide)" {
+                    return Err("Tab did not accept the heading suggestion");
+                }
+                settings.update(cx, |workspace, cx| workspace.toggle_markdown_completion(cx));
+                let task = "- [x] Done";
+                editor.update(cx, |source, cx| {
+                    source.set_document(Document::new(task, None), cx);
+                    source.activate_at(task.len(), window, cx);
+                });
+                for key in ["enter", "*", "*"] {
+                    window.dispatch_keystroke(
+                        Keystroke::parse(key).map_err(|_| "invalid test key")?,
+                        cx,
+                    );
+                }
+                if editor.read(cx).document().rope() != "- [x] Done\n- [ ] **" {
+                    return Err(
+                        "completion setting did not leave task continuation active and pairing off",
+                    );
+                }
+                editor.update(cx, |source, cx| {
+                    source.set_document(Document::new(MARKDOWN, None), cx);
+                    source.activate_at(MARKDOWN.len() - 2, window, cx);
+                });
+                window.dispatch_keystroke(enter.clone(), cx);
+                if editor.read(cx).document().rope() != "9. Été\r\n10. \r\n" {
+                    return Err("turning completion off disabled ordered list continuation");
+                }
+                editor.update(cx, |source, cx| {
+                    source.set_document(Document::new("```rs", None), cx);
+                    source.activate_at("```rs".len(), window, cx);
+                });
+                window.dispatch_keystroke(enter.clone(), cx);
+                if editor.read(cx).document().rope() != "```rs\n" {
+                    return Err("turning completion off still expanded a code fence");
+                }
+                settings.update(cx, |workspace, cx| workspace.toggle_markdown_completion(cx));
+                Ok(())
+            };
+            window.on_next_frame(move |window, cx| {
+                if let Err(error) = verify(window, cx) {
+                    *finished.borrow_mut() = Err(error);
+                    cx.quit();
+                    return;
+                }
+                root.update(cx, |workspace, cx| {
+                    workspace.change_mode(Mode::LivePreview, window, cx)
+                });
+                live_editor.update(cx, |source, cx| {
+                    source.set_document(Document::new(MARKDOWN, None), cx);
+                    source.activate_at(MARKDOWN.len() - 2, window, cx);
+                });
+                window.on_next_frame(move |window, cx| {
+                    *finished.borrow_mut() = verify(window, cx);
+                    cx.quit();
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn local_file_completion_loads_and_accepts_a_popup_row() -> Result<(), Box<dyn std::error::Error>> {
+    const MARKDOWN: &str = "[Guide](gu)";
+
+    fn wait_for_menu(
+        frames: usize,
+        editor: Entity<SourceEditor>,
+        finished: Rc<RefCell<Result<(), &'static str>>>,
+        window: &Window,
+    ) {
+        window.on_next_frame(move |window, cx| {
+            if let Some(anchor) = editor.read(cx).completion_anchor() {
+                window.on_next_frame(move |window, cx| {
+                    click_at(
+                        gpui::point(anchor.left() + px(10.), anchor.bottom() + px(12.)),
+                        MouseButton::Left,
+                        window,
+                        cx,
+                    );
+                    *finished.borrow_mut() = if editor.read(cx).document().rope()
+                        == "[Guide](Guide%20local.md)"
+                    {
+                        Ok(())
+                    } else {
+                        Err("clicking the suggestion did not insert the escaped relative file path")
+                    };
+                    cx.quit();
+                });
+            } else if frames > 0 {
+                wait_for_menu(frames - 1, editor, finished, window);
+            } else {
+                *finished.borrow_mut() = Err("the local file completion popup did not appear");
+                cx.quit();
+            }
+        });
+    }
+
+    let files = tempfile::tempdir()?;
+    let path = files.path().join("Current.md");
+    fs::write(&path, MARKDOWN)?;
+    fs::write(files.path().join("Guide local.md"), "# Guide")?;
+    let themes = Themes::load()?;
+    let complete = Keystroke::parse("ctrl-space")?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                Workspace::new(
+                    Some(Document::new(MARKDOWN, Some(path))),
+                    None,
+                    themes,
+                    None,
+                    window,
+                    cx,
+                )
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.change_mode(Mode::Source, window, cx);
+            let editor = workspace.active().editor.clone();
+            window.on_next_frame(move |window, cx| {
+                editor.update(cx, |source, cx| {
+                    source.activate_at(MARKDOWN.len() - 1, window, cx)
+                });
+                window.dispatch_keystroke(complete, cx);
+                wait_for_menu(60, editor, finished, window);
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn live_preview_uses_the_rendered_targets_and_document_history()
 -> Result<(), Box<dyn std::error::Error>> {
     const MARKDOWN: &str =

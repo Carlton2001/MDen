@@ -23,7 +23,7 @@ Read **this** [reference][mden] and <b>literal HTML</b>.
 
 ## Second page
 
-The same reference.[^note] A [disabled link](javascript:alert%281%29).
+The same reference.[^note] A [disabled link](javascript:alert%281%29). [Back to top](#export--example).
 
 ~~Old~~ and `#inject[]`.
 
@@ -50,6 +50,8 @@ fn html_embeds_assets_and_print_breaks_and_renders_html_as_text() -> io::Result<
     let html = fs::read_to_string(output)?;
     assert!(html.contains("<title>Export &amp; example</title>"));
     assert!(html.contains("href=\"https://example.com\""));
+    assert!(html.contains("id=\"export--example\""));
+    assert!(html.contains("href=\"#export--example\""));
     assert!(html.contains("&lt;b&gt;literal HTML&lt;/b&gt;"));
     assert!(html.contains("<table>"));
     assert!(html.contains("type=\"checkbox\""));

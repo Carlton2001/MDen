@@ -35,6 +35,7 @@ pub struct Session {
     vertical_tabs: bool,
     tab_sidebar_width: f32,
     markdown_toolbar: bool,
+    markdown_completion: bool,
     split_ratio: f32,
     split_reversed: bool,
     show_word_count: bool,
@@ -56,6 +57,7 @@ impl Default for Session {
             vertical_tabs: false,
             tab_sidebar_width: DEFAULT_TAB_SIDEBAR_WIDTH,
             markdown_toolbar: true,
+            markdown_completion: true,
             split_ratio: 0.5,
             split_reversed: false,
             show_word_count: false,
@@ -254,6 +256,7 @@ impl Workspace {
             DEFAULT_TAB_SIDEBAR_WIDTH
         };
         self.markdown_toolbar = session.markdown_toolbar;
+        self.markdown_completion = session.markdown_completion;
         self.tab_scroll = ScrollHandle::new();
         self.split_ratio = if session.split_ratio.is_finite() {
             session.split_ratio.clamp(0.01, 0.99)
@@ -392,6 +395,7 @@ impl Workspace {
             vertical_tabs: self.vertical_tabs,
             tab_sidebar_width: self.tab_sidebar_width,
             markdown_toolbar: self.markdown_toolbar,
+            markdown_completion: self.markdown_completion,
             split_ratio: self.split_ratio,
             split_reversed: self.split_reversed,
             show_word_count: self.show_word_count,
@@ -425,6 +429,7 @@ mod tests {
             vertical_tabs: true,
             tab_sidebar_width: 17.5,
             markdown_toolbar: false,
+            markdown_completion: false,
             split_reversed: true,
             tabs: vec![
                 SavedTab {
@@ -445,6 +450,7 @@ mod tests {
         assert!(restored.vertical_tabs);
         assert_eq!(restored.tab_sidebar_width, 17.5);
         assert!(!restored.markdown_toolbar);
+        assert!(!restored.markdown_completion);
         assert!(restored.split_reversed);
         assert_eq!(restored.tabs.len(), 2);
         let draft = restored.tabs[0].document()?;
@@ -472,6 +478,7 @@ mod tests {
         assert!(!session.vertical_tabs);
         assert_eq!(session.tab_sidebar_width, DEFAULT_TAB_SIDEBAR_WIDTH);
         assert!(session.markdown_toolbar);
+        assert!(session.markdown_completion);
         assert!(!session.split_reversed);
         Ok(())
     }

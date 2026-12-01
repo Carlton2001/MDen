@@ -2,22 +2,117 @@ use std::ops::Range;
 
 use gpui::{Context, Window};
 use mden_core::Document;
+use pulldown_cmark::{Event, Tag};
 
 use super::SourceEditor;
 
 pub(crate) const TABLE_GRID_SIZE: usize = 8;
+const TABLE_TEMPLATE: &str = "\
+| Column 1 | Column 2 | Column 3 |
+| -------- | -------- | -------- |
+| Text     | Text     | Text     |
+| Text     | Text     | Text     |";
+
+pub(super) fn container_indent(prefix: &str) -> String {
+    prefix
+        .chars()
+        .map(|character| match character {
+            '>' | '\t' => character,
+            _ => ' ',
+        })
+        .collect()
+}
+
+pub(super) fn continue_list(document: &Document, caret: usize) -> Option<(Range<usize>, String)> {
+    let rope = document.rope();
+    let row = rope.byte_to_line(caret);
+    let line_start = rope.line_to_byte(row);
+    let line = rope.line(row).to_string();
+    let line = line.trim_end_matches(['\r', '\n']);
+    let content = line.trim_start_matches([' ', '\t']);
+    let block = document
+        .ast()
+        .block_at_byte(line_start + line.len() - content.len())?;
+    let (index, item) = block
+        .events
+        .iter()
+        .enumerate()
+        .filter(|(_, span)| {
+            span.byte_range.start >= line_start
+                && matches!(span.event, Event::Start(Tag::Item | Tag::CodeBlock(_)))
+        })
+        .take_while(|(_, span)| span.byte_range.start <= caret)
+        .last()?;
+    if !matches!(item.event, Event::Start(Tag::Item)) {
+        return None;
+    }
+
+    let rest = line.get(item.byte_range.start - line_start..)?;
+    let marker_and_text = rest.trim_start_matches([' ', '\t']);
+    let marker_start = line.len() - marker_and_text.len();
+    let marker_end = marker_and_text
+        .find([' ', '\t'])
+        .unwrap_or(marker_and_text.len());
+    let task = block.events[index + 1..]
+        .iter()
+        .find(|span| !matches!(span.event, Event::Start(Tag::Paragraph)))
+        .filter(|span| matches!(span.event, Event::TaskListMarker(_)));
+    let body_start = task.map_or(line_start + marker_start + marker_end, |span| {
+        span.byte_range.end
+    });
+    if caret < body_start {
+        return None;
+    }
+    if rope
+        .get_byte_slice(body_start..item.byte_range.end)?
+        .chars()
+        .all(char::is_whitespace)
+    {
+        return Some((
+            line_start + marker_start..line_start + line.len(),
+            String::new(),
+        ));
+    }
+
+    let marker = &marker_and_text[..marker_end];
+    let next = match marker.as_bytes().last()? {
+        b'.' | b')' => {
+            let (digits, delimiter) = marker.split_at(marker.len() - 1);
+            let next = digits.parse::<u32>().ok()?.checked_add(1)?;
+            // CommonMark accepts up to nine digits in a list marker.
+            if next > 999_999_999 {
+                return None;
+            }
+            format!("{next:0width$}{delimiter}", width = digits.len())
+        }
+        b'-' | b'+' | b'*' => marker.to_owned(),
+        _ => return None,
+    };
+    let mut text = String::from("\n");
+    // When nested markers share a line, indent to the innermost marker.
+    text.push_str(&container_indent(&line[..marker_start]));
+    text.push_str(&next);
+    text.push(' ');
+    if task.is_some() {
+        text.push_str("[ ] ");
+    }
+    Some((caret..caret, text))
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Markdown {
     Heading(u8),
     Inline(Inline),
     CodeBlock,
+    CodeTemplate,
+    NoteTemplate,
     Quote,
     Bullets,
     NumberedList,
     Tasks,
     Rule,
     Table { columns: usize, rows: usize },
+    TableTemplate,
 }
 
 #[derive(Clone, Copy)]
@@ -39,6 +134,20 @@ impl SourceEditor {
     ) {
         let edit = action.edit(&self.document, self.selection());
         window.focus(&self.focus, cx);
+        self.apply_markdown_edit(edit, window, cx);
+    }
+
+    pub(super) fn expand_table_template(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let edit = Markdown::table_template(&self.document, range);
+        self.apply_markdown_edit(edit, window, cx);
+    }
+
+    fn apply_markdown_edit(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         let inserted = self.replace(edit.range, &edit.text, window, cx);
         if let Some(selection) = edit.selection {
             let ending = self.document.line_ending();
@@ -91,15 +200,10 @@ impl Markdown {
             }),
             Self::Rule => Self::block(document, range.start..range.start, "---", None),
             Self::Table { columns, rows } => {
-                let row = format!("|{}", "   |".repeat(columns));
-                let mut table = format!("{row}\n|{}", " --- |".repeat(columns));
-                for _ in 1..rows {
-                    table.push('\n');
-                    table.push_str(&row);
-                }
-                Self::block(document, range.start..range.start, &table, Some(2..2))
+                Self::table_edit(document, range.start..range.start, columns, rows)
             }
-            Self::CodeBlock => {
+            Self::TableTemplate => Self::table_template(document, range.start..range.start),
+            Self::CodeBlock | Self::CodeTemplate => {
                 let selected = document.rope().byte_slice(range.clone()).to_string();
                 let content = if selected.is_empty() {
                     "code"
@@ -107,7 +211,12 @@ impl Markdown {
                     &selected
                 };
                 let fence = "`".repeat(longest_backtick_run(content).saturating_add(1).max(3));
-                let prefix = format!("{fence}\n");
+                let language = if matches!(self, Self::CodeTemplate) {
+                    "text"
+                } else {
+                    ""
+                };
+                let prefix = format!("{fence}{language}\n");
                 let end = prefix.len() + content.len();
                 let separator = if content.ends_with(['\r', '\n']) {
                     ""
@@ -115,10 +224,42 @@ impl Markdown {
                     "\n"
                 };
                 let block = format!("{prefix}{content}{separator}{fence}");
-                Self::block(document, range, &block, Some(prefix.len()..end))
+                let selection = if language.is_empty() {
+                    prefix.len()..end
+                } else {
+                    fence.len()..fence.len() + language.len()
+                };
+                Self::block(document, range, &block, Some(selection))
+            }
+            Self::NoteTemplate => {
+                let selected = document.rope().byte_slice(range.clone()).to_string();
+                let content = if selected.is_empty() {
+                    "Note"
+                } else {
+                    &selected
+                };
+                let prefix = "> [!NOTE]\n> ";
+                let content = content.lines().collect::<Vec<_>>().join("\n> ");
+                let block = format!("{prefix}{content}");
+                Self::block(document, range, &block, Some(prefix.len()..block.len()))
             }
             Self::Inline(action) => action.edit(document, range),
         }
+    }
+
+    fn table_edit(document: &Document, range: Range<usize>, columns: usize, rows: usize) -> Edit {
+        let row = format!("|{}", "   |".repeat(columns));
+        let mut table = format!("{row}\n|{}", " --- |".repeat(columns));
+        for _ in 1..rows {
+            table.push('\n');
+            table.push_str(&row);
+        }
+        Self::block(document, range, &table, Some(2..2))
+    }
+
+    fn table_template(document: &Document, range: Range<usize>) -> Edit {
+        let first_header = 2..2 + "Column 1".len();
+        Self::block(document, range, TABLE_TEMPLATE, Some(first_header))
     }
 
     fn prefix_lines(
@@ -245,7 +386,93 @@ fn longest_backtick_run(text: &str) -> usize {
 mod tests {
     use super::*;
     use mden_core::BlockKind;
-    use pulldown_cmark::{Event, Tag, TagEnd};
+    use pulldown_cmark::TagEnd;
+
+    #[test]
+    fn templates_select_the_language_and_quote_note_contents() {
+        let empty = Document::new("", None);
+        let code = Markdown::CodeTemplate.edit(&empty, 0..0);
+        assert_eq!(code.text, "```text\ncode\n```");
+        assert_eq!(&code.text[code.selection.unwrap()], "text");
+
+        let table = Markdown::TableTemplate.edit(&empty, 0..0);
+        assert_eq!(&table.text[table.selection.unwrap()], "Column 1");
+        assert!(table.text.contains("| Column 1 | Column 2 | Column 3 |"));
+        assert_eq!(table.text.matches("Text").count(), 6);
+
+        let note = Document::new("Résumé\r\nSuite", None);
+        let edit = Markdown::NoteTemplate.edit(&note, 0..note.rope().len_bytes());
+        assert_eq!(edit.text, "> [!NOTE]\n> Résumé\n> Suite");
+        assert_eq!(&edit.text[edit.selection.unwrap()], "Résumé\n> Suite");
+    }
+
+    #[test]
+    fn pairs_bold_only_at_an_opening_in_markdown_prose() {
+        for (source, expected) in [
+            ("*¦", true),
+            ("Été (*¦)", true),
+            ("- Un *¦ deux", true),
+            ("Été *¦suite", false),
+            ("*fin*¦", false),
+            ("**¦", false),
+            ("\\*¦", false),
+            ("`*¦`", false),
+            ("```md\n*¦\n```", false),
+            ("- Exemple\n\n  ```md\n  *¦\n  ```", false),
+            ("---\nkey: *¦\n---\n", false),
+        ] {
+            let caret = source.find('¦').unwrap();
+            let document = Document::new(&source.replace('¦', ""), None);
+            assert_eq!(
+                super::super::completion::opening_pair(&document, caret, "*").is_some(),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn enter_continues_markdown_lists_or_clears_an_empty_item()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (source, expected) in [
+            ("9. Été¦\r\n\r\nSuite", "9. Été\r\n10. \r\n\r\nSuite"),
+            ("009) Été¦", "009) Été\n010) "),
+            ("+ Un¦ deux", "+ Un\n+  deux"),
+            ("- [X] Fait¦", "- [X] Fait\n- [ ] "),
+            ("- Parent\n  * Enfant¦", "- Parent\n  * Enfant\n  * "),
+            ("> 1. Premier¦", "> 1. Premier\n> 2. "),
+            ("- - Enfant¦", "- - Enfant\n  - "),
+            ("7. Avant\n8. ¦", "7. Avant\n"),
+            ("- [x] Fait\n- [ ] ¦", "- [x] Fait\n"),
+        ] {
+            let caret = source.find('¦').ok_or("missing caret")?;
+            let source = source.replace('¦', "");
+            let mut document = Document::new(&source, None);
+            let (range, text) = continue_list(&document, caret).ok_or(source.as_str())?;
+            assert!(document.apply_edit(range, &text)?);
+            assert_eq!(document.rope(), expected);
+            assert!(document.undo());
+            assert_eq!(document.rope(), source.as_str());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn enter_uses_a_plain_newline_outside_a_list_marker_line() {
+        for source in [
+            "```md\n1. Code¦\n```",
+            "    - Code¦",
+            "- ```¦\n  code\n  ```",
+            "- Un\n  deux¦",
+            "- - -¦",
+            "Prose\n2. Suite¦",
+            "12¦. Premier",
+        ] {
+            let caret = source.find('¦').unwrap();
+            let document = Document::new(&source.replace('¦', ""), None);
+            assert_eq!(continue_list(&document, caret), None, "{source}");
+        }
+    }
 
     #[test]
     fn inserts_tables_with_the_requested_dimensions_and_preserves_surrounding_text()

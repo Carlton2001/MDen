@@ -20,7 +20,7 @@ use super::{
     Close, CloseDocument, CommandPalette, CreateDocument, LivePreviewMode, Mode, NextTab,
     OpenDocument, OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument,
     SaveDocumentAs, Sidebar, SourceMode, SplitMode, ToggleSidebar, Workspace, button,
-    export::COMMANDS,
+    export::{COMMANDS, Command},
     split::{Divider, DividerPosition},
 };
 
@@ -332,6 +332,7 @@ impl Workspace {
         if self.dialog_open {
             return;
         }
+        self.settings_open = false;
         self.table_grid = None;
         if self.picker != Some(picker) {
             self.query.update(cx, |query, cx| {
@@ -354,6 +355,9 @@ impl Workspace {
                 let mut matches: Vec<_> = COMMANDS
                     .iter()
                     .enumerate()
+                    .filter(|(_, (_, command))| {
+                        self.markdown_completion || !matches!(command, Command::Template(_))
+                    })
                     .filter_map(|(index, (name, _))| {
                         if query.is_empty() {
                             Some((0, index))

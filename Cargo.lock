@@ -3277,6 +3277,7 @@ dependencies = [
  "image",
  "mden-core",
  "mden-export",
+ "percent-encoding",
  "pulldown-cmark",
  "serde",
  "tempfile",
