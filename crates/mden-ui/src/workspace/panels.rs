@@ -9,9 +9,9 @@ use mden_core::{Document, LineEnding};
 use crate::{reader::reader, scroll};
 
 use super::{
-    Close, CloseDocument, CreateDocument, Mode, NextTab, OpenDocument, OpenFolder, PreviousTab,
-    QuickOpen, ReaderMode, SaveDocument, SaveDocumentAs, Sidebar, SourceMode, SplitMode,
-    ToggleSidebar, Workspace, button,
+    Close, CloseDocument, CreateDocument, LivePreviewMode, Mode, NextTab, OpenDocument, OpenFolder,
+    PreviousTab, QuickOpen, ReaderMode, SaveDocument, SaveDocumentAs, Sidebar, SourceMode,
+    SplitMode, ToggleSidebar, Workspace, button,
 };
 
 const TAB_WIDTH: f32 = 156.;
@@ -157,7 +157,12 @@ impl Workspace {
             })
             .child(button("new-tab", "+", false, theme).on_click(cx.listener(
                 |this, _, window, cx| {
-                    this.add_tab(Document::new("", None), Mode::Source, window, cx)
+                    this.add_tab(
+                        Document::new("", None),
+                        this.new_document_mode(),
+                        window,
+                        cx,
+                    )
                 },
             )))
     }
@@ -380,10 +385,10 @@ impl Workspace {
         let tab = self.active();
         let editor = tab.editor.read(cx);
         let document = editor.document();
-        let line = if self.mode == Mode::Source {
-            editor.top_line()
-        } else {
-            scroll::for_block(document, tab.reader_anchor()).unwrap_or_default()
+        let line = match self.mode {
+            Mode::Source => editor.top_line(),
+            Mode::LivePreview => editor.live().map_or(0., |live| live.top_line() as f32),
+            _ => scroll::for_block(document, tab.reader_anchor()).unwrap_or_default(),
         };
         let active = document
             .ast()
@@ -656,7 +661,9 @@ impl Workspace {
     fn body(&self, empty: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.palette();
         match (self.mode, empty) {
-            (Mode::Source, _) => self.active().editor.clone().into_any_element(),
+            (Mode::Source | Mode::LivePreview, _) => {
+                self.active().editor.clone().into_any_element()
+            }
             (Mode::Split, _) => div()
                 .size_full()
                 .flex()
@@ -746,6 +753,7 @@ impl Workspace {
             .child(item("reader", "Reader", Mode::Reader, cx))
             .child(item("source", "Source", Mode::Source, cx))
             .child(item("split", "Split", Mode::Split, cx))
+            .child(item("live", "Live Preview", Mode::LivePreview, cx))
             .child(div().flex_1().min_w_0().when_some(status, |bar, status| {
                 bar.child(
                     div()
@@ -799,8 +807,28 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .bg(rgb(theme.background))
             .text_color(rgb(theme.foreground))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if this.mode == Mode::Reader
+                    && !this.quick_open
+                    && key.modifiers.control
+                    && !key.modifiers.alt
+                    && matches!(key.key.as_str(), "z" | "y")
+                {
+                    this.active().editor.update(cx, |editor, cx| {
+                        editor.step_history(key.key == "y" || key.modifiers.shift, window, cx);
+                    });
+                    cx.stop_propagation();
+                    window.prevent_default();
+                }
+            }))
             .on_action(cx.listener(|this, _: &CreateDocument, window, cx| {
-                this.add_tab(Document::new("", None), Mode::Source, window, cx)
+                this.add_tab(
+                    Document::new("", None),
+                    this.new_document_mode(),
+                    window,
+                    cx,
+                )
             }))
             .on_action(cx.listener(|this, _: &OpenDocument, window, cx| {
                 this.choose_paths(false, false, window, cx)
@@ -825,6 +853,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &SplitMode, window, cx| {
                 this.change_mode(Mode::Split, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &LivePreviewMode, window, cx| {
+                this.change_mode(Mode::LivePreview, window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &NextTab, window, cx| this.select_relative(1, window, cx)),

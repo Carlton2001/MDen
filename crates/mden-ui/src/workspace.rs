@@ -13,9 +13,10 @@ use gpui::{
 use mden_core::Document;
 
 use crate::{
+    assets,
     files::{FileIndex, FileRow},
     scroll::{self, BlockAnchor},
-    source::{SourceEditor, SourceScrolled},
+    source::{ImageError, SourceEditor, SourceScrolled},
     syntax::Syntax,
     theme::{Palette, Themes},
 };
@@ -37,6 +38,7 @@ actions!(
         ReaderMode,
         SourceMode,
         SplitMode,
+        LivePreviewMode,
         ToggleSidebar,
         QuickOpen,
         NextTab,
@@ -57,6 +59,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-1", ReaderMode, None),
         KeyBinding::new("ctrl-2", SourceMode, None),
         KeyBinding::new("ctrl-3", SplitMode, None),
+        KeyBinding::new("ctrl-4", LivePreviewMode, None),
         KeyBinding::new("ctrl-shift-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-p", QuickOpen, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -69,6 +72,7 @@ enum Mode {
     Reader,
     Source,
     Split,
+    LivePreview,
 }
 
 #[derive(Clone, Copy)]
@@ -90,14 +94,19 @@ struct Tab {
     revision: u64,
     pending_reader: Option<BlockAnchor>,
     disk: Option<disk::ExternalChange>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Tab {
-    fn new(document: Document, theme: Palette, cx: &mut Context<Workspace>) -> Self {
+    fn new(
+        document: Document,
+        theme: Palette,
+        assets_dir: PathBuf,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
         let reader = ListState::new(block_count(&document), ListAlignment::Top, px(280.));
         let revision = document.revision();
-        let editor = cx.new(|cx| SourceEditor::new(document, theme, cx));
+        let editor = cx.new(|cx| SourceEditor::new(document, theme, cx).with_assets(assets_dir));
         let id = editor.entity_id();
         let observer = cx.observe(&editor, move |workspace, editor, cx| {
             let document = editor.read(cx).document();
@@ -126,6 +135,11 @@ impl Tab {
                 let _ = weak.update(cx, |workspace, cx| workspace.reader_scrolled(id, cx));
             });
         });
+        let images = cx.subscribe(&editor, |workspace, editor, error: &ImageError, cx| {
+            if workspace.active().id() == editor.entity_id() {
+                workspace.show_error("Could not insert image", &error.0, cx);
+            }
+        });
         Self {
             editor,
             reader,
@@ -133,7 +147,7 @@ impl Tab {
             revision,
             pending_reader: None,
             disk: None,
-            _subscriptions: [observer, source_scroll],
+            _subscriptions: [observer, source_scroll, images],
         }
     }
 
@@ -225,6 +239,7 @@ pub struct Workspace {
     focus: FocusHandle,
     mode: Mode,
     syntax: Rc<Syntax>,
+    assets_dir: PathBuf,
     themes: Themes,
     dark: bool,
     dialog_open: bool,
@@ -267,9 +282,17 @@ impl Workspace {
         }
         let show_folder = folder.is_some();
         let folder = folder.or_else(|| document.as_ref()?.path()?.parent().map(Path::to_owned));
+        let (assets_dir, error) = match assets::directory() {
+            Ok(directory) => (directory, None),
+            Err(error) => (
+                assets::default_directory(),
+                Some(format!("Could not load configuration: {error}")),
+            ),
+        };
         let tab = Tab::new(
             document.unwrap_or_else(|| Document::new("", None)),
             themes.dark,
+            assets_dir.clone(),
             cx,
         );
         let query = cx.new(|cx| SourceEditor::query(themes.dark, cx));
@@ -303,12 +326,13 @@ impl Workspace {
             focus,
             mode: Mode::Reader,
             syntax: Rc::new(Syntax::default()),
+            assets_dir,
             themes,
             dark: true,
             dialog_open: false,
             drag_pending: false,
             shown_title: String::new(),
-            error: None,
+            error,
             watch,
             sidebar: Sidebar::Files,
             sidebar_open: show_folder,
@@ -346,9 +370,18 @@ impl Workspace {
     }
 
     fn focus_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.active();
+        let line = scroll::for_block(tab.editor.read(cx).document(), tab.reader_anchor())
+            .unwrap_or_default() as usize;
+        self.focus_panel_at(line, window, cx);
+    }
+
+    fn focus_panel_at(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs[self.selected].set_reader_tail(self.mode == Mode::Split);
+        let syntax = (self.mode == Mode::LivePreview).then(|| self.syntax.clone());
         self.active().editor.update(cx, |editor, cx| {
-            editor.set_split_scroll(self.mode == Mode::Split, cx)
+            editor.set_split_scroll(self.mode == Mode::Split, cx);
+            editor.set_live(syntax, line, cx);
         });
         let focus = if self.mode == Mode::Reader {
             self.focus.clone()
@@ -360,9 +393,24 @@ impl Workspace {
 
     fn change_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let previous = self.mode;
+        let source = self.active().editor.read(cx);
+        let live_line = source.live().map(|live| live.top_line() as f32);
+        let caret_line = source.position().0;
         self.mode = mode;
-        self.focus_panel(window, cx);
-        if previous != mode
+        if mode == Mode::LivePreview && matches!(previous, Mode::Source | Mode::Split) {
+            self.focus_panel_at(caret_line, window, cx);
+        } else {
+            self.focus_panel(window, cx);
+        }
+        if let Some(line) = live_line
+            && previous == Mode::LivePreview
+            && mode != Mode::LivePreview
+        {
+            self.follow_source(line, cx);
+            self.active()
+                .editor
+                .update(cx, |editor, cx| editor.scroll_to_line(line, cx));
+        } else if previous != mode
             && (mode == Mode::Split || (mode == Mode::Reader && previous == Mode::Split))
         {
             let tab = &mut self.tabs[self.selected];
@@ -420,6 +468,14 @@ impl Workspace {
         cx.notify();
     }
 
+    fn new_document_mode(&self) -> Mode {
+        if self.mode == Mode::LivePreview {
+            Mode::LivePreview
+        } else {
+            Mode::Source
+        }
+    }
+
     fn select_relative(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
         let index =
             (self.selected as isize + direction).rem_euclid(self.tabs.len() as isize) as usize;
@@ -437,7 +493,7 @@ impl Workspace {
             let document = self.active().editor.read(cx).document();
             document.path().is_none() && !document.is_dirty() && document.rope().len_bytes() == 0
         };
-        let tab = Tab::new(document, self.palette(), cx);
+        let tab = Tab::new(document, self.palette(), self.assets_dir.clone(), cx);
         if placeholder {
             self.tabs.clear();
         }
@@ -497,8 +553,12 @@ impl Workspace {
         };
         self.tabs.remove(index);
         if self.tabs.is_empty() {
-            self.tabs
-                .push(Tab::new(Document::new("", None), self.palette(), cx));
+            self.tabs.push(Tab::new(
+                Document::new("", None),
+                self.palette(),
+                self.assets_dir.clone(),
+                cx,
+            ));
             self.mode = Mode::Reader;
         }
         let selected = if index < self.selected {
@@ -583,10 +643,9 @@ impl Workspace {
                 {
                     self.set_folder(parent.to_path_buf(), cx);
                 }
-                let mode = if self.mode == Mode::Split {
-                    Mode::Split
-                } else {
-                    Mode::Reader
+                let mode = match self.mode {
+                    Mode::Split | Mode::LivePreview => self.mode,
+                    _ => Mode::Reader,
                 };
                 self.add_tab(Document::new(&text, Some(path)), mode, window, cx);
             }

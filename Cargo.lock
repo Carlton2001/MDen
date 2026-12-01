@@ -2714,9 +2714,11 @@ version = "0.1.0"
 name = "mden-ui"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "dunce",
  "gpui",
  "gpui_platform",
+ "image",
  "mden-core",
  "pulldown-cmark",
  "serde",
@@ -2737,6 +2739,7 @@ dependencies = [
  "tree-sitter-typescript",
  "tree-sitter-yaml",
  "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

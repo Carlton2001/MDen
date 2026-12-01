@@ -1,14 +1,19 @@
-use std::path::{Path, PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use gpui::{
-    AnyElement, App, ClipboardItem, CursorStyle, Div, FontStyle, FontWeight, HighlightStyle,
-    ListState, ObjectFit, Pixels, SharedString, StyledText, div, img, list, prelude::*, px, rgb,
+    AnyElement, App, ClipboardItem, CursorStyle, Div, Entity, ExternalPaths, FontStyle, FontWeight,
+    HighlightStyle, ListState, ObjectFit, Pixels, SharedString, StyledText, div, img, list,
+    prelude::*, px, rgb,
 };
 use mden_core::{BlockKind, BlockNode};
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, Tag, TagEnd};
 
 use crate::{
-    source::SourceEditor,
+    live::Content,
+    source::{LINE_HEIGHT, SourceEditor},
     syntax::Syntax,
     theme::{MONOSPACE, Palette},
 };
@@ -27,16 +32,7 @@ pub(crate) fn reader(
             && index == 0
         {
             return column()
-                .child(
-                    div()
-                        .rounded_md()
-                        .bg(rgb(theme.surface))
-                        .p_4()
-                        .text_sm()
-                        .text_color(rgb(theme.muted))
-                        .font_family(MONOSPACE)
-                        .child(frontmatter.contents.clone()),
-                )
+                .child(metadata(&frontmatter.contents, theme))
                 .into_any_element();
         }
         let offset = usize::from(ast.frontmatter.is_some());
@@ -50,7 +46,18 @@ pub(crate) fn reader(
         };
         let row = column()
             .when(index == 0, |row| row.pt_8())
-            .child(render_block(index, block, document.path(), theme, &syntax));
+            .child(render_block(
+                index,
+                block,
+                document.path(),
+                theme,
+                &syntax,
+                &Interaction {
+                    editor: editor.clone(),
+                    revision: document.revision(),
+                    live: false,
+                },
+            ));
         #[cfg(test)]
         let row = paint_probe::observe(row, index);
         row.into_any_element()
@@ -58,8 +65,115 @@ pub(crate) fn reader(
     .size_full()
 }
 
+pub(crate) fn preview(
+    editor: Entity<SourceEditor>,
+    state: ListState,
+    syntax: std::rc::Rc<Syntax>,
+    theme: Palette,
+    focused: bool,
+) -> impl IntoElement {
+    list(state, move |index, _, cx: &mut App| {
+        let source = editor.read(cx);
+        let Some(live) = source.live() else {
+            return div().into_any_element();
+        };
+        let Some(row) = live.rows.get(index) else {
+            return div().into_any_element();
+        };
+        let document = source.document();
+        let active = focused && live.editing && index == live.active;
+        let render = || match row.content {
+            Content::Frontmatter => document
+                .ast()
+                .frontmatter
+                .as_ref()
+                .map_or_else(|| div(), |value| metadata(&value.contents, theme))
+                .into_any_element(),
+            Content::Block(block) => render_block(
+                index,
+                &document.ast().blocks[block],
+                document.path(),
+                theme,
+                &syntax,
+                &Interaction {
+                    editor: editor.clone(),
+                    revision: document.revision(),
+                    live: true,
+                },
+            ),
+            Content::Source => div().into_any_element(),
+        };
+        let body = div().relative().min_h(px(LINE_HEIGHT));
+        let body = if active {
+            let body = if let Some(height) = live.height {
+                body.h(height.max(px(LINE_HEIGHT)))
+            } else {
+                body.child(div().invisible().child(render()))
+            };
+            body.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_sm()
+                    .bg(rgb(theme.surface))
+                    .child(SourceEditor::surface(editor.clone())),
+            )
+            .into_any_element()
+        } else {
+            let activate = editor.clone();
+            let drop = editor.clone();
+            let start = document.rope().line_to_byte(row.lines.start);
+            let revision = document.revision();
+            body.id(("preview-block", index))
+                .cursor(CursorStyle::IBeam)
+                .on_click(move |_, window, cx| {
+                    activate.update(cx, |source, cx| {
+                        if source.document().revision() == revision {
+                            source.activate_at(start, window, cx);
+                        }
+                    });
+                })
+                .on_drop(move |files: &ExternalPaths, window, cx| {
+                    drop.update(cx, |source, cx| {
+                        if source.document().revision() == revision {
+                            source.drop_images(files, start, window, cx);
+                        }
+                    });
+                })
+                .child(render())
+                .into_any_element()
+        };
+        let row = column()
+            .py(px(8.))
+            .when(index == 0, |row| row.pt(px(32.)))
+            .child(body);
+        #[cfg(test)]
+        let row = paint_probe::observe(row, index);
+        row.into_any_element()
+    })
+    .size_full()
+}
+
+fn metadata(contents: &str, theme: Palette) -> Div {
+    div()
+        .rounded_md()
+        .bg(rgb(theme.surface))
+        .p_4()
+        .text_sm()
+        .text_color(rgb(theme.muted))
+        .font_family(MONOSPACE)
+        .child(contents.to_owned())
+}
+
 fn column() -> Div {
     div().w_full().max_w(px(680.)).mx_auto().px_6().py_2()
+}
+
+#[derive(Clone)]
+struct Interaction {
+    editor: Entity<SourceEditor>,
+    revision: u64,
+    live: bool,
 }
 
 fn render_block(
@@ -68,6 +182,7 @@ fn render_block(
     path: Option<&Path>,
     theme: Palette,
     syntax: &Syntax,
+    interaction: &Interaction,
 ) -> AnyElement {
     if matches!(block.kind, BlockKind::ThematicBreak | BlockKind::PageBreak) {
         return div()
@@ -123,7 +238,8 @@ fn render_block(
                             .text_color(rgb(theme.accent))
                             .hover(move |style| style.bg(rgb(theme.raised)))
                             .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
+                                cx.stop_propagation();
                             })
                             .child("Copy"),
                     ),
@@ -132,7 +248,7 @@ fn render_block(
             .into_any_element();
     }
     if block.kind == BlockKind::Table {
-        return render_table(block, theme).into_any_element();
+        return render_table(index, block, theme, interaction).into_any_element();
     }
     let mut inline = Inline::new(theme);
     let mut lists = Vec::new();
@@ -157,7 +273,13 @@ fn render_block(
             }
             Event::End(TagEnd::Item | TagEnd::Paragraph) => inline.line_break(),
             Event::TaskListMarker(checked) => {
-                inline.push(if *checked { "☑  " } else { "☐  " }, false)
+                let start = inline.text.len();
+                inline.push(if *checked { "☑  " } else { "☐  " }, false);
+                inline.targets.push(Target {
+                    text: start..inline.text.len(),
+                    source: span.byte_range.clone(),
+                    task: true,
+                });
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
                 image = Some((local_image(path, dest_url), String::new()));
@@ -174,7 +296,7 @@ fn render_block(
             Event::Text(text) | Event::Code(text) if let Some((_, alt)) = &mut image => {
                 alt.push_str(text)
             }
-            event => inline.event(event),
+            event => inline.mapped_event(event, &span.byte_range, interaction.live),
         }
     }
 
@@ -222,7 +344,7 @@ fn render_block(
         );
     }
     if !inline.text.trim().is_empty() {
-        body = body.child(inline.finish());
+        body = body.child(inline.interactive(("block-text", index), interaction));
     }
     for (location, alt) in images {
         body = body.child(
@@ -257,8 +379,14 @@ fn local_image(path: Option<&Path>, destination: &str) -> Option<PathBuf> {
     }
 }
 
-fn render_table(block: &BlockNode, theme: Palette) -> Div {
+fn render_table(
+    index: usize,
+    block: &BlockNode,
+    theme: Palette,
+    interaction: &Interaction,
+) -> impl IntoElement {
     let mut table = div()
+        .id(("table", index))
         .border_1()
         .rounded_md()
         .border_color(rgb(theme.border))
@@ -267,6 +395,7 @@ fn render_table(block: &BlockNode, theme: Palette) -> Div {
     let mut cell = Inline::new(theme);
     let mut align = &[][..];
     let mut column = 0;
+    let mut row_number = 0;
     for span in &block.events {
         match &span.event {
             Event::Start(Tag::Table(alignments)) => align = alignments,
@@ -281,9 +410,12 @@ fn render_table(block: &BlockNode, theme: Palette) -> Div {
             }
             Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
                 table = table.child(std::mem::replace(&mut row, div()));
+                row_number += 1;
             }
             Event::End(TagEnd::TableCell) => {
-                let rendered = std::mem::replace(&mut cell, Inline::new(theme)).finish();
+                let id = ("table-cell", row_number * align.len() + column);
+                let rendered =
+                    std::mem::replace(&mut cell, Inline::new(theme)).interactive(id, interaction);
                 row = row.child(
                     div()
                         .flex_1()
@@ -300,10 +432,16 @@ fn render_table(block: &BlockNode, theme: Palette) -> Div {
                 );
                 column += 1;
             }
-            event => cell.event(event),
+            event => cell.mapped_event(event, &span.byte_range, interaction.live),
         }
     }
     table
+}
+
+struct Target {
+    text: Range<usize>,
+    source: Range<usize>,
+    task: bool,
 }
 
 struct Inline {
@@ -314,6 +452,7 @@ struct Inline {
     strong: usize,
     link: usize,
     strike: usize,
+    targets: Vec<Target>,
 }
 
 impl Inline {
@@ -326,6 +465,7 @@ impl Inline {
             strong: 0,
             link: 0,
             strike: 0,
+            targets: Vec::new(),
         }
     }
 
@@ -377,7 +517,23 @@ impl Inline {
         }
     }
 
-    fn finish(mut self) -> StyledText {
+    fn mapped_event(&mut self, event: &Event<'_>, source: &Range<usize>, live: bool) {
+        let start = self.text.len();
+        self.event(event);
+        if live && start < self.text.len() {
+            self.targets.push(Target {
+                text: start..self.text.len(),
+                source: source.clone(),
+                task: false,
+            });
+        }
+    }
+
+    fn interactive(
+        mut self,
+        id: impl Into<gpui::ElementId>,
+        interaction: &Interaction,
+    ) -> AnyElement {
         while self.text.ends_with('\n') {
             self.text.pop();
         }
@@ -385,7 +541,50 @@ impl Inline {
             range.end = range.end.min(self.text.len());
             range.start < range.end
         });
-        StyledText::new(self.text).with_highlights(self.highlights)
+        let text = StyledText::new(self.text).with_highlights(self.highlights);
+        if self.targets.is_empty() {
+            return text.into_any_element();
+        }
+        let layout = text.layout().clone();
+        #[cfg(test)]
+        let probe = paint_probe::targets(&layout, &self.targets);
+        let interaction = interaction.clone();
+        let task_list = !interaction.live && self.targets.iter().any(|target| target.task);
+        let text = div()
+            .id(id)
+            .when(task_list, |text| text.cursor(CursorStyle::PointingHand))
+            .child(text);
+        #[cfg(test)]
+        let text = text.relative().child(probe);
+        text.on_click(move |event, window, cx| {
+            let Ok(index) = layout.index_for_position(event.position()) else {
+                return;
+            };
+            let Some(target) = self
+                .targets
+                .iter()
+                .find(|target| target.text.contains(&index))
+            else {
+                return;
+            };
+            interaction.editor.update(cx, |source, cx| {
+                if source.document().revision() != interaction.revision {
+                    return;
+                }
+                if target.task {
+                    source.toggle_task(interaction.revision, target.source.clone(), window, cx);
+                } else {
+                    let relative = if target.text.len() == target.source.len() {
+                        index - target.text.start
+                    } else {
+                        0
+                    };
+                    source.activate_at(target.source.start + relative, window, cx);
+                }
+                cx.stop_propagation();
+            });
+        })
+        .into_any_element()
     }
 }
 
@@ -393,12 +592,13 @@ impl Inline {
 pub(crate) mod paint_probe {
     use std::cell::RefCell;
 
-    use gpui::{Bounds, canvas};
+    use gpui::{Bounds, Point, TextLayout, canvas, point};
 
     use super::*;
 
     thread_local! {
         static PAINTED_BLOCKS: RefCell<Vec<(usize, Bounds<Pixels>)>> = const { RefCell::new(Vec::new()) };
+        static PAINTED_TARGETS: RefCell<Vec<(usize, Point<Pixels>)>> = const { RefCell::new(Vec::new()) };
     }
 
     pub fn observe(row: Div, index: usize) -> Div {
@@ -419,5 +619,43 @@ pub(crate) mod paint_probe {
 
     pub fn take() -> Vec<(usize, Bounds<Pixels>)> {
         PAINTED_BLOCKS.with_borrow_mut(std::mem::take)
+    }
+
+    pub(super) fn targets(layout: &TextLayout, targets: &[Target]) -> AnyElement {
+        let layout = layout.clone();
+        let offsets: Vec<_> = targets
+            .iter()
+            .map(|target| (target.text.start, target.source.start))
+            .collect();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                for &(text, source) in &offsets {
+                    if let Some(position) = layout.position_for_index(text) {
+                        let hit = position + point(px(2.), layout.line_height() / 2.);
+                        if window.content_mask().bounds.contains(&hit) {
+                            PAINTED_TARGETS.with_borrow_mut(|targets| targets.push((source, hit)));
+                        }
+                    }
+                }
+            },
+        )
+        .absolute()
+        .size(px(1.))
+        .into_any_element()
+    }
+
+    pub fn hit(source: usize) -> Option<Point<Pixels>> {
+        PAINTED_TARGETS.with_borrow(|targets| {
+            targets
+                .iter()
+                .rev()
+                .find(|(byte, _)| *byte == source)
+                .map(|(_, hit)| *hit)
+        })
+    }
+
+    pub fn clear_hits() {
+        PAINTED_TARGETS.with_borrow_mut(Vec::clear);
     }
 }

@@ -1,21 +1,29 @@
-use std::ops::Range;
+use std::{fs, ops::Range, path::PathBuf, rc::Rc};
 
 use gpui::{
-    Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels, Point, ShapedLine,
-    TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point, prelude::*, px, rgb,
-    size,
+    AnyElement, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementInputHandler,
+    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyDownEvent,
+    MouseButton, Pixels, Point, ShapedLine, TextAlign, TextRun, UTF16Selection, Window, canvas,
+    div, fill, point, prelude::*, px, rgb, size,
 };
 use mden_core::{BlockKind, Document};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::theme::{MONOSPACE, Palette};
+use crate::{
+    assets,
+    live::LivePreview,
+    reader,
+    syntax::Syntax,
+    table,
+    theme::{MONOSPACE, Palette},
+};
 
-const LINE_HEIGHT: f32 = 23.;
+pub(crate) const LINE_HEIGHT: f32 = 23.;
 const GUTTER: f32 = 61.;
 const TOP: f32 = 9.;
 
 pub(crate) struct SourceScrolled(pub f32);
+pub(crate) struct ImageError(pub String);
 
 pub(crate) struct SourceEditor {
     document: Document,
@@ -30,11 +38,14 @@ pub(crate) struct SourceEditor {
     layout: Option<EditorLayout>,
     query: bool,
     split_scroll: bool,
+    live: Option<LivePreview>,
+    assets_dir: PathBuf,
 }
 
 struct EditorLayout {
     bounds: Bounds<Pixels>,
     lines: Vec<PaintedLine>,
+    scroll: Pixels,
 }
 
 struct PaintedLine {
@@ -42,7 +53,7 @@ struct PaintedLine {
     offset: usize,
     origin: Point<Pixels>,
     content: ShapedLine,
-    line_number: ShapedLine,
+    line_number: Option<ShapedLine>,
 }
 
 impl SourceEditor {
@@ -60,6 +71,8 @@ impl SourceEditor {
             layout: None,
             query: false,
             split_scroll: false,
+            live: None,
+            assets_dir: assets::default_directory(),
         }
     }
 
@@ -78,6 +91,42 @@ impl SourceEditor {
         &mut self.document
     }
 
+    pub fn with_assets(mut self, directory: PathBuf) -> Self {
+        self.assets_dir = directory;
+        self
+    }
+
+    pub fn set_live(&mut self, syntax: Option<Rc<Syntax>>, line: usize, cx: &mut Context<Self>) {
+        match (self.live.is_some(), syntax) {
+            (false, Some(syntax)) => {
+                let rope = self.document.rope();
+                let line = line.min(rope.len_lines() - 1);
+                if self.position().0 != line {
+                    self.caret = rope.line_to_byte(line);
+                    self.anchor = self.caret;
+                }
+                let live = LivePreview::new(&self.document, syntax, line);
+                let entity = cx.weak_entity();
+                live.list.set_scroll_handler(move |_, _, cx| {
+                    let entity = entity.clone();
+                    cx.defer(move |cx| {
+                        let _ = entity.update(cx, |_, cx| cx.notify());
+                    });
+                });
+                self.live = Some(live);
+            }
+            (true, None) => self.live = None,
+            _ => return,
+        }
+        self.layout = None;
+        self.marked = None;
+        cx.notify();
+    }
+
+    pub fn live(&self) -> Option<&LivePreview> {
+        self.live.as_ref()
+    }
+
     pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
         self.document = document;
         self.anchor = 0;
@@ -86,6 +135,12 @@ impl SourceEditor {
         self.layout = None;
         self.scroll_y = px(0.);
         self.scroll_x = px(0.);
+        if let Some(live) = &mut self.live {
+            live.refresh(&self.document);
+            live.height = None;
+            live.show_line(0);
+            live.editing = self.document.rope().len_bytes() == 0;
+        }
         cx.notify();
     }
 
@@ -152,6 +207,45 @@ impl SourceEditor {
         cx.notify();
     }
 
+    pub fn activate_at(&mut self, byte: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let rope = self.document.rope();
+        let byte = rope.char_to_byte(rope.byte_to_char(byte.min(rope.len_bytes())));
+        window.focus(&self.focus, cx);
+        self.choose(byte, false, window, cx);
+    }
+
+    pub fn toggle_task(
+        &mut self,
+        revision: u64,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.document.revision() != revision {
+            return;
+        }
+        let rope = self.document.rope();
+        let Some(marker) = rope.get_byte_slice(range.clone()) else {
+            return;
+        };
+        let replacement = if marker == "[ ]" {
+            "x"
+        } else if marker == "[x]" || marker == "[X]" {
+            " "
+        } else {
+            return;
+        };
+        if matches!(
+            self.document
+                .apply_edit(range.start + 1..range.start + 2, replacement),
+            Ok(true)
+        ) {
+            self.refresh_live();
+            window.notify_text_input_changed(&self.focus);
+            cx.notify();
+        }
+    }
+
     fn replace(
         &mut self,
         range: Range<usize>,
@@ -159,6 +253,20 @@ impl SourceEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Range<usize> {
+        self.replace_at(range, text, None, window, cx)
+    }
+
+    fn replace_at(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        caret: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Range<usize> {
+        if self.document.rope().get_byte_slice(range.clone()).is_none() {
+            return self.selection();
+        }
         let start = range.start;
         let unedited = self.document.rope().len_bytes() - range.len();
         let single_line;
@@ -168,20 +276,32 @@ impl SourceEditor {
         } else {
             text
         };
-        let changed = self.document.apply_edit(range, text);
-        if changed.is_err() {
-            return self.selection();
+        match self.document.apply_edit(range, text) {
+            Ok(true) => self.refresh_live(),
+            Ok(false) => {}
+            Err(_) => return self.selection(),
         }
         let end = self.document.rope().len_bytes() - unedited + start;
         self.marked = None;
-        self.choose(end, false, window, cx);
+        self.choose(caret.unwrap_or(end).min(end), false, window, cx);
         self.layout = None;
         window.notify_text_input_changed(&self.focus);
         start..end
     }
 
+    fn refresh_live(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.refresh(&self.document);
+        }
+    }
+
     fn reveal_caret(&mut self) {
-        let y = px(self.position().0 as f32 * LINE_HEIGHT + TOP);
+        let row = self.position().0;
+        if let Some(live) = &mut self.live {
+            live.show_line(row);
+            return;
+        }
+        let y = px(row as f32 * LINE_HEIGHT + TOP);
         let height = self
             .layout
             .as_ref()
@@ -235,6 +355,100 @@ impl SourceEditor {
         }
     }
 
+    pub fn step_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = if redo {
+            self.document.redo()
+        } else {
+            self.document.undo()
+        };
+        if changed {
+            let rope = self.document.rope();
+            let caret = rope.char_to_byte(rope.byte_to_char(self.caret.min(rope.len_bytes())));
+            self.marked = None;
+            self.layout = None;
+            self.refresh_live();
+            if self.live.as_ref().is_some_and(|live| !live.editing) {
+                self.anchor = caret;
+                self.caret = caret;
+                window.notify_text_selection_changed(&self.focus);
+                cx.notify();
+            } else {
+                self.choose(caret, false, window, cx);
+            }
+            window.notify_text_input_changed(&self.focus);
+        }
+    }
+
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        if !self.query
+            && let Some(image) = item.entries().iter().find_map(|entry| match entry {
+                ClipboardEntry::Image(image) => Some(image),
+                _ => None,
+            })
+        {
+            self.insert_images(std::iter::once(assets::clipboard(image)), window, cx);
+        } else if let Some(text) = item.text() {
+            self.replace(self.selection(), &text, window, cx);
+        }
+    }
+
+    pub fn drop_images(
+        &mut self,
+        files: &ExternalPaths,
+        byte: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut images = files
+            .paths()
+            .iter()
+            .filter(|path| image::ImageFormat::from_path(path).is_ok())
+            .peekable();
+        if images.peek().is_some() {
+            self.activate_at(byte, window, cx);
+            self.insert_images(images.map(|path| assets::dropped(path)), window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    fn insert_images(
+        &mut self,
+        images: impl IntoIterator<Item = Result<Vec<u8>, Box<dyn std::error::Error>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.document.path() else {
+            cx.emit(ImageError(
+                "Save the Markdown document before inserting images.".into(),
+            ));
+            return;
+        };
+        let mut files = Vec::new();
+        let mut markdown = Vec::new();
+        for image in images {
+            let stored = image.and_then(|png| {
+                assets::store(document, &self.assets_dir, &png).map_err(Into::into)
+            });
+            match stored {
+                Ok((path, link)) => {
+                    files.push(path);
+                    markdown.push(link);
+                }
+                Err(error) => {
+                    for path in files {
+                        let _ = fs::remove_file(path);
+                    }
+                    cx.emit(ImageError(error.to_string()));
+                    return;
+                }
+            }
+        }
+        self.replace(self.selection(), &markdown.join("\n"), window, cx);
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         if self.query && matches!(key.key.as_str(), "up" | "down" | "enter" | "escape" | "tab") {
@@ -277,27 +491,8 @@ impl SourceEditor {
                         self.replace(selected, "", window, cx);
                     }
                 }
-                "v" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        self.replace(selected, &text, window, cx);
-                    }
-                }
-                "z" | "y" => {
-                    let changed = if key.key == "y" || extend {
-                        self.document.redo()
-                    } else {
-                        self.document.undo()
-                    };
-                    if changed {
-                        let rope = self.document.rope();
-                        let caret =
-                            rope.char_to_byte(rope.byte_to_char(self.caret.min(rope.len_bytes())));
-                        self.marked = None;
-                        self.layout = None;
-                        self.choose(caret, false, window, cx);
-                        window.notify_text_input_changed(&self.focus);
-                    }
-                }
+                "v" => self.paste(window, cx),
+                "z" | "y" => self.step_history(key.key == "y" || extend, window, cx),
                 _ => return,
             }
         } else if !key.modifiers.alt && !key.modifiers.platform && !key.modifiers.control {
@@ -346,8 +541,24 @@ impl SourceEditor {
                 "enter" => {
                     self.replace(selected, "\n", window, cx);
                 }
-                "tab" if !extend => {
-                    self.replace(selected, "    ", window, cx);
+                "escape" if self.live.as_ref().is_some_and(|live| live.editing) => {
+                    if let Some(live) = &mut self.live {
+                        live.editing = false;
+                    }
+                    self.layout = None;
+                    self.marked = None;
+                    self.selecting = false;
+                    window.notify_text_input_changed(&self.focus);
+                    cx.notify();
+                }
+                "tab" => {
+                    if let Some(edit) = table::tab(&self.document, self.caret, extend) {
+                        self.replace_at(edit.range, &edit.markdown, Some(edit.caret), window, cx);
+                    } else if !extend {
+                        self.replace(selected, "    ", window, cx);
+                    } else {
+                        return;
+                    }
                 }
                 _ => return,
             }
@@ -371,12 +582,33 @@ impl SourceEditor {
     fn layout(&self, bounds: Bounds<Pixels>, window: &Window) -> EditorLayout {
         let rope = self.document.rope();
         let font = gpui::font(MONOSPACE);
-        let first = ((f32::from(self.scroll_y) - TOP) / LINE_HEIGHT)
-            .floor()
-            .max(0.) as usize;
-        let visible = (f32::from(bounds.size.height) / LINE_HEIGHT).ceil() as usize + 2;
+        let gutter = !self.query && self.live.is_none();
+        let (rows, scroll, padding) = if let Some(live) = &self.live {
+            let rows = live.rows[live.active].lines.clone();
+            let caret = px(self.position().0.saturating_sub(rows.start) as f32 * LINE_HEIGHT);
+            let height = bounds.size.height;
+            let limit = (px(rows.len() as f32 * LINE_HEIGHT) - height).max(px(0.));
+            let scroll = live
+                .scroll
+                .clamp(caret + px(LINE_HEIGHT) - height.max(px(LINE_HEIGHT)), caret);
+            (rows, scroll.clamp(px(0.), limit), px(0.))
+        } else {
+            (0..rope.len_lines(), self.scroll_y, px(TOP))
+        };
+        let clip = if self.live.is_some() {
+            bounds.intersect(&window.content_mask().bounds)
+        } else {
+            bounds
+        };
+        let origin = bounds.top() + padding - scroll;
+        let first = rows.start
+            + (f32::from(clip.top() - origin) / LINE_HEIGHT)
+                .floor()
+                .max(0.) as usize;
+        let visible = (f32::from(clip.size.height) / LINE_HEIGHT).ceil().max(0.) as usize + 2;
         let mut lines = Vec::with_capacity(visible);
-        for row in first..first.saturating_add(visible).min(rope.len_lines()) {
+        let mut inline_scroll_x = px(0.);
+        for row in first..first.saturating_add(visible).min(rows.end) {
             let offset = rope.line_to_byte(row);
             let text = rope.line(row).to_string();
             let text = text.trim_end_matches(['\r', '\n']);
@@ -404,18 +636,35 @@ impl SourceEditor {
                     .text_system()
                     .shape_line(value.to_owned().into(), px(14.), &[run], None)
             };
+            let content = shape(text, color);
+            if self.live.is_some() && (offset..=offset + text.len()).contains(&self.caret) {
+                let caret_x = content.x_for_index(self.caret - offset);
+                inline_scroll_x = (caret_x - (bounds.size.width - px(16.)).max(px(0.))).max(px(0.));
+            }
             lines.push(PaintedLine {
                 number: row,
                 offset,
                 origin: point(
-                    bounds.left() + px(if self.query { 12. } else { GUTTER }) - self.scroll_x,
-                    bounds.top() + px(TOP + row as f32 * LINE_HEIGHT) - self.scroll_y,
+                    bounds.left() + px(if gutter { GUTTER } else { 6. })
+                        - if self.live.is_some() {
+                            px(0.)
+                        } else {
+                            self.scroll_x
+                        },
+                    origin + px((row - rows.start) as f32 * LINE_HEIGHT),
                 ),
-                content: shape(text, color),
-                line_number: shape(&(row + 1).to_string(), self.theme.muted),
+                content,
+                line_number: gutter.then(|| shape(&(row + 1).to_string(), self.theme.muted)),
             });
         }
-        EditorLayout { bounds, lines }
+        for line in &mut lines {
+            line.origin.x -= inline_scroll_x;
+        }
+        EditorLayout {
+            bounds,
+            lines,
+            scroll,
+        }
     }
 
     fn paint(&self, layout: &EditorLayout, window: &mut Window, cx: &mut gpui::App) {
@@ -466,7 +715,7 @@ impl SourceEditor {
                 ));
             }
         }
-        if self.query {
+        if self.query || self.live.is_some() {
             return;
         }
         window.paint_quad(fill(
@@ -477,18 +726,20 @@ impl SourceEditor {
             rgb(self.theme.background),
         ));
         for line in &layout.lines {
+            let Some(number) = &line.line_number else {
+                continue;
+            };
             let origin = point(
-                layout.bounds.left() + px(GUTTER - 21.) - line.line_number.width,
+                layout.bounds.left() + px(GUTTER - 21.) - number.width,
                 line.origin.y,
             );
-            let _ =
-                line.line_number
-                    .paint(origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx);
+            let _ = number.paint(origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx);
         }
     }
 }
 
 impl EventEmitter<SourceScrolled> for SourceEditor {}
+impl EventEmitter<ImageError> for SourceEditor {}
 
 impl Focusable for SourceEditor {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
@@ -497,68 +748,125 @@ impl Focusable for SourceEditor {
 }
 
 impl Render for SourceEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
-        let painter = entity.clone();
+        let body: AnyElement = if let Some(live) = &self.live {
+            reader::preview(
+                entity.clone(),
+                live.list.clone(),
+                live.syntax.clone(),
+                self.theme,
+                self.focus.is_focused(window),
+            )
+            .into_any_element()
+        } else {
+            Self::surface(entity.clone()).into_any_element()
+        };
         div()
-            .id("source-editor")
+            .relative()
             .track_focus(&self.focus)
             .size_full()
             .overflow_hidden()
-            .cursor(CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::key_down))
+            .child(body)
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, cx| {
+                        let editor = entity.read(cx);
+                        let input_bounds = editor
+                            .layout
+                            .as_ref()
+                            .map_or(bounds, |layout| layout.bounds);
+                        window.handle_input(
+                            &editor.focus,
+                            ElementInputHandler::new(input_bounds, entity.clone()),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size(px(1.)),
+            )
+    }
+}
+
+impl SourceEditor {
+    pub fn surface(entity: gpui::Entity<Self>) -> impl IntoElement {
+        let down = entity.clone();
+        let move_mouse = entity.clone();
+        let up = entity.clone();
+        let up_out = entity.clone();
+        let scroll = entity.clone();
+        let drop = entity.clone();
+        let painter = entity.clone();
+        div()
+            .id("source-editor")
+            .size_full()
+            .overflow_hidden()
+            .cursor(CursorStyle::IBeam)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.selecting = true;
-                    if let Some(byte) = this.byte_at(event.position) {
-                        this.choose(byte, event.modifiers.shift, window, cx);
-                    }
-                }),
+                move |event: &gpui::MouseDownEvent, window, cx| {
+                    down.update(cx, |this, cx| {
+                        window.focus(&this.focus, cx);
+                        this.selecting = true;
+                        if let Some(byte) = this.byte_at(event.position) {
+                            this.choose(byte, event.modifiers.shift, window, cx);
+                        }
+                    });
+                },
             )
-            .on_mouse_move(
-                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+            .on_mouse_move(move |event: &gpui::MouseMoveEvent, window, cx| {
+                move_mouse.update(cx, |this, cx| {
                     if this.selecting
                         && let Some(byte) = this.byte_at(event.position)
                     {
                         this.choose(byte, true, window, cx);
                     }
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.selecting = false),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.selecting = false),
-            )
-            .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
-                if this.query {
-                    return;
-                }
-                let before = this.scroll_y;
-                let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
-                this.scroll_y = (this.scroll_y - delta.y).clamp(px(0.), this.scroll_limit());
-                this.scroll_x = (this.scroll_x - delta.x).max(px(0.));
-                if this.scroll_y != before {
-                    cx.emit(SourceScrolled(this.top_line()));
-                }
-                cx.notify();
-            }))
+                });
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                up.update(cx, |this, _| this.selecting = false);
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                up_out.update(cx, |this, _| this.selecting = false);
+            })
+            .on_scroll(move |event: &gpui::ScrollEvent, _, cx| {
+                scroll.update(cx, |this, cx| {
+                    if this.query || this.live.is_some() {
+                        return;
+                    }
+                    let before = this.scroll_y;
+                    let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
+                    this.scroll_y = (this.scroll_y - delta.y).clamp(px(0.), this.scroll_limit());
+                    this.scroll_x = (this.scroll_x - delta.x).max(px(0.));
+                    if this.scroll_y != before {
+                        cx.emit(SourceScrolled(this.top_line()));
+                    }
+                    cx.notify();
+                });
+            })
+            .on_drop(move |files: &ExternalPaths, window, cx| {
+                drop.update(cx, |this, cx| {
+                    if !this.query {
+                        let byte = this.byte_at(window.mouse_position()).unwrap_or(this.caret);
+                        this.drop_images(files, byte, window, cx);
+                    }
+                });
+            })
             .child(
                 canvas(
                     move |bounds, window, cx| entity.read(cx).layout(bounds, window),
                     move |bounds, layout, window, cx| {
-                        let editor = painter.read(cx);
-                        window.handle_input(
-                            &editor.focus,
-                            ElementInputHandler::new(bounds, painter.clone()),
-                            cx,
-                        );
                         painter.update(cx, |editor, cx| {
                             editor.paint(&layout, window, cx);
+                            if let Some(live) = &mut editor.live {
+                                live.height = Some(bounds.size.height);
+                                live.scroll = layout.scroll;
+                            }
                             editor.layout = Some(layout);
                         });
                     },
