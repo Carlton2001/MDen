@@ -1,0 +1,406 @@
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{
+    Bounds, Context, CursorStyle, Focusable, KeyDownEvent, Pixels, Window, anchored, canvas,
+    deferred, div, prelude::*, rems, rgb,
+};
+
+use crate::{
+    dimensions::RULE_WIDTH,
+    icons::Icon,
+    source::markdown::{Inline, Markdown, TABLE_GRID_SIZE},
+};
+
+use super::Workspace;
+
+const TOOLS: &[(&str, &str, Icon, Markdown)] = &[
+    (
+        "heading-1",
+        "Heading 1",
+        Icon::Heading1,
+        Markdown::Heading(1),
+    ),
+    (
+        "heading-2",
+        "Heading 2",
+        Icon::Heading2,
+        Markdown::Heading(2),
+    ),
+    (
+        "heading-3",
+        "Heading 3",
+        Icon::Heading3,
+        Markdown::Heading(3),
+    ),
+    (
+        "heading-4",
+        "Heading 4",
+        Icon::Heading4,
+        Markdown::Heading(4),
+    ),
+    (
+        "heading-5",
+        "Heading 5",
+        Icon::Heading5,
+        Markdown::Heading(5),
+    ),
+    (
+        "heading-6",
+        "Heading 6",
+        Icon::Heading6,
+        Markdown::Heading(6),
+    ),
+    ("bold", "Bold", Icon::Bold, Markdown::Inline(Inline::Bold)),
+    (
+        "italic",
+        "Italic",
+        Icon::Italic,
+        Markdown::Inline(Inline::Italic),
+    ),
+    (
+        "strikethrough",
+        "Strikethrough",
+        Icon::Strikethrough,
+        Markdown::Inline(Inline::Strikethrough),
+    ),
+    (
+        "inline-code",
+        "Inline code",
+        Icon::Code,
+        Markdown::Inline(Inline::Code),
+    ),
+    (
+        "code-block",
+        "Code block",
+        Icon::SquareCode,
+        Markdown::CodeBlock,
+    ),
+    ("quote", "Quote", Icon::Quote, Markdown::Quote),
+    ("bullets", "Bulleted list", Icon::List, Markdown::Bullets),
+    (
+        "ordered-list",
+        "Numbered list",
+        Icon::ListOrdered,
+        Markdown::NumberedList,
+    ),
+    ("tasks", "Task list", Icon::ListTodo, Markdown::Tasks),
+    ("link", "Link", Icon::Link, Markdown::Inline(Inline::Link)),
+    (
+        "image",
+        "Image",
+        Icon::Image,
+        Markdown::Inline(Inline::Image),
+    ),
+    ("rule", "Horizontal rule", Icon::Minus, Markdown::Rule),
+];
+
+impl Workspace {
+    pub(super) fn source_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(self.markdown_toolbar, |panel| {
+                panel.child(self.markdown_toolbar(cx))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.active().editor.clone()),
+            )
+    }
+
+    pub(super) fn toggle_markdown_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.markdown_toolbar = !self.markdown_toolbar;
+        self.dismiss_table_grid(window, cx);
+        cx.notify();
+    }
+
+    fn markdown_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.palette();
+        div()
+            .id("markdown-toolbar")
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .w_full()
+            .max_h(rems(5.9375))
+            .overflow_y_scroll()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b(RULE_WIDTH)
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.surface))
+            .children(TOOLS.iter().map(|&(id, label, icon, action)| {
+                icon.button(id, label, false, false, theme)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_markdown(action, window, cx);
+                    }))
+            }))
+            .child(self.table_grid_button(cx))
+    }
+
+    fn table_grid_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.table_grid.is_some();
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(
+                Icon::Grid
+                    .button("table-grid", "Insert table", false, open, self.palette())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.table_grid.is_some() {
+                            this.dismiss_table_grid(window, cx);
+                        } else {
+                            this.table_grid = Some((1, 1));
+                            window.focus(&this.table_grid_focus, cx);
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when_some(self.table_grid, |trigger, (columns, rows)| {
+                let trigger_bounds = Rc::new(Cell::new(Bounds::default()));
+                let measure = trigger_bounds.clone();
+                trigger
+                    .child(
+                        canvas(move |bounds, _, _| measure.set(bounds), |_, (), _, _| {})
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    )
+                    .child(div().absolute().top(rems(1.75)).left_0().child(deferred(
+                        anchored().snap_to_window().child(self.table_grid_popup(
+                            columns,
+                            rows,
+                            trigger_bounds,
+                            cx,
+                        )),
+                    )))
+            })
+    }
+
+    fn table_grid_popup(
+        &self,
+        columns: usize,
+        rows: usize,
+        trigger: Rc<Cell<Bounds<Pixels>>>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.palette();
+        div()
+            .id("table-grid-popup")
+            .occlude()
+            .track_focus(&self.table_grid_focus)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .bg(rgb(theme.surface))
+            .border(RULE_WIDTH)
+            .border_color(rgb(theme.border))
+            .rounded_md()
+            .shadow_md()
+            .text_xs()
+            .line_height(rems(1.))
+            .on_mouse_down_out(cx.listener(
+                move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    if !trigger.get().contains(&event.position) {
+                        this.dismiss_table_grid(window, cx);
+                    }
+                },
+            ))
+            .on_key_down(cx.listener(Self::table_grid_key))
+            .child(format!("Columns {columns} · Rows {rows}"))
+            .child(
+                div()
+                    .text_color(rgb(theme.muted))
+                    .child("Rows include header"),
+            )
+            .children((1..=TABLE_GRID_SIZE).map(|row| {
+                div()
+                    .flex()
+                    .gap_1()
+                    .children((1..=TABLE_GRID_SIZE).map(|column| {
+                        let highlighted = column <= columns && row <= rows;
+                        div()
+                            .id(("table-grid-cell", (row - 1) * TABLE_GRID_SIZE + column))
+                            .size(rems(0.9375))
+                            .flex_shrink_0()
+                            .rounded_sm()
+                            .border(RULE_WIDTH)
+                            .border_color(rgb(if highlighted {
+                                theme.accent
+                            } else {
+                                theme.border
+                            }))
+                            .when(highlighted, |cell| cell.bg(rgb(theme.accent).opacity(0.25)))
+                            .cursor(CursorStyle::PointingHand)
+                            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                if *hovered && this.table_grid.is_some() {
+                                    this.table_grid = Some((column, row));
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_markdown(
+                                    Markdown::Table {
+                                        columns: column,
+                                        rows: row,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    }))
+            }))
+    }
+
+    fn table_grid_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((columns, rows)) = self.table_grid else {
+            return;
+        };
+        match event.keystroke.key.as_str() {
+            "escape" => self.dismiss_table_grid(window, cx),
+            "enter" => self.apply_markdown(Markdown::Table { columns, rows }, window, cx),
+            "left" => self.table_grid = Some((columns.saturating_sub(1).max(1), rows)),
+            "right" => self.table_grid = Some(((columns + 1).min(TABLE_GRID_SIZE), rows)),
+            "up" => self.table_grid = Some((columns, rows.saturating_sub(1).max(1))),
+            "down" => self.table_grid = Some((columns, (rows + 1).min(TABLE_GRID_SIZE))),
+            _ => return,
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_table_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_grid.take().is_some() {
+            let focus = self.active().editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn apply_markdown(&mut self, action: Markdown, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_grid = None;
+        self.active().editor.update(cx, |editor, cx| {
+            editor.apply_markdown(action, window, cx);
+        });
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui::{
+        AppContext, Keystroke, MouseButton, MouseMoveEvent, PlatformInput, WindowBounds,
+        WindowOptions, point, px, size,
+    };
+    use mden_core::BlockKind;
+
+    use super::*;
+    use crate::{
+        IconAssets, Themes,
+        workspace::{Mode, tests::click_at},
+    };
+
+    #[test]
+    #[ignore = "requires a native display server"]
+    fn table_grid_opens_from_the_toolbar_and_accepts_keyboard_and_mouse_input()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let themes = Themes::load()?;
+        let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+        let finished = outcome.clone();
+        let app = gpui_platform::application().with_assets(IconAssets);
+        app.run(move |cx| {
+            let bounds = WindowBounds::centered(None, size(px(1000.), px(600.)), cx);
+            let Ok(handle) = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(bounds),
+                    ..WindowOptions::default()
+                },
+                move |window, cx| {
+                    cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+                },
+            ) else {
+                *finished.borrow_mut() = Err("GPUI could not open the test window");
+                cx.quit();
+                return;
+            };
+            let _ = handle.update(cx, move |workspace, window, cx| {
+                workspace.change_mode(Mode::Source, window, cx);
+                let root = cx.entity();
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        let tab_bar = root.read(cx).tab_scroll.bounds();
+                        let rem_size = window.rem_size();
+                        let trigger = point(
+                            tab_bar.left() + rems(1.3125 + 1.875 * TOOLS.len() as f32).to_pixels(rem_size),
+                            tab_bar.bottom() + rems(1.0625).to_pixels(rem_size),
+                        );
+                        click_at(trigger, MouseButton::Left, window, cx);
+                        if root.read(cx).table_grid != Some((1, 1)) {
+                            *finished.borrow_mut() = Err("the grid button did not open the picker");
+                            cx.quit();
+                            return;
+                        }
+                        window.on_next_frame(move |window, _| {
+                            window.on_next_frame(move |window, cx| {
+                                *finished.borrow_mut() = (|| {
+                                    for key in ["right", "down"] {
+                                        window.dispatch_keystroke(
+                                            Keystroke::parse(key).map_err(|_| "invalid test keystroke")?,
+                                            cx,
+                                        );
+                                    }
+                                    if root.read(cx).table_grid != Some((2, 2)) {
+                                        return Err("the arrow keys did not change the table size");
+                                    }
+                                    let target = trigger
+                                        + point(rems(2.59375).to_pixels(rem_size), rems(5.65625).to_pixels(rem_size));
+                                    window.dispatch_event(
+                                        PlatformInput::MouseMove(MouseMoveEvent {
+                                            position: target,
+                                            ..Default::default()
+                                        }),
+                                        cx,
+                                    );
+                                    if root.read(cx).table_grid != Some((3, 2)) {
+                                        return Err("hovering a grid cell did not change the table size");
+                                    }
+                                    click_at(target, MouseButton::Left, window, cx);
+                                    let workspace = root.read(cx);
+                                    let editor = workspace.active().editor.read(cx);
+                                    let document = editor.document();
+                                    if workspace.table_grid.is_some()
+                                        || !editor.focus_handle(cx).is_focused(window)
+                                        || document.rope() != "|   |   |   |\n| --- | --- | --- |\n|   |   |   |"
+                                        || document.ast().blocks.first().map(|block| block.kind) != Some(BlockKind::Table)
+                                        || editor.position() != (0, 2)
+                                    {
+                                        return Err("the picker did not insert the requested table and restore focus");
+                                    }
+                                    Ok(())
+                                })();
+                                cx.quit();
+                            });
+                        });
+                    });
+                });
+            });
+        });
+        outcome.replace(Ok(())).map_err(Into::into)
+    }
+}

@@ -35,7 +35,8 @@ impl LineEnding {
         }
     }
 
-    fn normalize(self, replacement: &str) -> Cow<'_, str> {
+    /// Convert replacement text to this document's line endings.
+    pub fn normalize(self, replacement: &str) -> Cow<'_, str> {
         if !replacement.contains(['\n', '\r']) {
             return Cow::Borrowed(replacement);
         }

@@ -135,7 +135,7 @@ impl LivePreview {
 
     pub fn set_rem_size(&mut self, rem_size: Pixels) {
         if self.rem_size != rem_size {
-            self.scroll = self.scroll * (rem_size / self.rem_size);
+            self.scroll *= rem_size / self.rem_size;
             self.rem_size = rem_size;
             self.height = None;
             self.list.remeasure();

@@ -14,6 +14,7 @@ use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, Tag, TagEn
 
 use crate::{
     dimensions::RULE_WIDTH,
+    icons::Icon,
     live::{Content, FIRST_ROW_TOP_PADDING, ROW_PADDING},
     source::{LINE_HEIGHT, SourceEditor},
     syntax::Syntax,
@@ -265,19 +266,12 @@ fn render_block(
                     .text_color(rgb(theme.muted))
                     .child(language.unwrap_or("Plain text").to_owned())
                     .child(
-                        div()
-                            .id("copy-code")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .cursor(CursorStyle::PointingHand)
-                            .text_color(rgb(theme.accent))
-                            .hover(move |style| style.bg(rgb(theme.raised)))
+                        Icon::Copy
+                            .button("copy-code", "Copy code", false, false, theme)
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
                                 cx.stop_propagation();
-                            })
-                            .child("Copy"),
+                            }),
                     ),
             )
             .child(StyledText::new(content).with_highlights(highlights))

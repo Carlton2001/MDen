@@ -119,7 +119,7 @@ pub struct BlockNode {
    * Parses GitHub/Obsidian blockquote syntax: `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]` with distinct accent border and vector icon.
 4. **Fenced Code Blocks:**
    * Syntax highlighted via `tree-sitter` using the active theme's token palette.
-   * Hovering a code block reveals a subtle language badge and one-click **Copy** button.
+   * A code block has a language label and a Lucide copy icon with a **Copy code** tooltip. Clicking the icon copies the code to the clipboard.
 5. **Local Image Handling:**
    * Relative image paths resolve against `document.path.parent()`.
    * **Clipboard Paste (`Ctrl+V`) & Drag-and-Drop:** If the clipboard contains an image (`RGBA`/PNG), save it as PNG into `./assets/` relative to the Markdown file (configurable directory name, default `assets`, filename `img-YYYYMMDD-HHMMSS.png`) and insert `![](assets/img-YYYYMMDD-HHMMSS.png)` at the cursor.
@@ -137,12 +137,14 @@ Users switch modes instantly via status bar pills or keyboard shortcuts (`Ctrl+1
 | :--- | :--- | :--- |
 | `Ctrl+1` | **Reader** | Centered typographic column (default max-width `76ch`, configurable), zero editing chrome. |
 | `Ctrl+2` | **Source** | Raw Markdown editor with optional line numbers, active line highlight, soft wrap, and syntax coloring. |
-| `Ctrl+3` | **Split** | Side-by-side `Source` (left) and `Reader` (right) with **AST-anchored bidirectional scroll sync** (interpolating scroll offset via matching `BlockNode.line_range` rather than naive percentage). |
+| `Ctrl+3` | **Split** | Side-by-side `Source` (left by default) and `Reader` (right by default) with **AST-anchored bidirectional scroll sync** (interpolating scroll offset via matching `BlockNode.line_range` rather than naive percentage). |
 | `Ctrl+4` | **Live Preview (WYSIWYM)** | Renders the document as formatted blocks; when the caret enters a `BlockNode` (or inline span), that specific element reveals its raw Markdown delimiters (`#`, `**`, `` ` ``, `[text](url)`) in-place for editing without shifting surrounding blocks. |
 
 ### 5.2 Workspace Chrome
+* **Icons.** Use the [Lucide 0.468.0 SVGs](https://github.com/lucide-icons/lucide/tree/0.468.0/icons) for the status bar, sidebar, tab bar, window controls drawn by Mden, and editor toolbar. Embed them through the GPUI asset source. Icon-only commands have tooltips, and the Linux and Windows packages include the Lucide license.
+  * Center tooltips horizontally beneath their controls with a four-pixel gap. Place them above the control when space below is insufficient and keep them within the window.
 * **Window title bar.** Give the title bar its own row, 40 logical pixels tall when drawn by Mden. It holds the active document name and system window controls. The full row outside the window buttons, including the title label, acts as a continuous drag area. Truncate long names so the window buttons stay visible. Use the platform's window move behavior and support double-click to maximize or restore where the platform supports it. When the compositor supplies server-side decorations, its title bar serves as this row.
-* **Document tabs.** Place tabs and their dirty indicators in a separate row below the title bar by default. Allow switching to a scrollable vertical column to the left of the document from the tab bar or command palette. Restore the chosen layout with the session. Keep tab selection and close targets reachable when many tabs are open. The view mode selector lives in the status bar.
+* **Document tabs.** Place tabs and their dirty indicators in a separate row below the title bar by default. Allow switching to a scrollable vertical column to the left of the document from the tab bar or command palette. Restore the chosen layout with the session. Keep tab selection and close targets reachable when many tabs are open. Middle-click a tab in either layout to close it through the same unsaved-changes prompt as the close button. The view mode selector lives in the status bar.
 * **Collapsible Left Sidebar (`Ctrl+Shift+B`).**
   * *Files Tab:* Filtered tree of `.md` / `.markdown` files when a folder is opened.
   * *Outline Tab:* Interactive `H1`–`H6` table of contents synced with the current viewport scroll position.
@@ -151,6 +153,9 @@ Users switch modes instantly via status bar pills or keyboard shortcuts (`Ctrl+1
   * `Ctrl+Shift+P`: Fuzzy command launcher (switch mode, toggle theme, export HTML/PDF, toggle word count).
 * **Status Bar (Hideable via Zen Mode `F11`):**
   * Active mode selector, line/column indicator, word count, estimated reading time (`words / 220 min`), encoding (`UTF-8`), and line ending (`LF`/`CRLF`).
+  * The Source and Reader controls follow the left-to-right pane order in Split. **Swap split panes** is available in Split's status bar and from the command palette. Swapping the panes keeps the divider in place, and the session restores the chosen order.
+* **Markdown toolbar.** Show it by default above the Source editor and the Code pane in Split. Toggle it with the pilcrow icon in the status bar or **Toggle Markdown toolbar** in the command palette. Restore the preference with the session. The toolbar provides headings H1–H6, bold, italic, strikethrough, inline and fenced code, quotes, bulleted and numbered lists, task lists, links, images, horizontal rules, and tables.
+  * The grid button opens an attached picker for up to 8 columns and 8 rows. The selected row count includes the GFM header. Click a cell to insert the table, or use the arrow keys and Enter. Escape or a click outside dismisses the picker. Insertion places the caret in the first header cell and can be undone in one step.
 
 ### 5.3 Default Keybindings
 * `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+W`: New, Open file, Save, Save As, Close tab.
@@ -239,12 +244,9 @@ Execute milestones sequentially. Do not proceed to the next milestone until all 
 
 ## 8. Coding Conventions for AI Agents
 
+See [AGENTS.md](AGENTS.md) for repository conventions and verification commands.
+
 1. **No Panics in Library Crates:** Never use `.unwrap()` or `.expect()` in `mden-core`, `mden-ui`, or `mden-export`; propagate errors via `thiserror` or `anyhow`.
 2. **Strict Separation:** Never import `gpui` inside `mden-core` or `mden-export`.
 3. **Byte-offset safety.** Validate UTF-8 byte ranges with `Rope::get_byte_slice` before converting them to character offsets for edits.
-4. **Implementation verification.** Run these checks for code changes once the Cargo workspace exists.
-   ```bash
-   cargo check --workspace
-   cargo test -p mden-core
-   cargo clippy --workspace -- -D warnings
-   ```
+4. **Implementation verification.** Run the checks in [AGENTS.md](AGENTS.md).

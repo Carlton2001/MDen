@@ -3,6 +3,7 @@
 mod assets;
 mod dimensions;
 mod files;
+mod icons;
 mod live;
 mod reader;
 mod scroll;
@@ -14,5 +15,6 @@ mod theme;
 mod workspace;
 
 pub use dimensions::{default_window_size, minimum_window_size};
+pub use icons::IconAssets;
 pub use theme::Themes;
 pub use workspace::{Session, WatchPaths, Workspace, bind_keys, session_path};

@@ -21,6 +21,7 @@ SolidCompression=yes
 
 [Files]
 Source: "..\..\target\release\mden.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\assets\icons\lucide\LICENSE"; DestDir: "{app}\licenses"; DestName: "Lucide-LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Mden"; Filename: "{app}\mden.exe"

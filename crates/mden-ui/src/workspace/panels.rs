@@ -11,6 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     dimensions::RULE_WIDTH,
     files::fuzzy_score,
+    icons::Icon,
     reader::{SPLIT_COLUMN_WIDTH, reader, reading_column_width},
     scroll,
     scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
@@ -83,6 +84,14 @@ impl Workspace {
                             theme.raised
                         }))
                     })
+                    .on_aux_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            if event.is_middle_click() {
+                                this.request_close(Close::Tab(id), window, cx);
+                                cx.stop_propagation();
+                            }
+                        }),
+                    )
                     .child(
                         div()
                             .id("select")
@@ -113,20 +122,12 @@ impl Workspace {
                             }),
                     )
                     .child(
-                        div()
-                            .id("close-tab")
-                            .px_2()
+                        Icon::X
+                            .button("close-tab", "Close tab", false, false, theme)
                             .mr_1()
-                            .rounded_sm()
-                            .cursor(CursorStyle::PointingHand)
-                            .text_color(rgb(theme.muted))
-                            .hover(move |tab| {
-                                tab.bg(rgb(theme.raised)).text_color(rgb(theme.foreground))
-                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.request_close(Close::Tab(id), window, cx)
-                            }))
-                            .child("×"),
+                            })),
                     ),
             );
         }
@@ -150,7 +151,12 @@ impl Workspace {
                 ScrollTarget::Handle(self.tab_scroll.clone()),
                 theme,
             ));
-        let toggle = button(
+        let toggle = if vertical {
+            Icon::PanelTop
+        } else {
+            Icon::PanelLeft
+        }
+        .button(
             "toggle-vertical-tabs",
             if vertical {
                 "Top tabs"
@@ -158,11 +164,13 @@ impl Workspace {
                 "Vertical tabs"
             },
             false,
+            false,
             theme,
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle_vertical_tabs(cx)));
-        let new_tab =
-            button("new-tab", "+", false, theme).on_click(cx.listener(|this, _, window, cx| {
+        let new_tab = Icon::Plus
+            .button("new-tab", "New tab", false, false, theme)
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.add_tab(
                     Document::new("", None),
                     this.new_document_mode(),
@@ -203,17 +211,21 @@ impl Workspace {
             .border_b(RULE_WIDTH)
             .when(self.tabs.len() > 1, |row| {
                 row.child(
-                    button("tabs-left", "‹", false, theme).on_click(
-                        cx.listener(|this, _, window, cx| this.scroll_tabs(1., window, cx)),
-                    ),
+                    Icon::ChevronLeft
+                        .button("tabs-left", "Scroll tabs left", false, false, theme)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.scroll_tabs(1., window, cx)),
+                        ),
                 )
             })
             .child(viewport.h_full())
             .when(self.tabs.len() > 1, |row| {
                 row.child(
-                    button("tabs-right", "›", false, theme).on_click(
-                        cx.listener(|this, _, window, cx| this.scroll_tabs(-1., window, cx)),
-                    ),
+                    Icon::ChevronRight
+                        .button("tabs-right", "Scroll tabs right", false, false, theme)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.scroll_tabs(-1., window, cx)),
+                        ),
                 )
             })
             .child(toggle)
@@ -256,20 +268,30 @@ impl Workspace {
                     .py_2()
                     .text_xs()
                     .child(
-                        button("files", "Files", self.sidebar == Sidebar::Files, theme).on_click(
-                            cx.listener(|this, _, _, cx| this.change_sidebar(Sidebar::Files, cx)),
-                        ),
+                        Icon::Folder
+                            .button(
+                                "files",
+                                "Files",
+                                true,
+                                self.sidebar == Sidebar::Files,
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.change_sidebar(Sidebar::Files, cx)
+                            })),
                     )
                     .child(
-                        button(
-                            "outline",
-                            "Outline",
-                            self.sidebar == Sidebar::Outline,
-                            theme,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.change_sidebar(Sidebar::Outline, cx)),
-                        ),
+                        Icon::ListTree
+                            .button(
+                                "outline",
+                                "Outline",
+                                true,
+                                self.sidebar == Sidebar::Outline,
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.change_sidebar(Sidebar::Outline, cx)
+                            })),
                     ),
             )
             .child(
@@ -334,31 +356,34 @@ impl Workspace {
     fn files_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let active = self.active().editor.read(cx).document().path();
-        let mut panel =
-            div().flex().flex_col().pb_2().text_sm().child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .pb_2()
-                    .text_xs()
-                    .child(button("open-folder", "Open Folder", false, theme).on_click(
-                        cx.listener(|this, _, window, cx| {
+        let mut panel = div().flex().flex_col().pb_2().text_sm().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .pb_2()
+                .text_xs()
+                .child(
+                    Icon::FolderOpen
+                        .button("open-folder", "Open Folder", true, false, theme)
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.choose_paths(true, false, window, cx);
-                        }),
-                    ))
-                    .when(self.folder.is_some(), |row| {
-                        row.child(button("refresh-folder", "↻", false, theme).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        })),
+                )
+                .when(self.folder.is_some(), |row| {
+                    row.child(
+                        Icon::Refresh
+                            .button("refresh-folder", "Refresh folder", false, false, theme)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(folder) = this.folder.clone() {
                                     this.set_folder(folder, cx);
                                 }
-                            }),
-                        ))
-                    }),
-            );
+                            })),
+                    )
+                }),
+        );
         if let Some(folder) = &self.folder {
             let name = folder
                 .file_name()
@@ -385,20 +410,23 @@ impl Workspace {
                     .into_owned();
                 let is_folder = file.folder;
                 let selected = active == Some(path.as_path());
-                let caret = if is_folder {
-                    if self.collapsed.contains(&relative) {
-                        "›"
-                    } else {
-                        "⌄"
-                    }
+                let collapsed = self.collapsed.contains(&relative);
+                let caret = if collapsed {
+                    Icon::ChevronRight
                 } else {
-                    ""
+                    Icon::ChevronDown
+                };
+                let icon = match (is_folder, collapsed) {
+                    (true, true) => Icon::Folder,
+                    (true, false) => Icon::FolderOpen,
+                    (false, _) => Icon::FileText,
                 };
                 panel = panel.child(
                     div()
                         .id(("workspace-file", index))
                         .flex()
                         .items_center()
+                        .gap_1()
                         .w_full()
                         .h(SIDEBAR_ROW_HEIGHT)
                         .pl(rems(0.5 + 0.8125 * file.depth.min(16) as f32))
@@ -421,11 +449,11 @@ impl Workspace {
                         }))
                         .child(
                             div()
-                                .w(rems(0.875))
+                                .w(rems(0.9375))
                                 .flex_shrink_0()
-                                .text_color(rgb(theme.muted))
-                                .child(caret),
+                                .when(is_folder, |row| row.child(caret.render(theme.muted))),
                         )
+                        .child(icon.render(if selected { theme.accent } else { theme.muted }))
                         .child(div().min_w_0().truncate().child(name)),
                 );
             }
@@ -520,6 +548,7 @@ impl Workspace {
         if self.dialog_open {
             return;
         }
+        self.table_grid = None;
         if self.picker != Some(picker) {
             self.query.update(cx, |query, cx| {
                 query.set_document(Document::new("", None), cx)
@@ -796,36 +825,46 @@ impl Workspace {
     fn body(&self, empty: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.palette();
         match (self.mode, empty) {
-            (Mode::Source | Mode::LivePreview, _) => {
-                self.active().editor.clone().into_any_element()
+            (Mode::Source, _) => self.source_panel(cx).into_any_element(),
+            (Mode::LivePreview, _) => self.active().editor.clone().into_any_element(),
+            (Mode::Split, _) => {
+                let source = self.source_panel(cx).into_any_element();
+                let reader = self
+                    .reader_panel(self.active().id(), window, cx)
+                    .into_any_element();
+                let (left, right) = if self.split_reversed {
+                    (reader, source)
+                } else {
+                    (source, reader)
+                };
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(gpui::relative(self.split_ratio))
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(left),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(right),
+                    )
+                    .child(SplitDivider {
+                        owner: cx.weak_entity(),
+                        ratio: self.split_ratio,
+                        theme,
+                    })
+                    .into_any_element()
             }
-            (Mode::Split, _) => div()
-                .relative()
-                .size_full()
-                .flex()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(gpui::relative(self.split_ratio))
-                        .min_w_0()
-                        .h_full()
-                        .overflow_hidden()
-                        .child(self.active().editor.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_hidden()
-                        .child(self.reader_panel(self.active().id(), window, cx)),
-                )
-                .child(SplitDivider {
-                    owner: cx.weak_entity(),
-                    ratio: self.split_ratio,
-                    theme,
-                })
-                .into_any_element(),
             (Mode::Reader, false) => self
                 .reader_panel(self.active().id(), window, cx)
                 .into_any_element(),
@@ -863,12 +902,26 @@ impl Workspace {
         }
     }
 
-    fn status_bar(&self, status: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn status_bar(
+        &self,
+        status: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = self.palette();
-        let item = |id, label, mode, cx: &mut Context<Self>| {
-            button(id, label, self.mode == mode, theme).on_click(
-                cx.listener(move |this, _, window, cx| this.change_mode(mode, window, cx)),
-            )
+        let show_label = window.viewport_size().width >= rems(45.).to_pixels(window.rem_size());
+        let item = |icon: Icon, id, label, mode, cx: &mut Context<Self>| {
+            icon.button(id, label, show_label, self.mode == mode, theme)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.change_mode(mode, window, cx)),
+                )
+        };
+        let reader = item(Icon::BookOpen, "reader", "Reader", Mode::Reader, cx);
+        let source = item(Icon::CodeXml, "source", "Source", Mode::Source, cx);
+        let modes = if self.split_reversed {
+            [reader, source]
+        } else {
+            [source, reader]
         };
         div()
             .flex()
@@ -883,20 +936,56 @@ impl Workspace {
             .border_t(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .child(
-                button("sidebar", "Sidebar", self.sidebar_open, theme).on_click(cx.listener(
-                    |this, _, _, cx| {
+                Icon::PanelLeft
+                    .button("sidebar", "Toggle sidebar", false, self.sidebar_open, theme)
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar_open = !this.sidebar_open;
                         cx.notify();
-                    },
-                )),
+                    })),
             )
-            .child(item("reader", "Reader", Mode::Reader, cx))
-            .child(item("source", "Source", Mode::Source, cx))
-            .child(item("split", "Split", Mode::Split, cx))
-            .child(item("live", "Live Preview", Mode::LivePreview, cx))
+            .children(modes)
+            .child(item(Icon::Columns, "split", "Split", Mode::Split, cx))
+            .child(item(
+                Icon::Eye,
+                "live",
+                "Live Preview",
+                Mode::LivePreview,
+                cx,
+            ))
+            .when(self.mode == Mode::Split, |bar| {
+                bar.child(
+                    Icon::ArrowLeftRight
+                        .button(
+                            "swap-split-panes",
+                            "Swap split panes",
+                            false,
+                            self.split_reversed,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.swap_split_panes(window, cx)),
+                        ),
+                )
+            })
+            .when(matches!(self.mode, Mode::Source | Mode::Split), |bar| {
+                bar.child(
+                    Icon::Pilcrow
+                        .button(
+                            "toggle-markdown-toolbar",
+                            "Toggle Markdown toolbar",
+                            false,
+                            self.markdown_toolbar,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_markdown_toolbar(window, cx)
+                        })),
+                )
+            })
             .when(self.mode != Mode::Source, |bar| {
                 bar.child(
-                    button("full-width", "Full width", self.full_width, theme)
+                    Icon::MoveHorizontal
+                        .button("full-width", "Full width", false, self.full_width, theme)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_full_width(cx))),
                 )
             })
@@ -910,17 +999,19 @@ impl Workspace {
                 )
             }))
             .child(
-                button(
-                    "theme",
-                    if self.dark {
-                        "Light theme"
-                    } else {
-                        "Dark theme"
-                    },
-                    false,
-                    theme,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+                if self.dark { Icon::Sun } else { Icon::Moon }
+                    .button(
+                        "theme",
+                        if self.dark {
+                            "Light theme"
+                        } else {
+                            "Dark theme"
+                        },
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
             )
     }
 }
@@ -1105,7 +1196,7 @@ impl Render for Workspace {
                             .child(self.body(empty, window, cx)),
                     ),
             )
-            .child(self.status_bar(status, cx))
+            .child(self.status_bar(status, window, cx))
             .when(self.picker.is_some(), |root| {
                 root.child(self.quick_open(cx))
             })

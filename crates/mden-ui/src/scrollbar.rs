@@ -298,7 +298,7 @@ impl RenderOnce for Scrollbar {
                     rems(0.3125 + progress * 0.25).to_pixels(rem_size),
                 );
                 let color = if dragging {
-                    rgb(theme.accent).into()
+                    rgb(theme.accent)
                 } else {
                     rgb(theme.muted)
                         .opacity(0.62)

@@ -11,6 +11,8 @@ pub(super) enum Command {
     Mode(Mode),
     Theme,
     ToggleVerticalTabs,
+    ToggleMarkdownToolbar,
+    SwapSplitPanes,
     WordCount,
     Export(Format),
 }
@@ -25,6 +27,8 @@ pub(super) const COMMANDS: &[(&str, Command)] = &[
     ("Switch to Live Preview", Command::Mode(Mode::LivePreview)),
     ("Toggle theme", Command::Theme),
     ("Toggle vertical tabs", Command::ToggleVerticalTabs),
+    ("Toggle Markdown toolbar", Command::ToggleMarkdownToolbar),
+    ("Swap split panes", Command::SwapSplitPanes),
     ("Toggle word count", Command::WordCount),
 ];
 
@@ -39,6 +43,8 @@ impl Workspace {
             Command::Mode(mode) => self.change_mode(mode, window, cx),
             Command::Theme => self.toggle_theme(cx),
             Command::ToggleVerticalTabs => self.toggle_vertical_tabs(cx),
+            Command::ToggleMarkdownToolbar => self.toggle_markdown_toolbar(window, cx),
+            Command::SwapSplitPanes => self.swap_split_panes(window, cx),
             Command::WordCount => {
                 self.show_word_count = !self.show_word_count;
                 cx.notify();

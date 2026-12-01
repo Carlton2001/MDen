@@ -16,6 +16,7 @@ use crate::{
     assets,
     dimensions::{LIST_OVERDRAW, RULE_WIDTH},
     files::{FileIndex, FileRow},
+    icons::Icon,
     scroll::{self, BlockAnchor},
     scrollbar::LIST_ROW_HINT,
     source::{ImageError, SourceEditor, SourceScrolled},
@@ -30,6 +31,7 @@ mod session;
 mod split;
 #[cfg(test)]
 mod tests;
+mod toolbar;
 
 pub use session::{Session, session_path};
 
@@ -250,7 +252,11 @@ pub struct Workspace {
     mode: Mode,
     rem_size: Pixels,
     split_ratio: f32,
+    split_reversed: bool,
     full_width: bool,
+    markdown_toolbar: bool,
+    table_grid: Option<(usize, usize)>,
+    table_grid_focus: FocusHandle,
     session_path: Option<PathBuf>,
     syntax: Rc<Syntax>,
     assets_dir: PathBuf,
@@ -349,7 +355,11 @@ impl Workspace {
             mode: Mode::Reader,
             rem_size: window.rem_size(),
             split_ratio: 0.5,
+            split_reversed: false,
             full_width: false,
+            markdown_toolbar: true,
+            table_grid: None,
+            table_grid_focus: cx.focus_handle(),
             session_path: None,
             syntax: Rc::new(Syntax::default()),
             assets_dir,
@@ -419,6 +429,7 @@ impl Workspace {
     }
 
     fn change_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_grid = None;
         let previous = self.mode;
         let source = self.active().editor.read(cx);
         let live_line = source.live().map(|live| live.top_line() as f32);
@@ -496,6 +507,7 @@ impl Workspace {
     }
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_grid = None;
         self.selected = index;
         self.tab_scroll.scroll_to_item(index);
         self.error = None;
@@ -925,6 +937,12 @@ impl Workspace {
         cx.notify();
     }
 
+    fn swap_split_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.split_reversed = !self.split_reversed;
+        self.dismiss_table_grid(window, cx);
+        cx.notify();
+    }
+
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.dark = !self.dark;
         let palette = self.palette();
@@ -1013,17 +1031,32 @@ impl Workspace {
         chrome
             .when(controls.minimize && window.is_minimizable(), |row| {
                 row.child(
-                    window_button("minimize", "−", WindowControlArea::Min, theme)
-                        .when(cfg!(target_os = "linux"), |button| {
-                            button.on_click(|_, window, _| window.minimize_window())
-                        }),
+                    window_button(
+                        "minimize",
+                        Icon::Minus,
+                        "Minimize",
+                        WindowControlArea::Min,
+                        theme,
+                    )
+                    .when(cfg!(target_os = "linux"), |button| {
+                        button.on_click(|_, window, _| window.minimize_window())
+                    }),
                 )
             })
             .when(maximize, |row| {
                 row.child(
                     window_button(
                         "maximize",
-                        if window.is_maximized() { "❐" } else { "□" },
+                        if window.is_maximized() {
+                            Icon::PanelsTopLeft
+                        } else {
+                            Icon::Square
+                        },
+                        if window.is_maximized() {
+                            "Restore"
+                        } else {
+                            "Maximize"
+                        },
                         WindowControlArea::Max,
                         theme,
                     )
@@ -1033,14 +1066,18 @@ impl Workspace {
                 )
             })
             .child(
-                window_button("close", "×", WindowControlArea::Close, theme).when(
-                    cfg!(target_os = "linux"),
-                    |button| {
-                        button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.request_close(Close::Window, window, cx)
-                        }))
-                    },
-                ),
+                window_button(
+                    "close",
+                    Icon::X,
+                    "Close window",
+                    WindowControlArea::Close,
+                    theme,
+                )
+                .when(cfg!(target_os = "linux"), |button| {
+                    button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.request_close(Close::Window, window, cx)
+                    }))
+                }),
             )
     }
 }
@@ -1074,21 +1111,15 @@ fn button(
 
 fn window_button(
     id: &'static str,
+    icon: Icon,
     label: &'static str,
     area: WindowControlArea,
     theme: Palette,
 ) -> Stateful<gpui::Div> {
-    div()
-        .id(id)
+    icon.button(id, label, false, false, theme)
         .h_full()
         .w(rems(2.875))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .window_control_area(area)
-        .hover(move |style| style.bg(rgb(theme.raised)))
-        .child(label)
 }
 
 fn write_document(document: &Document, path: &Path) -> std::io::Result<()> {

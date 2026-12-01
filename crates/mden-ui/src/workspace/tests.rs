@@ -9,6 +9,36 @@ use mden_core::BlockKind;
 
 use super::*;
 
+fn application() -> gpui::Application {
+    gpui_platform::application().with_assets(crate::IconAssets)
+}
+
+pub(super) fn click_at(
+    position: Point<Pixels>,
+    button: MouseButton,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
 #[test]
 #[ignore = "requires a native display server"]
 fn switching_tab_layout_keeps_an_overflowing_selection_visible()
@@ -30,7 +60,7 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
     let themes = Themes::load()?;
     let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
     let finished = outcome.clone();
-    gpui_platform::application().run(move |cx| {
+    application().run(move |cx| {
         let bounds = WindowBounds::centered(None, size(px(480.), px(320.)), cx);
         let Ok(handle) = cx.open_window(
             WindowOptions {
@@ -115,7 +145,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
         "the window did not finish drawing".to_owned()
     )));
     let outcome = finished.clone();
-    gpui_platform::application().run(move |cx| {
+    application().run(move |cx| {
         crate::reader::paint_probe::take();
         let bounds = WindowBounds::centered(None, size(px(1200.), px(620.)), cx);
         let Ok(handle) = cx.open_window(
@@ -303,7 +333,7 @@ fn split_divider_and_wrapped_source_are_interactive() -> Result<(), Box<dyn std:
         "the window did not finish drawing".to_owned()
     )));
     let finished = outcome.clone();
-    gpui_platform::application().run(move |cx| {
+    application().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(940.), px(620.)), cx);
         let Ok(handle) = cx.open_window(
             WindowOptions {
@@ -453,8 +483,9 @@ fn check_split_scroll_end(workspace: &Workspace, cx: &App) -> Result<(), String>
     let tab = workspace.active();
     let editor = tab.editor.read(cx);
     let viewport = tab.reader.viewport_bounds();
+    let source_viewport = editor.viewport_bounds().ok_or("Source was not laid out")?;
     let visible_lines =
-        viewport.size.height / crate::source::LINE_HEIGHT.to_pixels(workspace.rem_size);
+        source_viewport.size.height / crate::source::LINE_HEIGHT.to_pixels(workspace.rem_size);
     // The test document ends with short lines that each fit on a single visual row.
     let remaining_lines = editor.document().rope().len_lines() as f32 - editor.top_line();
     if (remaining_lines - visible_lines).abs() > 1. {
@@ -499,7 +530,7 @@ fn split_scroll_and_dirty_tabs_in_a_native_window() -> Result<(), Box<dyn std::e
         "the window did not finish drawing".to_owned()
     )));
     let finished = outcome.clone();
-    gpui_platform::application().run(move |cx| {
+    application().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(940.), px(620.)), cx);
         let window = cx.open_window(
             WindowOptions {
@@ -644,7 +675,7 @@ fn live_preview_uses_the_rendered_targets_and_document_history()
         "the window did not finish drawing".to_owned()
     )));
     let finished = outcome.clone();
-    gpui_platform::application().run(move |cx| {
+    application().run(move |cx| {
         bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(940.), px(620.)), cx);
         let Ok(handle) = cx.open_window(
@@ -801,6 +832,154 @@ fn live_preview_uses_the_rendered_targets_and_document_history()
                             }
                             Ok(())
                             })();
+                            cx.quit();
+                        });
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn middle_click_closes_inactive_tabs_in_both_layouts() -> Result<(), Box<dyn std::error::Error>> {
+    fn check(
+        root: &Entity<Workspace>,
+        active: EntityId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), &'static str> {
+        let workspace = root.read(cx);
+        let target = workspace
+            .tab_scroll
+            .bounds_for_item(0)
+            .ok_or("first tab was not laid out")?
+            .center()
+            + workspace.tab_scroll.offset();
+        let count = workspace.tabs.len();
+        click_at(target, MouseButton::Right, window, cx);
+        if root.read(cx).tabs.len() != count {
+            return Err("right-click closed a tab");
+        }
+        click_at(target, MouseButton::Middle, window, cx);
+        let workspace = root.read(cx);
+        if workspace.tabs.len() != count - 1 || workspace.active().id() != active {
+            return Err("middle-click did not close the inactive tab");
+        }
+        Ok(())
+    }
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            for title in ["# First", "# Second", "# Third"] {
+                workspace.add_tab(Document::new(title, None), Mode::Reader, window, cx);
+            }
+            let active = workspace.active().id();
+            let root = cx.entity();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    if let Err(message) = check(&root, active, window, cx) {
+                        *finished.borrow_mut() = Err(message);
+                        cx.quit();
+                        return;
+                    }
+                    root.update(cx, Workspace::toggle_vertical_tabs);
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |window, cx| {
+                            *finished.borrow_mut() = check(&root, active, window, cx);
+                            cx.quit();
+                        });
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn swapping_split_panes_also_reorders_the_status_bar_modes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let bounds = WindowBounds::centered(None, size(px(620.), px(420.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| {
+                    let document = Document::new("# Swappable panes", None);
+                    Workspace::new(Some(document), None, themes, None, window, cx)
+                })
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.change_mode(Mode::Split, window, cx);
+            let root = cx.entity();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    let workspace = root.read(cx);
+                    let active = workspace.active();
+                    let Some(source) = active.editor.read(cx).viewport_bounds() else {
+                        *finished.borrow_mut() = Err("Source was not laid out");
+                        cx.quit();
+                        return;
+                    };
+                    let reader = active.reader.viewport_bounds();
+                    if source.left() >= reader.left() {
+                        *finished.borrow_mut() = Err("Source should be on the left by default");
+                        cx.quit();
+                        return;
+                    }
+                    let rem_size = window.rem_size();
+                    let status_button = move |index: f32| {
+                        gpui::point(
+                            source.left() + rems(1.3125 + 1.875 * index).to_pixels(rem_size),
+                            source.bottom() + rems(1.25).to_pixels(rem_size),
+                        )
+                    };
+                    click_at(status_button(5.), MouseButton::Left, window, cx);
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |window, cx| {
+                            let active = root.read(cx).active();
+                            let swapped_reader = active.reader.viewport_bounds();
+                            let swapped_source = active.editor.read(cx).viewport_bounds();
+                            if swapped_reader.left() != source.left()
+                                || swapped_source
+                                    .is_none_or(|bounds| bounds.left() != reader.left())
+                            {
+                                *finished.borrow_mut() =
+                                    Err("the panes did not swap around the divider");
+                                cx.quit();
+                                return;
+                            }
+                            click_at(status_button(1.), MouseButton::Left, window, cx);
+                            *finished.borrow_mut() = if root.read(cx).mode == Mode::Reader {
+                                Ok(())
+                            } else {
+                                Err("Reader was not the first mode after the swap")
+                            };
                             cx.quit();
                         });
                     });

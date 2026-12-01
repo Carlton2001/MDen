@@ -30,7 +30,9 @@ pub struct Session {
     dark: bool,
     full_width: bool,
     vertical_tabs: bool,
+    markdown_toolbar: bool,
     split_ratio: f32,
+    split_reversed: bool,
     show_word_count: bool,
     folder: Option<SavedPath>,
     sidebar: Sidebar,
@@ -48,7 +50,9 @@ impl Default for Session {
             dark: true,
             full_width: false,
             vertical_tabs: false,
+            markdown_toolbar: true,
             split_ratio: 0.5,
+            split_reversed: false,
             show_word_count: false,
             folder: None,
             sidebar: Sidebar::Files,
@@ -239,12 +243,14 @@ impl Workspace {
         self.mode = session.mode;
         self.full_width = session.full_width;
         self.vertical_tabs = session.vertical_tabs;
+        self.markdown_toolbar = session.markdown_toolbar;
         self.tab_scroll = ScrollHandle::new();
         self.split_ratio = if session.split_ratio.is_finite() {
             session.split_ratio.clamp(0.01, 0.99)
         } else {
             0.5
         };
+        self.split_reversed = session.split_reversed;
         self.sidebar = session.sidebar;
         self.sidebar_open = session.sidebar_open;
         self.show_word_count = session.show_word_count;
@@ -374,7 +380,9 @@ impl Workspace {
             dark: self.dark,
             full_width: self.full_width,
             vertical_tabs: self.vertical_tabs,
+            markdown_toolbar: self.markdown_toolbar,
             split_ratio: self.split_ratio,
+            split_reversed: self.split_reversed,
             show_word_count: self.show_word_count,
             folder: self.folder.as_deref().map(SavedPath::from),
             sidebar: self.sidebar,
@@ -404,6 +412,8 @@ mod tests {
         let session = Session {
             full_width: true,
             vertical_tabs: true,
+            markdown_toolbar: false,
+            split_reversed: true,
             tabs: vec![
                 SavedTab {
                     path: Some(SavedPath::from(expected_path.as_path())),
@@ -421,6 +431,8 @@ mod tests {
         let restored = Session::load(&path)?.ok_or("session was not saved")?;
         assert!(restored.full_width);
         assert!(restored.vertical_tabs);
+        assert!(!restored.markdown_toolbar);
+        assert!(restored.split_reversed);
         assert_eq!(restored.tabs.len(), 2);
         let draft = restored.tabs[0].document()?;
         assert!(draft.is_dirty());
@@ -442,9 +454,11 @@ mod tests {
     }
 
     #[test]
-    fn older_sessions_use_horizontal_tabs() -> Result<(), toml::de::Error> {
+    fn older_sessions_use_default_layout() -> Result<(), toml::de::Error> {
         let session: Session = toml::from_str("full_width = true")?;
         assert!(!session.vertical_tabs);
+        assert!(session.markdown_toolbar);
+        assert!(!session.split_reversed);
         Ok(())
     }
 }

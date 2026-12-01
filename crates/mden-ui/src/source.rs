@@ -20,7 +20,9 @@ use crate::{
     theme::{MONOSPACE, Palette},
 };
 
+pub(crate) mod markdown;
 mod wrap;
+use markdown::{Inline, Markdown};
 use wrap::WrapMap;
 
 pub(crate) const LINE_HEIGHT: Rems = rems(1.4375);
@@ -257,6 +259,11 @@ impl SourceEditor {
         let offset =
             LINE_HEIGHT.to_pixels(self.source_rem_size) * self.wraps.row_at_line(self.top_line);
         (self.scroll_limit(), offset)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn viewport_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.layout.as_ref().map(|layout| layout.bounds)
     }
 
     pub(crate) fn scroll_source(&mut self, offset: Pixels, cx: &mut Context<Self>) {
@@ -575,22 +582,13 @@ impl SourceEditor {
                     self.choose(self.document.rope().len_bytes(), true, window, cx);
                 }
                 "b" | "i" | "e" | "k" if !self.query && !selected.is_empty() => {
-                    let text = self
-                        .document
-                        .rope()
-                        .byte_slice(selected.clone())
-                        .to_string();
-                    let marked_up = match key.key.as_str() {
-                        "b" => format!("**{text}**"),
-                        "i" => format!("*{text}*"),
-                        "e" => format!("`{text}`"),
-                        _ => format!("[{text}](url)"),
+                    let action = match key.key.as_str() {
+                        "b" => Markdown::Inline(Inline::Bold),
+                        "i" => Markdown::Inline(Inline::Italic),
+                        "e" => Markdown::Inline(Inline::Code),
+                        _ => Markdown::Inline(Inline::Link),
                     };
-                    let inserted = self.replace(selected, &marked_up, window, cx);
-                    if key.key == "k" && inserted.len() >= 4 {
-                        self.anchor = inserted.end - 4;
-                        self.choose(inserted.end - 1, true, window, cx);
-                    }
+                    self.apply_markdown(action, window, cx);
                 }
                 "c" | "x" if !selected.is_empty() => {
                     cx.write_to_clipboard(ClipboardItem::new_string(

@@ -4,8 +4,8 @@ use gpui::{AppContext, TitlebarOptions, WindowBounds, WindowDecorations, WindowO
 use mden_core::Document;
 use mden_export::Format;
 use mden_ui::{
-    Session, Themes, WatchPaths, Workspace, bind_keys, default_window_size, minimum_window_size,
-    session_path,
+    IconAssets, Session, Themes, WatchPaths, Workspace, bind_keys, default_window_size,
+    minimum_window_size, session_path,
 };
 
 mod activation;
@@ -108,7 +108,8 @@ fn launch(
     };
     let result = Rc::new(RefCell::new(Ok(())));
     let launch_result = result.clone();
-    gpui_platform::application().run(move |cx| {
+    let app = gpui_platform::application().with_assets(IconAssets);
+    app.run(move |cx| {
         bind_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
