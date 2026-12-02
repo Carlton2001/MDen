@@ -75,6 +75,8 @@ messages! {
     CommandPalette => "command-palette",
     QuickOpen => "quick-open",
     NoDocument => "no-document",
+    NewDocument => "new-document",
+    DropFilesOrFolder => "drop-files-or-folder",
     Reader => "reader",
     Source => "source",
     Split => "split",

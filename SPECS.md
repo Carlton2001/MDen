@@ -154,14 +154,17 @@ The **Visual Editing** status control is labeled **Édition visuelle** in French
   * Use the default pointer for controls, the text cursor for editing, and resize cursors for dividers.
 * **Bar dimensions.** The title bar, status bar, tab strip, tab rows in both layouts, and Markdown toolbar share a height of 2.25 rem. Their buttons fill the row height and use centered 1 rem icons. Icon-only buttons use square cells with a full-cell hover or selection fill. Labelled status controls expand to fit their text.
 * **Window title bar.** Show the MDen name and a placeholder icon. In MDen’s window decorations, drag the title row outside the window buttons to move the window, or double-click to maximize or restore where supported. With server-side decorations, MDen shows its branding below the system title bar.
+  * Keep **Open Markdown** and **Open Folder** available in the title bar in every mode. The empty Reader also offers these commands and **New document**.
+  * Drop local files or a folder from the system file manager onto the workspace. Files open in tabs and existing tabs for the same paths are selected. A dropped folder opens the Files sidebar. Dropping images onto the source editor or an editable block still inserts them into the document.
 * **Settings menu.** Open it from the **MDen** button in the title bar or **Open Settings** in the command palette. The **Markdown completion** switch uses the Oxyde-style sliding thumb and controls delimiter pairing, suggestions, and template commands in editing modes. Enable it by default and restore the preference with the session. List continuation is always available. Click outside or press `Esc` to dismiss the menu.
   * The **Language** dropdown offers **Français** and **English**. The choice immediately updates the interface, including command palette labels and search, and is saved with the session on close. On first launch or when restoring a session without a language preference, use French for a French system locale and English otherwise. Tab moves between controls. Enter or Space opens the dropdown, the arrow keys move the highlight, and Enter or Space confirms. Escape first closes the dropdown, then dismisses the settings menu.
   * The interface uses embedded Fluent catalogs. English messages fall back to French if a translation is missing. Markdown contents are independent of the interface language.
 * **Document tabs.** Place tabs and their dirty indicators below the title bar by default. In the horizontal strip, **New tab** directly follows the last tab. Each scroll arrow appears when there is more content in its direction.
   * Drag a tab to reorder it in either orientation. A preview follows the pointer, other tabs slide aside at the destination, and holding the pointer at a scroll edge reveals additional tabs. Releasing outside the strip cancels the reorder. Keep the active tab selected and restore the order with the session.
   * Switch to the vertical layout from the tab bar or command palette. Drag its right divider to resize it, or double-click the divider to fit the longest tab label within the available space. Truncate labels with an ellipsis when space is limited. Restore the width and layout with the session.
-  * Show the full file path in each saved tab’s tooltip. Align the 2.25 rem close button with the right edge of each tab. Middle-click also closes the tab through the same unsaved-changes prompt. The view mode selector lives in the status bar.
+  * Show the full file path in each saved tab’s tooltip. Align the 2.25 rem close button with the right edge of each tab. Middle-click also closes the tab through the same unsaved-changes dialog. The view mode selector lives in the status bar.
   * Right-click a tab for **Save** and **Save As…**, with their shortcuts. Both commands apply to that tab. **Save** is disabled while its document has no unsaved changes.
+* **Close confirmation.** Display a modal in the active theme when closing an edited tab or exiting with unsaved changes. Cancel has initial keyboard focus, Tab cycles through the buttons, and Escape cancels. On exit, **Keep drafts** restores the unsaved changes on next launch when session storage is enabled. **Discard** closes without keeping those changes. If saving the session fails, the confirmation for closing anyway uses the same modal.
 * **Collapsible Left Sidebar (`Ctrl+Shift+B`).**
   * *Files Tab:* Filtered tree of `.md` / `.markdown` files when a folder is opened.
   * *Outline Tab:* Interactive `H1`–`H6` table of contents synced with the current viewport scroll position.
@@ -177,7 +180,7 @@ The **Visual Editing** status control is labeled **Édition visuelle** in French
   * The grid button opens an attached picker for up to 8 columns and 8 rows. The selected row count includes the GFM header. Click a cell to insert the table, or use the arrow keys and Enter. Escape or a click outside dismisses the picker. Insertion places the caret in the first header cell and can be undone in one step.
 
 ### 5.3 Default Keybindings
-* `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+W`: New, Open file, Save, Save As, Close tab.
+* `Ctrl+N` / `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+W`: New, Open file, Open folder, Save, Save As, Close tab.
 * `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`): Undo / Redo.
 * `Ctrl+F` / `Ctrl+H`: Find / Find & Replace bar.
 * `Ctrl+B` (in editor with selection) / `Ctrl+I` / `Ctrl+K` / `Ctrl+E`: Wrap selection in `**bold**`, `*italic*`, `[link](url)`, or `` `code` ``.

@@ -143,7 +143,7 @@ pub(crate) fn preview(
                     .inset_0()
                     .rounded_sm()
                     .bg(rgb(theme.surface))
-                    .child(SourceEditor::surface(editor.clone())),
+                    .child(SourceEditor::surface(editor.clone(), true)),
             )
             .into_any_element()
         } else {
@@ -162,9 +162,8 @@ pub(crate) fn preview(
                 })
                 .on_drop(move |files: &ExternalPaths, window, cx| {
                     drop.update(cx, |source, cx| {
-                        if source.document().revision() == revision {
-                            source.drop_images(files, start, window, cx);
-                        }
+                        let byte = (source.document().revision() == revision).then_some(start);
+                        source.drop_files(files, byte, window, cx);
                     });
                 })
                 .child(render())

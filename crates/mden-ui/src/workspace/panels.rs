@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Decorations, EntityId, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    Pixels, Point, Rems, SharedString, Window, canvas, div, point, prelude::*, rems, rgb,
+    AnyElement, Context, Decorations, EntityId, ExternalPaths, Focusable, FontWeight, KeyDownEvent,
+    MouseButton, Pixels, Point, Rems, SharedString, Window, canvas, div, point, prelude::*, rems,
+    rgb,
 };
 use mden_core::{Document, LineEnding};
 use unicode_segmentation::UnicodeSegmentation;
@@ -244,7 +245,7 @@ impl Workspace {
                                 this.rows = this.index.rows(&this.collapsed);
                                 cx.notify();
                             } else {
-                                this.open_file(path.clone(), window, cx);
+                                this.open_path(path.clone(), window, cx);
                             }
                         }))
                         .child(
@@ -423,7 +424,7 @@ impl Workspace {
             return;
         };
         self.hide_quick_open(window, cx);
-        self.open_file(path, window, cx);
+        self.open_path(path, window, cx);
     }
 
     fn quick_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -684,7 +685,9 @@ impl Workspace {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap_4()
+                .gap_2()
+                .p_3()
+                .text_center()
                 .child(
                     div()
                         .text_xl()
@@ -693,8 +696,18 @@ impl Workspace {
                 )
                 .child(
                     div()
+                        .text_sm()
+                        .text_color(rgb(theme.muted))
+                        .child(i18n.text(Message::DropFilesOrFolder)),
+                )
+                .child(
+                    div()
                         .flex()
-                        .gap_2()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap_1()
+                        .mt_2()
+                        .text_sm()
                         .child(
                             button("open-file", i18n.text(Message::OpenMarkdown), true, theme)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -713,6 +726,12 @@ impl Workspace {
                                     this.choose_paths(true, false, window, cx);
                                 },
                             )),
+                        )
+                        .child(
+                            button("create-file", i18n.text(Message::NewDocument), false, theme)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_document(window, cx);
+                                })),
                         ),
                 )
                 .into_any_element(),
@@ -879,7 +898,8 @@ impl Render for Workspace {
         let i18n = I18n::get(cx);
         let editor = self.active().editor.read(cx);
         let document = editor.document();
-        let empty = document.rope().len_bytes() == 0 && document.path().is_none();
+        let empty =
+            document.rope().len_bytes() == 0 && document.path().is_none() && !document.is_dirty();
         let mut status = (self.mode != Mode::Reader).then(|| {
             let (line, col) = editor.position();
             let ending = match document.line_ending() {
@@ -919,6 +939,9 @@ impl Render for Workspace {
             .bg(rgb(theme.background))
             .font_family(INTERFACE_FONT)
             .text_color(rgb(theme.foreground))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.drop_paths(files.paths(), window, cx);
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if key.key == "escape"
@@ -942,14 +965,11 @@ impl Render for Workspace {
                     window.prevent_default();
                 }
             }))
-            .on_action(cx.listener(|this, _: &CreateDocument, window, cx| {
-                this.add_tab(
-                    Document::new("", None),
-                    this.new_document_mode(),
-                    window,
-                    cx,
-                )
-            }))
+            .on_action(
+                cx.listener(|this, _: &CreateDocument, window, cx| {
+                    this.create_document(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &OpenDocument, window, cx| {
                 this.choose_paths(false, false, window, cx)
             }))

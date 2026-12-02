@@ -321,7 +321,7 @@ impl Workspace {
                 document,
                 self.palette(),
                 self.assets_dir.clone(),
-                window.rem_size(),
+                window,
                 cx,
             );
             tab.editor.update(cx, |editor, cx| {

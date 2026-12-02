@@ -1,9 +1,9 @@
 use std::{cell::RefCell, fs, rc::Rc};
 
 use gpui::{
-    AppContext, Bounds, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-    Point, ScrollDelta, ScrollEvent, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowOptions, px, size,
+    AppContext, Bounds, ExternalPaths, FileDropEvent, KeyUpEvent, Keystroke, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, Point, ScrollDelta, ScrollEvent, TitlebarOptions,
+    WindowBounds, WindowDecorations, WindowOptions, point, px, size,
 };
 use mden_core::BlockKind;
 
@@ -38,6 +38,152 @@ pub(super) fn click_at(
         }),
         cx,
     );
+}
+
+fn after_draw(window: &mut Window, check: impl FnOnce(&mut Window, &mut App) + 'static) {
+    window.on_next_frame(move |window, _| window.on_next_frame(check));
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
+-> Result<(), Box<dyn std::error::Error>> {
+    fn drop_at(paths: impl IntoIterator<Item = PathBuf>, window: &mut Window, cx: &mut App) {
+        let position = point(
+            window.viewport_size().width * 0.6,
+            window.viewport_size().height / 2.,
+        );
+        window.dispatch_event(
+            PlatformInput::FileDrop(FileDropEvent::Entered {
+                position,
+                paths: ExternalPaths(paths.into_iter().collect()),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::FileDrop(FileDropEvent::Submit { position }),
+            cx,
+        );
+        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Ended), cx);
+    }
+
+    let directory = tempfile::tempdir()?;
+    let folder = dunce::canonicalize(directory.path())?;
+    let first = folder.join("first.md");
+    let second = folder.join("deuxième.markdown");
+    fs::write(&first, "# First")?;
+    fs::write(&second, "# Second")?;
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                drop_at([folder.clone(), first.clone()], window, cx);
+                after_draw(window, move |window, cx| {
+                    let workspace = root.read(cx);
+                    if workspace.folder.as_ref() != Some(&folder)
+                        || !workspace.sidebar_open
+                        || workspace.tabs.len() != 1
+                        || workspace.active().editor.read(cx).document().path() != Some(&first)
+                    {
+                        *finished.borrow_mut() = Err("the drop on the empty workspace did not open the folder and file");
+                        cx.quit();
+                        return;
+                    }
+                    root.update(cx, |workspace, cx| workspace.change_mode(Mode::Source, window, cx));
+                    after_draw(window, move |window, cx| {
+                        drop_at([second, first.clone()], window, cx);
+                        after_draw(window, move |_, cx| {
+                            let workspace = root.read(cx);
+                            *finished.borrow_mut() = if workspace.tabs.len() == 2
+                                && workspace.active().editor.read(cx).document().path() == Some(&first)
+                            {
+                                Ok(())
+                            } else {
+                                Err("the drop over Source did not open the new file and select the existing tab")
+                            };
+                            cx.quit();
+                        });
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_close_prompt_can_cancel_and_keep_unsaved_drafts_with_the_keyboard()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("session.toml");
+    let themes = Themes::load()?;
+    let escape = Keystroke::parse("escape")?;
+    let tab = Keystroke::parse("tab")?;
+    let enter = Keystroke::parse("enter")?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                let draft = Document::from_draft("Draft from the close prompt", "", None);
+                Workspace::new(Some(draft), None, themes, None, window, cx)
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.enable_session(path.clone(), None, window, cx);
+            workspace.request_close(Close::Window, window, cx);
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                if !window.has_active_prompt() {
+                    *finished.borrow_mut() = Err("closing with an unsaved draft did not show a modal");
+                    cx.quit();
+                    return;
+                }
+                window.dispatch_keystroke(escape, cx);
+                after_draw(window, move |window, cx| {
+                    let workspace = root.read(cx);
+                    if workspace.dialog_open
+                        || window.has_active_prompt()
+                        || !workspace.focus.is_focused(window)
+                        || !workspace.active().editor.read(cx).document().is_dirty()
+                    {
+                        *finished.borrow_mut() = Err("Escape did not dismiss the modal and restore focus to the unsaved document");
+                        cx.quit();
+                        return;
+                    }
+                    cx.on_window_closed(move |cx, _| {
+                        *finished.borrow_mut() = match fs::read_to_string(&path) {
+                            Ok(session) if session.contains("Draft from the close prompt") => Ok(()),
+                            _ => Err("the retained draft was not written to the session"),
+                        };
+                        cx.quit();
+                    }).detach();
+                    root.update(cx, |workspace, cx| workspace.request_close(Close::Window, window, cx));
+                    after_draw(window, move |window, cx| {
+                        window.dispatch_keystroke(tab, cx);
+                        window.dispatch_keystroke(enter.clone(), cx);
+                        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }), cx);
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
 }
 
 #[test]
@@ -196,7 +342,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                                         .into(),
                                 );
                             }
-                            workspace.open_file(second.clone(), window, cx);
+                            workspace.open_path(second.clone(), window, cx);
                             workspace.toggle_full_width(cx);
                             workspace.toggle_theme(cx);
                             workspace.toggle_vertical_tabs(cx);
@@ -596,7 +742,7 @@ fn split_scroll_and_dirty_tabs_in_a_native_window() -> Result<(), Box<dyn std::e
                                     result
                                 })
                                 .map_err(|error| error.to_string())?;
-                            workspace.open_file(other, window, cx);
+                            workspace.open_path(other, window, cx);
                             if workspace.tabs.len() != 2 || workspace.active().id() == id {
                                 return Err(
                                     "opening a file did not select a separate tab".to_owned()

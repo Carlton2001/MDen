@@ -7,9 +7,9 @@ use std::{
 
 use gpui::{
     App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, KeyBinding, ListAlignment,
-    ListOffset, ListState, MouseButton, PathPromptOptions, Pixels, PromptButton, PromptLevel,
-    ScrollHandle, SharedString, Stateful, Subscription, Window, WindowControlArea, actions, div,
-    prelude::*, rems, rgb,
+    ListOffset, ListState, MouseButton, PathPromptOptions, Pixels, PromptButton, ScrollHandle,
+    SharedString, Stateful, Subscription, Window, WindowControlArea, actions, div, prelude::*,
+    rems, rgb,
 };
 use mden_core::Document;
 
@@ -21,7 +21,7 @@ use crate::{
     icons::Icon,
     scroll::{self, BlockAnchor},
     scrollbar::LIST_ROW_HINT,
-    source::{ImageError, SourceEditor, SourceScrolled},
+    source::{FilesDropped, ImageError, SourceEditor, SourceScrolled},
     syntax::Syntax,
     theme::{Palette, Themes},
 };
@@ -29,6 +29,7 @@ use crate::{
 mod disk;
 mod export;
 mod panels;
+mod prompt;
 mod session;
 mod settings;
 mod split;
@@ -116,7 +117,7 @@ struct Tab {
     revision: u64,
     pending_reader: Option<BlockAnchor>,
     disk: Option<disk::ExternalChange>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Tab {
@@ -124,15 +125,15 @@ impl Tab {
         document: Document,
         theme: Palette,
         assets_dir: PathBuf,
-        rem_size: Pixels,
+        window: &Window,
         cx: &mut Context<Workspace>,
     ) -> Self {
         let reader = ListState::new(
             block_count(&document),
             ListAlignment::Top,
-            LIST_OVERDRAW.to_pixels(rem_size),
+            LIST_OVERDRAW.to_pixels(window.rem_size()),
         )
-        .with_uniform_item_height(LIST_ROW_HINT.to_pixels(rem_size));
+        .with_uniform_item_height(LIST_ROW_HINT.to_pixels(window.rem_size()));
         let revision = document.revision();
         let editor = cx.new(|cx| SourceEditor::new(document, theme, cx).with_assets(assets_dir));
         let id = editor.entity_id();
@@ -186,13 +187,20 @@ impl Tab {
                 );
             }
         });
+        let files = cx.subscribe_in(
+            &editor,
+            window,
+            |workspace, _, event: &FilesDropped, window, cx| {
+                workspace.drop_paths(&event.0, window, cx);
+            },
+        );
         Self {
             editor,
             reader,
             revision,
             pending_reader: None,
             disk: None,
-            _subscriptions: [observer, source_scroll, images],
+            _subscriptions: [observer, source_scroll, images, files],
         }
     }
 
@@ -377,7 +385,7 @@ impl Workspace {
             document.unwrap_or_else(|| Document::new("", None)),
             themes.dark,
             assets_dir.clone(),
-            window.rem_size(),
+            window,
             cx,
         );
         let query = cx.new(|cx| SourceEditor::query(themes.dark, cx));
@@ -623,6 +631,15 @@ impl Workspace {
         }
     }
 
+    fn create_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_tab(
+            Document::new("", None),
+            self.new_document_mode(),
+            window,
+            cx,
+        );
+    }
+
     fn select_relative(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
         let index =
             (self.selected as isize + direction).rem_euclid(self.tabs.len() as isize) as usize;
@@ -644,7 +661,7 @@ impl Workspace {
             document,
             self.palette(),
             self.assets_dir.clone(),
-            window.rem_size(),
+            window,
             cx,
         );
         if placeholder {
@@ -678,20 +695,21 @@ impl Workspace {
         });
         let mut options = vec![PromptButton::cancel(i18n.text(Message::Cancel))];
         if keep_session {
-            options.push(PromptButton::new(i18n.text(Message::KeepForNextSession)));
+            options.push(PromptButton::ok(i18n.text(Message::KeepForNextSession)));
         }
         options.push(PromptButton::new(i18n.text(Message::Discard)));
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        let answer = prompt::show(
+            self.palette(),
             &i18n.text(Message::UnsavedChanges),
             Some(&detail),
             &options,
+            window,
             cx,
         );
         let weak = cx.weak_entity();
         window
             .spawn(cx, async move |cx| {
-                let answer = answer.await.ok();
+                let answer = answer.await;
                 let _ = cx.update(|window, cx| {
                     weak.update(cx, |this, cx| {
                         this.dialog_open = false;
@@ -726,7 +744,7 @@ impl Workspace {
                 Document::new("", None),
                 self.palette(),
                 self.assets_dir.clone(),
-                window.rem_size(),
+                window,
                 cx,
             ));
             self.mode = Mode::Reader;
@@ -756,20 +774,21 @@ impl Workspace {
         if !keep_drafts {
             self.dialog_open = true;
             let i18n = I18n::get(cx);
-            let answer = window.prompt(
-                PromptLevel::Warning,
+            let answer = prompt::show(
+                self.palette(),
                 &i18n.text(Message::SaveSessionFailed),
                 Some(&error.to_string()),
                 &[
                     PromptButton::cancel(i18n.text(Message::Cancel)),
                     PromptButton::new(i18n.text(Message::CloseWithoutSavingSession)),
                 ],
+                window,
                 cx,
             );
             let weak = cx.weak_entity();
             window
                 .spawn(cx, async move |cx| {
-                    let close = matches!(answer.await, Ok(1));
+                    let close = answer.await == Some(1);
                     let _ = cx.update(|window, cx| {
                         let _ = weak.update(cx, |workspace, _| {
                             workspace.dialog_open = false;
@@ -815,18 +834,14 @@ impl Workspace {
                         match result {
                             Ok(Ok(Some(paths))) if folder => {
                                 if let Some(path) = paths.into_iter().next() {
-                                    this.set_folder(path, cx);
-                                    this.sidebar_open = true;
-                                    this.sidebar = Sidebar::Files;
+                                    this.open_path(path, window, cx);
                                     if show_quick_open {
                                         this.show_quick_open(window, cx);
                                     }
                                 }
                             }
                             Ok(Ok(Some(paths))) => {
-                                for path in paths {
-                                    this.open_file(path, window, cx);
-                                }
+                                this.open_paths(&paths, window, cx);
                             }
                             Ok(Err(error)) => this.show_error(Message::OpenDialogFailed, error, cx),
                             _ => {}
@@ -837,18 +852,44 @@ impl Workspace {
             .detach();
     }
 
-    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if path.is_dir() {
-            self.set_folder(path, cx);
-            self.sidebar = Sidebar::Files;
-            self.sidebar_open = true;
-            cx.notify();
-        } else {
-            self.open_file(path, window, cx);
+    fn drop_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open {
+            return;
+        }
+        self.open_paths(paths, window, cx);
+    }
+
+    fn open_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let mut failed = None;
+        for path in paths {
+            if path.is_dir() {
+                self.set_folder(path.clone(), cx);
+                self.sidebar = Sidebar::Files;
+                self.sidebar_open = true;
+                cx.notify();
+            } else if let Err(error) = self.open_file(path.clone(), window, cx) {
+                failed = Some((path, error));
+            }
+        }
+        if let Some((path, error)) = failed {
+            self.show_error(
+                Message::OpenFailed,
+                format!("{} · {error}", path.display()),
+                cx,
+            );
         }
     }
 
-    fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_paths(std::slice::from_ref(&path), window, cx);
+    }
+
+    fn open_file(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::io::Result<()> {
         let path = dunce::canonicalize(&path).unwrap_or(path);
         if let Some(index) = self
             .tabs
@@ -856,23 +897,20 @@ impl Workspace {
             .position(|tab| tab.editor.read(cx).document().path() == Some(path.as_path()))
         {
             self.select_tab(index, window, cx);
-            return;
+            return Ok(());
         }
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                if self.folder.is_none()
-                    && let Some(parent) = path.parent()
-                {
-                    self.set_folder(parent.to_path_buf(), cx);
-                }
-                let mode = match self.mode {
-                    Mode::Split | Mode::LivePreview => self.mode,
-                    _ => Mode::Reader,
-                };
-                self.add_tab(Document::new(&text, Some(path)), mode, window, cx);
-            }
-            Err(error) => self.show_error(Message::OpenFailed, error, cx),
+        let text = std::fs::read_to_string(&path)?;
+        if self.folder.is_none()
+            && let Some(parent) = path.parent()
+        {
+            self.set_folder(parent.to_path_buf(), cx);
         }
+        let mode = match self.mode {
+            Mode::Split | Mode::LivePreview => self.mode,
+            _ => Mode::Reader,
+        };
+        self.add_tab(Document::new(&text, Some(path)), mode, window, cx);
+        Ok(())
     }
 
     fn set_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -1131,6 +1169,32 @@ impl Workspace {
             .border_b(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .child(self.settings_button(cx))
+            .child(
+                Icon::FileText
+                    .bar_button(
+                        "title-open-file",
+                        (i18n.text(Message::OpenMarkdown), "Ctrl+O"),
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.choose_paths(false, false, window, cx)
+                    })),
+            )
+            .child(
+                Icon::FolderOpen
+                    .bar_button(
+                        "title-open-folder",
+                        (i18n.text(Message::OpenFolder), "Ctrl+Shift+O"),
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.choose_paths(true, false, window, cx)
+                    })),
+            )
             .child(drag);
         chrome
             .when(

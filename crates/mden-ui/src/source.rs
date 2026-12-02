@@ -39,6 +39,7 @@ pub(crate) enum ImageError {
     Unsaved,
     Write(String),
 }
+pub(crate) struct FilesDropped(pub Vec<PathBuf>);
 
 pub(crate) struct SourceEditor {
     document: Document,
@@ -526,22 +527,27 @@ impl SourceEditor {
         }
     }
 
-    pub fn drop_images(
+    pub fn drop_files(
         &mut self,
         files: &ExternalPaths,
-        byte: usize,
+        byte: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut images = files
+        let (images, paths): (Vec<_>, Vec<_>) = files
             .paths()
             .iter()
-            .filter(|path| image::ImageFormat::from_path(path).is_ok())
-            .peekable();
-        if images.peek().is_some() {
-            self.activate_at(byte, window, cx);
-            self.insert_images(images.map(|path| assets::dropped(path)), window, cx);
-            cx.stop_propagation();
+            .partition(|path| image::ImageFormat::from_path(path).is_ok() && !path.is_dir());
+        if !images.is_empty() {
+            self.activate_at(byte.unwrap_or(self.caret), window, cx);
+            self.insert_images(
+                images.into_iter().map(|path| assets::dropped(path)),
+                window,
+                cx,
+            );
+        }
+        if !paths.is_empty() {
+            cx.emit(FilesDropped(paths.into_iter().cloned().collect()));
         }
     }
 
@@ -1002,6 +1008,7 @@ impl SourceEditor {
 
 impl EventEmitter<SourceScrolled> for SourceEditor {}
 impl EventEmitter<ImageError> for SourceEditor {}
+impl EventEmitter<FilesDropped> for SourceEditor {}
 
 impl Focusable for SourceEditor {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
@@ -1031,7 +1038,7 @@ impl Render for SourceEditor {
             )
             .into_any_element()
         } else {
-            Self::surface(entity.clone()).into_any_element()
+            Self::surface(entity.clone(), !self.query).into_any_element()
         };
         div()
             .relative()
@@ -1083,7 +1090,7 @@ impl Render for SourceEditor {
 }
 
 impl SourceEditor {
-    pub fn surface(entity: gpui::Entity<Self>) -> impl IntoElement {
+    pub fn surface(entity: gpui::Entity<Self>, accept_file_drop: bool) -> impl IntoElement {
         let down = entity.clone();
         let move_mouse = entity.clone();
         let up = entity.clone();
@@ -1135,15 +1142,13 @@ impl SourceEditor {
                     this.scroll_source(this.scrollbar_position().1 - delta, cx);
                 });
             })
-            .on_drop(move |files: &ExternalPaths, window, cx| {
-                drop.update(cx, |this, cx| {
-                    if !this.query {
-                        let byte = this
-                            .byte_at(window.mouse_position())
-                            .map_or(this.caret, |(byte, _)| byte);
-                        this.drop_images(files, byte, window, cx);
-                    }
-                });
+            .when(accept_file_drop, |surface| {
+                surface.on_drop(move |files: &ExternalPaths, window, cx| {
+                    drop.update(cx, |this, cx| {
+                        let byte = this.byte_at(window.mouse_position()).map(|(byte, _)| byte);
+                        this.drop_files(files, byte, window, cx);
+                    });
+                })
             })
             .child(
                 canvas(
