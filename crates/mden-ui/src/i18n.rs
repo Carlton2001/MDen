@@ -1,0 +1,312 @@
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+use fluent_bundle::{FluentBundle, FluentResource};
+use gpui::{App, Global, SharedString};
+use serde::{Deserialize, Serialize};
+
+pub(crate) use fluent_bundle::FluentArgs;
+
+const FRENCH: &str = include_str!("../../../locales/fr.ftl");
+const ENGLISH: &str = include_str!("../../../locales/en.ftl");
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub(crate) enum Language {
+    #[serde(rename = "fr")]
+    French,
+    #[default]
+    #[serde(rename = "en", other)]
+    English,
+}
+
+impl Language {
+    pub(crate) const ALL: [Self; 2] = [Self::French, Self::English];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::French => "Français",
+            Self::English => "English",
+        }
+    }
+
+    fn from_locale(locale: Option<&str>) -> Self {
+        match locale.and_then(|locale| locale.split(['-', '_', '.', '@']).next()) {
+            Some(code) if code.eq_ignore_ascii_case("fr") => Self::French,
+            _ => Self::English,
+        }
+    }
+}
+
+macro_rules! messages {
+    ($($(#[$attr:meta])* $variant:ident => $key:literal,)*) => {
+        #[derive(Clone, Copy)]
+        pub(crate) enum Message {
+            $($(#[$attr])* $variant,)*
+        }
+
+        impl Message {
+            fn key(self) -> &'static str {
+                match self {
+                    $($(#[$attr])* Self::$variant => $key,)*
+                }
+            }
+
+            #[cfg(test)]
+            const ALL: &[Self] = &[$($(#[$attr])* Self::$variant,)*];
+        }
+    };
+}
+
+messages! {
+    Settings => "settings",
+    MdenSettings => "mden-settings",
+    MarkdownCompletion => "markdown-completion",
+    Language => "language",
+    Files => "files",
+    Outline => "outline",
+    OpenFolder => "open-folder",
+    OpenMarkdown => "open-markdown",
+    RefreshFolder => "refresh-folder",
+    Scanning => "scanning",
+    NoMarkdownFiles => "no-markdown-files",
+    NoHeadings => "no-headings",
+    NoMatchingCommands => "no-matching-commands",
+    ScanningFiles => "scanning-files",
+    NoMatchingFiles => "no-matching-files",
+    CommandPalette => "command-palette",
+    QuickOpen => "quick-open",
+    NoDocument => "no-document",
+    Reader => "reader",
+    Source => "source",
+    Split => "split",
+    LivePreview => "live-preview",
+    LivePreviewDescription => "live-preview-description",
+    ToggleSidebar => "toggle-sidebar",
+    SwapSplitPanes => "swap-split-panes",
+    ToggleMarkdownToolbar => "toggle-markdown-toolbar",
+    FullWidth => "full-width",
+    LightTheme => "light-theme",
+    DarkTheme => "dark-theme",
+    Reload => "reload",
+    Ignore => "ignore",
+    Untitled => "untitled",
+    CloseTab => "close-tab",
+    TopTabs => "top-tabs",
+    VerticalTabs => "vertical-tabs",
+    NewTab => "new-tab",
+    ScrollTabsLeft => "scroll-tabs-left",
+    ScrollTabsRight => "scroll-tabs-right",
+    Save => "save",
+    SaveAs => "save-as",
+    Heading1 => "heading-1",
+    Heading2 => "heading-2",
+    Heading3 => "heading-3",
+    Heading4 => "heading-4",
+    Heading5 => "heading-5",
+    Heading6 => "heading-6",
+    Bold => "bold",
+    Italic => "italic",
+    Strikethrough => "strikethrough",
+    InlineCode => "inline-code",
+    CodeBlock => "code-block",
+    Quote => "quote",
+    BulletedList => "bulleted-list",
+    NumberedList => "numbered-list",
+    TaskList => "task-list",
+    Link => "link",
+    Image => "image",
+    HorizontalRule => "horizontal-rule",
+    ScrollToolbarLeft => "scroll-toolbar-left",
+    ScrollToolbarRight => "scroll-toolbar-right",
+    InsertTable => "insert-table",
+    TableDimensions => "table-dimensions",
+    RowsIncludeHeader => "rows-include-header",
+    ExportHtml => "export-html",
+    #[cfg(any(test, feature = "pdf-export"))]
+    ExportPdf => "export-pdf",
+    SwitchToReader => "switch-to-reader",
+    SwitchToSource => "switch-to-source",
+    SwitchToSplit => "switch-to-split",
+    SwitchToLivePreview => "switch-to-live-preview",
+    ToggleTheme => "toggle-theme",
+    ToggleVerticalTabs => "toggle-vertical-tabs",
+    OpenSettings => "open-settings",
+    InsertTableTemplate => "insert-table-template",
+    InsertCodeTemplate => "insert-code-template",
+    InsertNoteTemplate => "insert-note-template",
+    ToggleWordCount => "toggle-word-count",
+    PlainText => "plain-text",
+    CopyCode => "copy-code",
+    Note => "note",
+    Tip => "tip",
+    Important => "important",
+    Warning => "warning",
+    Caution => "caution",
+    MarkdownSuggestions => "markdown-suggestions",
+    Minimize => "minimize",
+    Restore => "restore",
+    Maximize => "maximize",
+    CloseWindow => "close-window",
+    DiscardDocumentEdits => "discard-document-edits",
+    KeepDrafts => "keep-drafts",
+    DiscardAllEdits => "discard-all-edits",
+    Cancel => "cancel",
+    KeepForNextSession => "keep-for-next-session",
+    Discard => "discard",
+    UnsavedChanges => "unsaved-changes",
+    CloseWithoutSavingSession => "close-without-saving-session",
+    SaveSessionFailed => "save-session-failed",
+    LoadSessionFailed => "load-session-failed",
+    LoadConfigurationFailed => "load-configuration-failed",
+    LoadCodeFontFailed => "load-code-font-failed",
+    OpenDialogFailed => "open-dialog-failed",
+    OpenFailed => "open-failed",
+    ReadFolderFailed => "read-folder-failed",
+    SaveDialogFailed => "save-dialog-failed",
+    SaveFailed => "save-failed",
+    AlreadyOpen => "already-open",
+    FileWatcherUnavailable => "file-watcher-unavailable",
+    FileChanged => "file-changed",
+    FileRemoved => "file-removed",
+    FileUnreadable => "file-unreadable",
+    ReloadFailed => "reload-failed",
+    ExportDialogFailed => "export-dialog-failed",
+    ExportFailed => "export-failed",
+    InsertImageFailed => "insert-image-failed",
+    SaveBeforeInsertingImage => "save-before-inserting-image",
+    SessionRestored => "session-restored",
+    LineColumn => "line-column",
+    WordCount => "word-count",
+    MissingTabs => "missing-tabs",
+}
+
+#[derive(Clone)]
+pub(crate) struct I18n {
+    language: Language,
+    catalogs: Rc<Catalogs>,
+}
+
+struct Catalogs {
+    french: FluentBundle<FluentResource>,
+    english: FluentBundle<FluentResource>,
+    texts: RefCell<HashMap<(Language, &'static str), SharedString>>,
+}
+
+impl Global for I18n {}
+
+impl Default for I18n {
+    fn default() -> Self {
+        Self {
+            language: Language::from_locale(sys_locale::get_locale().as_deref()),
+            catalogs: Rc::new(Catalogs {
+                french: bundle("fr", FRENCH),
+                english: bundle("en", ENGLISH),
+                texts: RefCell::default(),
+            }),
+        }
+    }
+}
+
+impl I18n {
+    pub(crate) fn get(cx: &App) -> Self {
+        cx.global::<Self>().clone()
+    }
+
+    pub(crate) fn language(&self) -> Language {
+        self.language
+    }
+
+    pub(crate) fn set_language(language: Language, cx: &mut App) {
+        cx.global_mut::<Self>().language = language;
+    }
+
+    pub(crate) fn text(&self, message: Message) -> SharedString {
+        let key = (self.language, message.key());
+        if let Some(text) = self.catalogs.texts.borrow().get(&key) {
+            return text.clone();
+        }
+        let text = self.format(message, None);
+        self.catalogs.texts.borrow_mut().insert(key, text.clone());
+        text
+    }
+
+    pub(crate) fn format(&self, message: Message, args: Option<&FluentArgs<'_>>) -> SharedString {
+        let Catalogs {
+            french, english, ..
+        } = &*self.catalogs;
+        if self.language == Language::English
+            && let Some(text) = resolve(english, message, args)
+        {
+            return text;
+        }
+        resolve(french, message, args).unwrap_or_else(|| format!("[{}]", message.key()).into())
+    }
+}
+
+fn bundle(locale: &str, catalog: &str) -> FluentBundle<FluentResource> {
+    let mut bundle = FluentBundle::new(vec![locale.parse().expect("valid locale identifier")]);
+    let resource = FluentResource::try_new(catalog.to_owned()).expect("valid embedded catalog");
+    bundle
+        .add_resource(resource)
+        .expect("unique catalog identifiers");
+    bundle
+}
+
+fn resolve(
+    bundle: &FluentBundle<FluentResource>,
+    message: Message,
+    args: Option<&FluentArgs<'_>>,
+) -> Option<SharedString> {
+    let mut errors = Vec::new();
+    let pattern = bundle.get_message(message.key())?.value()?;
+    let text = bundle.format_pattern(pattern, args, &mut errors);
+    errors.is_empty().then(|| text.into_owned().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_catalogs_format_every_ui_message() {
+        let catalogs = I18n::default().catalogs;
+        let mut args = FluentArgs::from_iter([
+            ("count", 2),
+            ("line", 1),
+            ("column", 3),
+            ("columns", 4),
+            ("rows", 5),
+        ]);
+        args.set("ending", "LF");
+        for message in Message::ALL {
+            for (locale, bundle) in [("fr", &catalogs.french), ("en", &catalogs.english)] {
+                assert!(
+                    resolve(bundle, *message, Some(&args)).is_some(),
+                    "{locale}: {}",
+                    message.key(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn system_locale_and_word_count_follow_the_selected_language() {
+        assert_eq!(Language::from_locale(Some("fr-CA")), Language::French);
+        assert_eq!(Language::from_locale(Some("FR_FR.UTF-8")), Language::French);
+        assert_eq!(Language::from_locale(Some("en-US")), Language::English);
+        assert_eq!(Language::from_locale(Some("de-DE")), Language::English);
+        assert_eq!(Language::from_locale(None), Language::English);
+
+        let mut i18n = I18n::default();
+        for (language, count, expected) in [
+            (Language::English, 1, "1 word"),
+            (Language::English, 2, "2 words"),
+            (Language::French, 1, "1 mot"),
+            (Language::French, 2, "2 mots"),
+        ] {
+            i18n.language = language;
+            let args = FluentArgs::from_iter([("count", count)]);
+            let actual = i18n.format(Message::WordCount, Some(&args));
+            assert_eq!(actual.replace(['\u{2068}', '\u{2069}'], ""), expected);
+        }
+    }
+}

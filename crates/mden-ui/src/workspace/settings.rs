@@ -6,7 +6,12 @@ use gpui::{
     prelude::*, rems, rgb,
 };
 
-use crate::{dimensions::RULE_WIDTH, icons::Icon, theme::Palette};
+use crate::{
+    dimensions::RULE_WIDTH,
+    i18n::{I18n, Language, Message},
+    icons::Icon,
+    theme::Palette,
+};
 
 use super::Workspace;
 
@@ -15,13 +20,15 @@ impl Workspace {
         self.tab_menu = None;
         self.table_grid = None;
         self.settings_open = true;
+        self.language_selection = None;
         window.focus(&self.settings_focus, cx);
         cx.notify();
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
-        if self.settings_focus.is_focused(window) {
+        self.language_selection = None;
+        if self.settings_focus.is_focused(window) || self.language_focus.is_focused(window) {
             self.focus_panel(window, cx);
         }
         cx.notify();
@@ -36,7 +43,7 @@ impl Workspace {
             .child(
                 Icon::FileText
                     .bar_button("mden-settings", "MDen", true, open, self.palette())
-                    .aria_label("MDen settings")
+                    .aria_label(I18n::get(cx).text(Message::MdenSettings))
                     .aria_expanded(open)
                     .gap_2()
                     .px_3()
@@ -80,6 +87,8 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = self.palette();
         let enabled = self.markdown_completion;
+        let i18n = I18n::get(cx);
+        let completion = i18n.text(Message::MarkdownCompletion);
         div()
             .id("mden-settings-menu")
             .occlude()
@@ -97,19 +106,20 @@ impl Workspace {
                     }
                 }),
             )
+            .on_key_down(cx.listener(Self::settings_key))
             .child(
                 div()
                     .px_2()
                     .py_1()
                     .text_xs()
                     .text_color(rgb(theme.muted))
-                    .child("Settings"),
+                    .child(i18n.text(Message::Settings)),
             )
             .child(
                 div()
                     .id("markdown-completion-setting")
                     .role(Role::Switch)
-                    .aria_label("Markdown completion")
+                    .aria_label(completion.clone())
                     .aria_toggled(if enabled {
                         Toggled::True
                     } else {
@@ -125,22 +135,161 @@ impl Workspace {
                     .text_sm()
                     .hover(move |row| row.bg(rgb(theme.raised)))
                     .child(Icon::CodeXml.sized(theme.foreground, rems(0.875)))
-                    .child(div().flex_1().child("Markdown completion"))
+                    .child(div().flex_1().child(completion))
                     .child(setting_switch(enabled, theme))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_markdown_completion(cx)))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.modifiers != Modifiers::none() {
-                            return;
-                        }
-                        match event.keystroke.key.as_str() {
-                            "escape" => this.close_settings(window, cx),
-                            "enter" | "space" => this.toggle_markdown_completion(cx),
-                            _ => return,
-                        }
-                        window.prevent_default();
-                        cx.stop_propagation();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.language_selection = None;
+                        window.focus(&this.settings_focus, cx);
+                        this.toggle_markdown_completion(cx);
                     })),
             )
+            .child(self.language_picker(&i18n, theme, cx))
+    }
+
+    fn language_picker(
+        &self,
+        i18n: &I18n,
+        theme: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let language = i18n.language();
+        let label = i18n.text(Message::Language);
+        let selection = self.language_selection;
+        div()
+            .child(
+                div()
+                    .id("language-setting")
+                    .role(Role::ComboBox)
+                    .aria_label(label.clone())
+                    .aria_value(language.name())
+                    .aria_expanded(selection.is_some())
+                    .track_focus(&self.language_focus)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(rems(2.))
+                    .px_2()
+                    .rounded_md()
+                    .text_sm()
+                    .hover(move |row| row.bg(rgb(theme.raised)))
+                    .child(div().flex_1().child(label.clone()))
+                    .child(div().text_color(rgb(theme.muted)).child(language.name()))
+                    .child(Icon::ChevronDown.sized(theme.muted, rems(0.875)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.language_selection =
+                            this.language_selection.is_none().then_some(language);
+                        window.focus(&this.language_focus, cx);
+                        cx.notify();
+                    })),
+            )
+            .when_some(selection, |picker, highlighted| {
+                picker.child(
+                    div()
+                        .id("language-options")
+                        .role(Role::ListBox)
+                        .aria_label(label)
+                        .p_1()
+                        .rounded_md()
+                        .border(RULE_WIDTH)
+                        .border_color(rgb(theme.border))
+                        .children(
+                            Language::ALL
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, option)| {
+                                    div()
+                                        .id(("language-option", index))
+                                        .role(Role::ListBoxOption)
+                                        .aria_label(option.name())
+                                        .aria_selected(option == language)
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .h(rems(2.))
+                                        .px_2()
+                                        .rounded_md()
+                                        .text_sm()
+                                        .when(option == highlighted, |row| {
+                                            row.bg(rgb(theme.raised))
+                                        })
+                                        .hover(move |row| row.bg(rgb(theme.raised)))
+                                        .child(div().flex_1().child(option.name()))
+                                        .when(option == language, |row| {
+                                            row.child(Icon::Check.sized(theme.accent, rems(0.875)))
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            window.focus(&this.language_focus, cx);
+                                            this.select_language(option, cx);
+                                        }))
+                                }),
+                        ),
+                )
+            })
+    }
+
+    fn settings_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if key.modifiers != Modifiers::none()
+            && !(key.key == "tab" && key.modifiers == Modifiers::shift())
+        {
+            return;
+        }
+        let language_focused = self.language_focus.is_focused(window);
+        match key.key.as_str() {
+            "tab" => {
+                self.language_selection = None;
+                let focus = if language_focused {
+                    &self.settings_focus
+                } else {
+                    &self.language_focus
+                };
+                window.focus(focus, cx);
+            }
+            "escape" => {
+                if self.language_selection.take().is_none() {
+                    self.close_settings(window, cx);
+                }
+            }
+            "enter" | "space" if language_focused => {
+                if let Some(language) = self.language_selection {
+                    self.select_language(language, cx);
+                } else {
+                    self.language_selection = Some(I18n::get(cx).language());
+                }
+            }
+            "enter" | "space" => self.toggle_markdown_completion(cx),
+            "up" | "down" if language_focused => {
+                self.language_selection = Some(match self.language_selection {
+                    None => I18n::get(cx).language(),
+                    Some(_) if key.key == "up" => Language::ALL[0],
+                    Some(_) => Language::ALL[1],
+                });
+            }
+            _ => return,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn select_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.language_selection = None;
+        if language != I18n::get(cx).language() {
+            I18n::set_language(language, cx);
+            for tab in &self.tabs {
+                tab.reader.remeasure();
+                tab.editor.update(cx, |editor, cx| {
+                    if let Some(live) = editor.live() {
+                        live.list.remeasure();
+                    }
+                    cx.notify();
+                });
+            }
+            if self.picker == Some(super::Picker::Commands) {
+                self.update_matches(cx);
+            }
+        }
+        cx.notify();
     }
 }
 

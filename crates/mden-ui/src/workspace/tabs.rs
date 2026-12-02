@@ -9,6 +9,7 @@ use mden_core::Document;
 
 use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
+    i18n::{I18n, Message},
     icons::{Icon, attach_tooltip},
     scrollbar::{Axis, ScrollTarget, scrollbar},
     theme::Palette,
@@ -96,17 +97,18 @@ fn tab_label(title: SharedString, dirty: bool, theme: Palette) -> gpui::Div {
         })
 }
 
-fn tab_title(document: &Document) -> SharedString {
+fn tab_title(document: &Document, i18n: &I18n) -> SharedString {
     document
         .path()
         .and_then(Path::file_name)
         .map(|name| name.to_string_lossy().replace(['\r', '\n'], " ").into())
-        .unwrap_or_else(|| "Untitled".into())
+        .unwrap_or_else(|| i18n.text(Message::Untitled))
 }
 
 impl Workspace {
     pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
+        let i18n = I18n::get(cx);
         let vertical = self.vertical_tabs;
         let scroll = self.tab_scroll.clone();
         let mut tabs = div()
@@ -158,7 +160,7 @@ impl Workspace {
             let document = self.tabs[index].editor.read(cx).document();
             let dirty = document.is_dirty();
             let active = index == self.selected;
-            let title = tab_title(document);
+            let title = tab_title(document, &i18n);
             let tooltip = document.path().map_or_else(
                 || title.clone(),
                 |path| {
@@ -203,7 +205,6 @@ impl Workspace {
                         })
                     }),
                 tooltip,
-                None,
                 theme,
             );
             let tab = div()
@@ -250,7 +251,7 @@ impl Workspace {
                     Icon::X
                         .bar_button(
                             "close-tab",
-                            ("Close tab", active.then_some("Ctrl+W")),
+                            (i18n.text(Message::CloseTab), active.then_some("Ctrl+W")),
                             false,
                             false,
                             theme,
@@ -293,9 +294,9 @@ impl Workspace {
         .bar_button(
             "toggle-vertical-tabs",
             if vertical {
-                "Top tabs"
+                i18n.text(Message::TopTabs)
             } else {
-                "Vertical tabs"
+                i18n.text(Message::VerticalTabs)
             },
             false,
             false,
@@ -303,7 +304,13 @@ impl Workspace {
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle_vertical_tabs(cx)));
         let new_tab = Icon::Plus
-            .bar_button("new-tab", ("New tab", "Ctrl+N"), false, false, theme)
+            .bar_button(
+                "new-tab",
+                (i18n.text(Message::NewTab), "Ctrl+N"),
+                false,
+                false,
+                theme,
+            )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(super::CreateDocument), cx));
         let new_tab = if vertical {
             Some(new_tab)
@@ -376,7 +383,13 @@ impl Workspace {
                     |slot| {
                         slot.child(
                             Icon::ChevronLeft
-                                .bar_button("tabs-left", "Scroll tabs left", false, false, theme)
+                                .bar_button(
+                                    "tabs-left",
+                                    i18n.text(Message::ScrollTabsLeft),
+                                    false,
+                                    false,
+                                    theme,
+                                )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.scroll_tabs(1., window, cx)
                                 })),
@@ -391,7 +404,13 @@ impl Workspace {
                     |slot| {
                         slot.child(
                             Icon::ChevronRight
-                                .bar_button("tabs-right", "Scroll tabs right", false, false, theme)
+                                .bar_button(
+                                    "tabs-right",
+                                    i18n.text(Message::ScrollTabsRight),
+                                    false,
+                                    false,
+                                    theme,
+                                )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.scroll_tabs(-1., window, cx)
                                 })),
@@ -433,6 +452,7 @@ impl Workspace {
         let tab = self.tabs.iter().find(|tab| tab.id() == menu.id)?;
         let can_save = tab.editor.read(cx).document().is_dirty();
         let theme = self.palette();
+        let i18n = I18n::get(cx);
         Some(deferred(
             anchored()
                 .position(menu.position)
@@ -455,8 +475,20 @@ impl Workspace {
                         }))
                         .children(
                             [
-                                ("save-document", "Save", "Ctrl+S", false, can_save),
-                                ("save-document-as", "Save As…", "Ctrl+Shift+S", true, true),
+                                (
+                                    "save-document",
+                                    i18n.text(Message::Save),
+                                    "Ctrl+S",
+                                    false,
+                                    can_save,
+                                ),
+                                (
+                                    "save-document-as",
+                                    i18n.text(Message::SaveAs),
+                                    "Ctrl+Shift+S",
+                                    true,
+                                    true,
+                                ),
                             ]
                             .into_iter()
                             .map(
@@ -619,13 +651,14 @@ impl Workspace {
 
     pub(super) fn fit_tab_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         let rem = window.rem_size();
+        let i18n = I18n::get(cx);
         let font = window.text_style().font();
         let width = self
             .tabs
             .iter()
             .map(|tab| {
                 let document = tab.editor.read(cx).document();
-                let title = tab_title(document);
+                let title = tab_title(document, &i18n);
                 let run = TextRun {
                     len: title.len(),
                     font: font.clone(),

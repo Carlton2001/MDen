@@ -10,6 +10,7 @@
 - Utiliser `BAR_HEIGHT` (2,25 rem) pour la barre de titre, la barre d’état, les onglets et leur barre, ainsi que la barre Markdown. Utiliser `Icon::bar_button` pour leurs commandes pleine hauteur à icônes de 1 rem.
 - Utiliser les SVG officiels de [Lucide](https://lucide.dev/icons/) pour les icônes de l’application. Les stocker dans `assets/icons/lucide/` et les déclarer dans `crates/mden-ui/src/icons.rs`.
 - Donner une infobulle aux commandes affichées uniquement sous forme d’icône et conserver la licence Lucide dans les distributions.
+- Ajouter les libellés de l’interface aux catalogues Fluent `locales/fr.ftl` et `locales/en.ftl`, et les résoudre au moment de l’affichage.
 - Utiliser le curseur par défaut pour les commandes, le curseur de texte pour l’éditeur et les curseurs de redimensionnement pour les séparateurs.
 - Afficher les raccourcis existants à droite du libellé de l’infobulle, en texte atténué.
 - Centrer chaque infobulle sous son contrôle parent. La placer au-dessus si elle touche le bord inférieur de la fenêtre.

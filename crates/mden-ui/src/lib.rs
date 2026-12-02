@@ -3,6 +3,7 @@
 mod assets;
 mod dimensions;
 mod files;
+mod i18n;
 mod icons;
 mod live;
 mod reader;

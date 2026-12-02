@@ -12,12 +12,13 @@ use serde::{Deserialize, Serialize};
 use crate::{
     assets,
     dimensions::{DEFAULT_REM_SIZE, default_window_size},
+    i18n::{I18n, Language, Message},
     live::PreviewPosition,
     scroll,
 };
 
 use super::{
-    Mode, Sidebar, Tab, Workspace,
+    Mode, Notice, NoticeDetail, Sidebar, Tab, Workspace,
     tabs::{DEFAULT_TAB_SIDEBAR_WIDTH, MIN_TAB_SIDEBAR_WIDTH},
 };
 
@@ -36,6 +37,7 @@ pub struct Session {
     tab_sidebar_width: f32,
     markdown_toolbar: bool,
     markdown_completion: bool,
+    language: Option<Language>,
     split_ratio: f32,
     split_reversed: bool,
     show_word_count: bool,
@@ -58,6 +60,7 @@ impl Default for Session {
             tab_sidebar_width: DEFAULT_TAB_SIDEBAR_WIDTH,
             markdown_toolbar: true,
             markdown_completion: true,
+            language: None,
             split_ratio: 0.5,
             split_reversed: false,
             show_word_count: false,
@@ -235,7 +238,7 @@ impl SavedPath {
 
 impl Workspace {
     pub fn session_load_failed(&mut self, error: String, cx: &mut Context<Self>) {
-        self.show_error("Could not restore the session", error, cx);
+        self.show_error(Message::LoadSessionFailed, error, cx);
     }
 
     pub fn enable_session(
@@ -247,6 +250,9 @@ impl Workspace {
     ) {
         self.session_path = Some(path);
         let Some(session) = session else { return };
+        if let Some(language) = session.language {
+            I18n::set_language(language, cx);
+        }
         self.mode = session.mode;
         self.full_width = session.full_width;
         self.vertical_tabs = session.vertical_tabs;
@@ -338,9 +344,11 @@ impl Workspace {
             self.files_changed(drafts_on_disk, cx);
         }
         if missing > 0 {
-            self.show_error(
-                "Session restored",
-                format!("{missing} tabs could not be reopened"),
+            self.show_notice(
+                Notice {
+                    title: Message::SessionRestored,
+                    detail: NoticeDetail::MissingTabs(missing),
+                },
                 cx,
             );
         }
@@ -396,6 +404,7 @@ impl Workspace {
             tab_sidebar_width: self.tab_sidebar_width,
             markdown_toolbar: self.markdown_toolbar,
             markdown_completion: self.markdown_completion,
+            language: Some(I18n::get(cx).language()),
             split_ratio: self.split_ratio,
             split_reversed: self.split_reversed,
             show_word_count: self.show_word_count,
@@ -430,6 +439,7 @@ mod tests {
             tab_sidebar_width: 17.5,
             markdown_toolbar: false,
             markdown_completion: false,
+            language: Some(Language::French),
             split_reversed: true,
             tabs: vec![
                 SavedTab {
@@ -451,6 +461,7 @@ mod tests {
         assert_eq!(restored.tab_sidebar_width, 17.5);
         assert!(!restored.markdown_toolbar);
         assert!(!restored.markdown_completion);
+        assert_eq!(restored.language, Some(Language::French));
         assert!(restored.split_reversed);
         assert_eq!(restored.tabs.len(), 2);
         let draft = restored.tabs[0].document()?;
@@ -479,6 +490,7 @@ mod tests {
         assert_eq!(session.tab_sidebar_width, DEFAULT_TAB_SIDEBAR_WIDTH);
         assert!(session.markdown_toolbar);
         assert!(session.markdown_completion);
+        assert_eq!(session.language, None);
         assert!(!session.split_reversed);
         Ok(())
     }

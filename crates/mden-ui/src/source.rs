@@ -35,7 +35,10 @@ pub(crate) struct SourceScrolled {
     pub line: f32,
     pub at_end: bool,
 }
-pub(crate) struct ImageError(pub String);
+pub(crate) enum ImageError {
+    Unsaved,
+    Write(String),
+}
 
 pub(crate) struct SourceEditor {
     document: Document,
@@ -549,9 +552,7 @@ impl SourceEditor {
         cx: &mut Context<Self>,
     ) {
         let Some(document) = self.document.path() else {
-            cx.emit(ImageError(
-                "Save the Markdown document before inserting images.".into(),
-            ));
+            cx.emit(ImageError::Unsaved);
             return;
         };
         let mut files = Vec::new();
@@ -569,7 +570,7 @@ impl SourceEditor {
                     for path in files {
                         let _ = fs::remove_file(path);
                     }
-                    cx.emit(ImageError(error.to_string()));
+                    cx.emit(ImageError::Write(error.to_string()));
                     return;
                 }
             }

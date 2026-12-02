@@ -151,7 +151,7 @@ impl Icon {
         theme: Palette,
         icon_size: Rems,
     ) -> Stateful<Div> {
-        let ControlLabel { label, shortcut } = label.into();
+        let label = label.into();
         let color = if selected {
             theme.accent
         } else {
@@ -160,7 +160,10 @@ impl Icon {
         div()
             .id(id)
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label.title.clone())
+            .when_some(label.description.clone(), |button, description| {
+                button.aria_description(description)
+            })
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -170,36 +173,57 @@ impl Icon {
             .when(selected, |button| button.bg(rgb(theme.raised)))
             .hover(move |button| button.bg(rgb(theme.raised)))
             .child(self.sized(color, icon_size))
-            .when(show_label, |button| button.child(label))
-            .when(!show_label || shortcut.is_some(), |button| {
-                attach_tooltip(button, label, shortcut, theme)
-            })
+            .when(show_label, |button| button.child(label.title.clone()))
+            .when(
+                !show_label || label.shortcut.is_some() || label.description.is_some(),
+                |button| attach_tooltip(button, label, theme),
+            )
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ControlLabel {
-    label: &'static str,
+    title: SharedString,
     shortcut: Option<&'static str>,
+    description: Option<SharedString>,
+}
+
+impl ControlLabel {
+    pub(crate) fn with_description(mut self, description: SharedString) -> Self {
+        self.description = Some(description);
+        self
+    }
 }
 
 impl From<&'static str> for ControlLabel {
     fn from(label: &'static str) -> Self {
+        SharedString::from(label).into()
+    }
+}
+
+impl From<SharedString> for ControlLabel {
+    fn from(title: SharedString) -> Self {
         Self {
-            label,
+            title,
             shortcut: None,
+            description: None,
         }
     }
 }
 
-impl From<(&'static str, &'static str)> for ControlLabel {
-    fn from((label, shortcut): (&'static str, &'static str)) -> Self {
+impl<T: Into<SharedString>> From<(T, &'static str)> for ControlLabel {
+    fn from((label, shortcut): (T, &'static str)) -> Self {
         (label, Some(shortcut)).into()
     }
 }
 
-impl From<(&'static str, Option<&'static str>)> for ControlLabel {
-    fn from((label, shortcut): (&'static str, Option<&'static str>)) -> Self {
-        Self { label, shortcut }
+impl<T: Into<SharedString>> From<(T, Option<&'static str>)> for ControlLabel {
+    fn from((title, shortcut): (T, Option<&'static str>)) -> Self {
+        Self {
+            title: title.into(),
+            shortcut,
+            description: None,
+        }
     }
 }
 
@@ -207,8 +231,7 @@ type TooltipAnchor = Rc<Cell<Bounds<Pixels>>>;
 
 pub(crate) fn attach_tooltip(
     button: Stateful<Div>,
-    label: impl Into<SharedString>,
-    shortcut: Option<&'static str>,
+    label: impl Into<ControlLabel>,
     theme: Palette,
 ) -> Stateful<Div> {
     let label = label.into();
@@ -239,7 +262,6 @@ pub(crate) fn attach_tooltip(
         .tooltip(move |_, cx| {
             cx.new(|_| IconTooltip {
                 label: label.clone(),
-                shortcut,
                 theme,
                 anchor: anchor.clone(),
             })
@@ -248,36 +270,30 @@ pub(crate) fn attach_tooltip(
 }
 
 struct IconTooltip {
-    label: SharedString,
-    shortcut: Option<&'static str>,
+    label: ControlLabel,
     theme: Palette,
     anchor: Rc<OnceCell<TooltipAnchor>>,
 }
 
 impl Render for IconTooltip {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let content = div()
-            .rounded_md()
-            .border(RULE_WIDTH)
-            .border_color(rgb(self.theme.border))
-            .bg(rgb(self.theme.surface))
-            .text_color(rgb(self.theme.foreground))
+        let max_width = if self.label.description.is_some() {
+            rems(24.)
+        } else {
+            rems(36.)
+        };
+        let heading = div()
             .flex()
             .items_baseline()
+            .justify_between()
             .gap(rems(0.75))
-            .max_w(
-                (window.viewport_size().width - px(16.))
-                    .min(rems(36.).to_pixels(window.rem_size())),
-            )
-            .px_2()
-            .py_1()
             .child(
                 div()
                     .min_w_0()
                     .text_size(rems(0.8125))
-                    .child(self.label.clone()),
+                    .child(self.label.title.clone()),
             )
-            .when_some(self.shortcut, |row, shortcut| {
+            .when_some(self.label.shortcut, |row, shortcut| {
                 row.child(
                     div()
                         .flex_shrink_0()
@@ -285,6 +301,30 @@ impl Render for IconTooltip {
                         .text_xs()
                         .text_color(rgb(self.theme.muted))
                         .child(shortcut),
+                )
+            });
+        let content = div()
+            .rounded_md()
+            .border(RULE_WIDTH)
+            .border_color(rgb(self.theme.border))
+            .bg(rgb(self.theme.surface))
+            .text_color(rgb(self.theme.foreground))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .max_w(
+                (window.viewport_size().width - px(16.))
+                    .min(max_width.to_pixels(window.rem_size())),
+            )
+            .px_2()
+            .py_1()
+            .child(heading)
+            .when_some(self.label.description.clone(), |tooltip, description| {
+                tooltip.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(self.theme.muted))
+                        .child(description),
                 )
             });
         #[cfg(test)]
@@ -341,7 +381,14 @@ mod tests {
                 )
                 .child(
                     Icon::Copy
-                        .button("copy-bottom", "Copy code", false, false, self.0)
+                        .button(
+                            "copy-bottom",
+                            ControlLabel::from(("Visual Editing", "Ctrl+4"))
+                                .with_description("Click a block to edit its Markdown.".into()),
+                            false,
+                            false,
+                            self.0,
+                        )
                         .absolute()
                         .left(px(160.))
                         .bottom(px(8.)),

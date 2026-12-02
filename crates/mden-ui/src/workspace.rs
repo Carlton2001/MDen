@@ -7,8 +7,9 @@ use std::{
 
 use gpui::{
     App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, KeyBinding, ListAlignment,
-    ListOffset, ListState, MouseButton, PathPromptOptions, Pixels, PromptLevel, ScrollHandle,
-    Stateful, Subscription, Window, WindowControlArea, actions, div, prelude::*, rems, rgb,
+    ListOffset, ListState, MouseButton, PathPromptOptions, Pixels, PromptButton, PromptLevel,
+    ScrollHandle, SharedString, Stateful, Subscription, Window, WindowControlArea, actions, div,
+    prelude::*, rems, rgb,
 };
 use mden_core::Document;
 
@@ -16,6 +17,7 @@ use crate::{
     assets,
     dimensions::{BAR_HEIGHT, LIST_OVERDRAW, RULE_WIDTH},
     files::{FileIndex, FileRow},
+    i18n::{FluentArgs, I18n, Language, Message},
     icons::Icon,
     scroll::{self, BlockAnchor},
     scrollbar::LIST_ROW_HINT,
@@ -170,7 +172,18 @@ impl Tab {
         });
         let images = cx.subscribe(&editor, |workspace, editor, error: &ImageError, cx| {
             if workspace.active().id() == editor.entity_id() {
-                workspace.show_error("Could not insert image", &error.0, cx);
+                workspace.show_notice(
+                    Notice {
+                        title: Message::InsertImageFailed,
+                        detail: match error {
+                            ImageError::Unsaved => {
+                                NoticeDetail::Message(Message::SaveBeforeInsertingImage)
+                            }
+                            ImageError::Write(error) => NoticeDetail::Error(error.clone()),
+                        },
+                    },
+                    cx,
+                );
             }
         });
         Self {
@@ -245,6 +258,39 @@ impl Tab {
     }
 }
 
+struct Notice {
+    title: Message,
+    detail: NoticeDetail,
+}
+
+enum NoticeDetail {
+    Error(String),
+    Message(Message),
+    MissingTabs(usize),
+}
+
+impl Notice {
+    fn error(title: Message, error: impl std::fmt::Display) -> Self {
+        Self {
+            title,
+            detail: NoticeDetail::Error(error.to_string()),
+        }
+    }
+
+    fn text(&self, i18n: &I18n) -> SharedString {
+        let title = i18n.text(self.title);
+        let detail = match &self.detail {
+            NoticeDetail::Error(error) => return format!("{title}. {error}").into(),
+            NoticeDetail::Message(message) => i18n.text(*message),
+            NoticeDetail::MissingTabs(count) => {
+                let args = FluentArgs::from_iter([("count", *count)]);
+                i18n.format(Message::MissingTabs, Some(&args))
+            }
+        };
+        format!("{title}. {detail}").into()
+    }
+}
+
 pub struct Workspace {
     tabs: Vec<Tab>,
     selected: usize,
@@ -263,6 +309,8 @@ pub struct Workspace {
     markdown_completion: bool,
     settings_open: bool,
     settings_focus: FocusHandle,
+    language_focus: FocusHandle,
+    language_selection: Option<Language>,
     markdown_toolbar_overflow: Rc<Cell<bool>>,
     markdown_toolbar_scroll: ScrollHandle,
     table_grid: Option<(usize, usize)>,
@@ -275,7 +323,7 @@ pub struct Workspace {
     dialog_open: bool,
     drag_pending: bool,
     tab_menu: Option<tabs::TabMenu>,
-    error: Option<String>,
+    error: Option<Notice>,
     watch: Option<WatchPaths>,
     sidebar: Sidebar,
     sidebar_open: bool,
@@ -305,6 +353,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.default_global::<I18n>();
         if let Some(document) = &mut document
             && let Some(path) = document
                 .path()
@@ -318,13 +367,13 @@ impl Workspace {
             Ok(directory) => (directory, None),
             Err(error) => (
                 assets::default_directory(),
-                Some(format!("Could not load configuration: {error}")),
+                Some(Notice::error(Message::LoadConfigurationFailed, error)),
             ),
         };
         #[cfg(not(target_os = "windows"))]
         let error = error.or(crate::theme::load_code_font(cx)
             .err()
-            .map(|error| format!("Could not load code font: {error}")));
+            .map(|error| Notice::error(Message::LoadCodeFontFailed, error)));
         let tab = Tab::new(
             document.unwrap_or_else(|| Document::new("", None)),
             themes.dark,
@@ -374,6 +423,8 @@ impl Workspace {
             markdown_completion: true,
             settings_open: false,
             settings_focus: cx.focus_handle(),
+            language_focus: cx.focus_handle(),
+            language_selection: None,
             markdown_toolbar_overflow: Rc::default(),
             markdown_toolbar_scroll: ScrollHandle::new(),
             table_grid: None,
@@ -434,6 +485,7 @@ impl Workspace {
 
     fn focus_panel_at(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
+        self.language_selection = None;
         let syntax = (self.mode == Mode::LivePreview).then(|| self.syntax.clone());
         self.active().editor.update(cx, |editor, cx| {
             editor.set_live(syntax, line, window, cx);
@@ -619,21 +671,22 @@ impl Workspace {
         }
         self.dialog_open = true;
         let keep_session = matches!(close, Close::Window) && self.session_path.is_some();
-        let detail = match close {
-            Close::Tab(_) => "Discard edits to this document?",
-            Close::Window if keep_session => "Keep unsaved edits as drafts for the next session?",
-            Close::Window => "Discard edits to all open documents?",
-        };
-        let options: &[&str] = if keep_session {
-            &["Cancel", "Keep for next session", "Discard"]
-        } else {
-            &["Cancel", "Discard"]
-        };
+        let i18n = I18n::get(cx);
+        let detail = i18n.text(match close {
+            Close::Tab(_) => Message::DiscardDocumentEdits,
+            Close::Window if keep_session => Message::KeepDrafts,
+            Close::Window => Message::DiscardAllEdits,
+        });
+        let mut options = vec![PromptButton::cancel(i18n.text(Message::Cancel))];
+        if keep_session {
+            options.push(PromptButton::new(i18n.text(Message::KeepForNextSession)));
+        }
+        options.push(PromptButton::new(i18n.text(Message::Discard)));
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Unsaved changes",
-            Some(detail),
-            options,
+            &i18n.text(Message::UnsavedChanges),
+            Some(&detail),
+            &options,
             cx,
         );
         let weak = cx.weak_entity();
@@ -700,14 +753,18 @@ impl Workspace {
         let Err(error) = self.persist_session(keep_drafts, window, cx) else {
             return true;
         };
-        self.show_error("Could not save the session", &error, cx);
+        self.show_error(Message::SaveSessionFailed, &error, cx);
         if !keep_drafts {
             self.dialog_open = true;
+            let i18n = I18n::get(cx);
             let answer = window.prompt(
                 PromptLevel::Warning,
-                "Could not save the session",
+                &i18n.text(Message::SaveSessionFailed),
                 Some(&error.to_string()),
-                &["Cancel", "Close without saving the session"],
+                &[
+                    PromptButton::cancel(i18n.text(Message::Cancel)),
+                    PromptButton::new(i18n.text(Message::CloseWithoutSavingSession)),
+                ],
                 cx,
             );
             let weak = cx.weak_entity();
@@ -743,14 +800,11 @@ impl Workspace {
             files: !folder,
             directories: folder,
             multiple: !folder,
-            prompt: Some(
-                if folder {
-                    "Open Folder"
-                } else {
-                    "Open Markdown"
-                }
-                .into(),
-            ),
+            prompt: Some(I18n::get(cx).text(if folder {
+                Message::OpenFolder
+            } else {
+                Message::OpenMarkdown
+            })),
         });
         let weak = cx.weak_entity();
         window
@@ -775,7 +829,7 @@ impl Workspace {
                                     this.open_file(path, window, cx);
                                 }
                             }
-                            Ok(Err(error)) => this.show_error("Open dialog failed", error, cx),
+                            Ok(Err(error)) => this.show_error(Message::OpenDialogFailed, error, cx),
                             _ => {}
                         }
                     })
@@ -818,7 +872,7 @@ impl Workspace {
                 };
                 self.add_tab(Document::new(&text, Some(path)), mode, window, cx);
             }
-            Err(error) => self.show_error("Open failed", error, cx),
+            Err(error) => self.show_error(Message::OpenFailed, error, cx),
         }
     }
 
@@ -853,9 +907,7 @@ impl Workspace {
                             workspace.update_matches(cx);
                         }
                     }
-                    Err(error) => {
-                        workspace.show_error("Could not read the workspace folder", error, cx)
-                    }
+                    Err(error) => workspace.show_error(Message::ReadFolderFailed, error, cx),
                 }
                 cx.notify();
             });
@@ -896,11 +948,12 @@ impl Workspace {
             .map(Path::to_owned)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
+        let untitled = format!("{}.md", I18n::get(cx).text(Message::Untitled));
         let name = path
             .as_deref()
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
-            .unwrap_or("Untitled.md");
+            .unwrap_or(&untitled);
         self.dialog_open = true;
         let result = cx.prompt_for_new_path(&directory, Some(name));
         let weak = cx.weak_entity();
@@ -912,7 +965,9 @@ impl Workspace {
                         workspace.dialog_open = false;
                         match result {
                             Ok(Ok(Some(path))) => workspace.save_to(id, path, cx),
-                            Ok(Err(error)) => workspace.show_error("Save dialog failed", error, cx),
+                            Ok(Err(error)) => {
+                                workspace.show_error(Message::SaveDialogFailed, error, cx)
+                            }
                             _ => {}
                         }
                     })
@@ -929,9 +984,11 @@ impl Workspace {
         if self.tabs.iter().any(|tab| {
             tab.id() != id && tab.editor.read(cx).document().path() == Some(path.as_path())
         }) {
-            self.show_error(
-                "Save failed",
-                "That file is already open in another tab.",
+            self.show_notice(
+                Notice {
+                    title: Message::SaveFailed,
+                    detail: NoticeDetail::Message(Message::AlreadyOpen),
+                },
                 cx,
             );
             return;
@@ -942,7 +999,7 @@ impl Workspace {
         let editor = self.tabs[index].editor.clone();
         let previous_path = editor.read(cx).document().path().map(Path::to_owned);
         if let Err(error) = write_document(editor.read(cx).document(), &path) {
-            self.show_error("Save failed", error, cx);
+            self.show_error(Message::SaveFailed, error, cx);
             return;
         }
         let path = dunce::canonicalize(&path).unwrap_or(path);
@@ -971,12 +1028,21 @@ impl Workspace {
         if let Some(watch) = &mut self.watch
             && let Err(error) = watch(paths)
         {
-            self.show_error("File watcher unavailable", error, cx);
+            self.show_error(Message::FileWatcherUnavailable, error, cx);
         }
     }
 
-    fn show_error(&mut self, context: &str, error: impl std::fmt::Display, cx: &mut Context<Self>) {
-        self.error = Some(format!("{context}. {error}"));
+    fn show_error(
+        &mut self,
+        context: Message,
+        error: impl std::fmt::Display,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_notice(Notice::error(context, error), cx);
+    }
+
+    fn show_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        self.error = Some(notice);
         cx.notify();
     }
 
@@ -1016,6 +1082,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.palette();
+        let i18n = I18n::get(cx);
         let controls = window.window_controls();
         let maximize = controls.maximize && window.is_resizable();
         let drag = div()
@@ -1074,7 +1141,7 @@ impl Workspace {
                         window_button(
                             "minimize",
                             Icon::Minus,
-                            "Minimize",
+                            i18n.text(Message::Minimize),
                             WindowControlArea::Min,
                             theme,
                         )
@@ -1094,9 +1161,9 @@ impl Workspace {
                             Icon::Square
                         },
                         if window.is_maximized() {
-                            "Restore"
+                            i18n.text(Message::Restore)
                         } else {
-                            "Maximize"
+                            i18n.text(Message::Maximize)
                         },
                         WindowControlArea::Max,
                         theme,
@@ -1111,7 +1178,7 @@ impl Workspace {
                     window_button(
                         "close",
                         Icon::X,
-                        "Close window",
+                        i18n.text(Message::CloseWindow),
                         WindowControlArea::Close,
                         theme,
                     )
@@ -1131,7 +1198,7 @@ fn block_count(document: &Document) -> usize {
 
 fn button(
     id: &'static str,
-    text: &'static str,
+    text: SharedString,
     selected: bool,
     theme: Palette,
 ) -> Stateful<gpui::Div> {
@@ -1154,7 +1221,7 @@ fn button(
 fn window_button(
     id: &'static str,
     icon: Icon,
-    label: &'static str,
+    label: SharedString,
     area: WindowControlArea,
     theme: Palette,
 ) -> Stateful<gpui::Div> {

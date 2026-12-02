@@ -1,3 +1,5 @@
+use crate::i18n::Message;
+
 use std::{
     io,
     path::{Path, PathBuf},
@@ -35,11 +37,11 @@ pub(super) struct ExternalChange {
 }
 
 impl ExternalChange {
-    pub fn message(&self) -> &'static str {
+    pub fn message(&self) -> Message {
         match self.version {
-            Version::Text(_) => "File changed on disk",
-            Version::Unavailable(io::ErrorKind::NotFound) => "File was removed from disk",
-            Version::Unavailable(_) => "File could not be read from disk",
+            Version::Text(_) => Message::FileChanged,
+            Version::Unavailable(io::ErrorKind::NotFound) => Message::FileRemoved,
+            Version::Unavailable(_) => Message::FileUnreadable,
         }
     }
 }
@@ -90,7 +92,7 @@ impl Workspace {
     }
 
     pub fn watch_failed(&mut self, error: String, cx: &mut Context<Self>) {
-        self.show_error("File watcher unavailable", error, cx);
+        self.show_error(Message::FileWatcherUnavailable, error, cx);
     }
 
     fn inspect_disk(&mut self, index: usize, path: &Path, cx: &mut Context<Self>) {
@@ -165,7 +167,7 @@ impl Workspace {
         };
         match std::fs::read_to_string(&path) {
             Ok(text) => self.reload_tab(self.selected, Document::new(&text, Some(path)), cx),
-            Err(error) => self.show_error("Reload failed", error, cx),
+            Err(error) => self.show_error(Message::ReloadFailed, error, cx),
         }
     }
 

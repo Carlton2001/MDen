@@ -7,91 +7,107 @@ use gpui::{
 
 use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
+    i18n::{FluentArgs, I18n, Message},
     icons::Icon,
     source::markdown::{Inline, Markdown, TABLE_GRID_SIZE},
 };
 
 use super::Workspace;
 
-const TOOLS: &[(&str, &str, Icon, Markdown)] = &[
+const TOOLS: &[(&str, Message, Icon, Markdown)] = &[
     (
         "heading-1",
-        "Heading 1",
+        Message::Heading1,
         Icon::Heading1,
         Markdown::Heading(1),
     ),
     (
         "heading-2",
-        "Heading 2",
+        Message::Heading2,
         Icon::Heading2,
         Markdown::Heading(2),
     ),
     (
         "heading-3",
-        "Heading 3",
+        Message::Heading3,
         Icon::Heading3,
         Markdown::Heading(3),
     ),
     (
         "heading-4",
-        "Heading 4",
+        Message::Heading4,
         Icon::Heading4,
         Markdown::Heading(4),
     ),
     (
         "heading-5",
-        "Heading 5",
+        Message::Heading5,
         Icon::Heading5,
         Markdown::Heading(5),
     ),
     (
         "heading-6",
-        "Heading 6",
+        Message::Heading6,
         Icon::Heading6,
         Markdown::Heading(6),
     ),
-    ("bold", "Bold", Icon::Bold, Markdown::Inline(Inline::Bold)),
+    (
+        "bold",
+        Message::Bold,
+        Icon::Bold,
+        Markdown::Inline(Inline::Bold),
+    ),
     (
         "italic",
-        "Italic",
+        Message::Italic,
         Icon::Italic,
         Markdown::Inline(Inline::Italic),
     ),
     (
         "strikethrough",
-        "Strikethrough",
+        Message::Strikethrough,
         Icon::Strikethrough,
         Markdown::Inline(Inline::Strikethrough),
     ),
     (
         "inline-code",
-        "Inline code",
+        Message::InlineCode,
         Icon::Code,
         Markdown::Inline(Inline::Code),
     ),
     (
         "code-block",
-        "Code block",
+        Message::CodeBlock,
         Icon::SquareCode,
         Markdown::CodeBlock,
     ),
-    ("quote", "Quote", Icon::Quote, Markdown::Quote),
-    ("bullets", "Bulleted list", Icon::List, Markdown::Bullets),
+    ("quote", Message::Quote, Icon::Quote, Markdown::Quote),
+    (
+        "bullets",
+        Message::BulletedList,
+        Icon::List,
+        Markdown::Bullets,
+    ),
     (
         "ordered-list",
-        "Numbered list",
+        Message::NumberedList,
         Icon::ListOrdered,
         Markdown::NumberedList,
     ),
-    ("tasks", "Task list", Icon::ListTodo, Markdown::Tasks),
-    ("link", "Link", Icon::Link, Markdown::Inline(Inline::Link)),
+    ("tasks", Message::TaskList, Icon::ListTodo, Markdown::Tasks),
+    (
+        "link",
+        Message::Link,
+        Icon::Link,
+        Markdown::Inline(Inline::Link),
+    ),
     (
         "image",
-        "Image",
+        Message::Image,
         Icon::Image,
         Markdown::Inline(Inline::Image),
     ),
-    ("rule", "Horizontal rule", Icon::Minus, Markdown::Rule),
+    ("rule", Message::HorizontalRule, Icon::Minus, Markdown::Rule),
 ];
 
 impl Workspace {
@@ -121,6 +137,7 @@ impl Workspace {
     fn markdown_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let overflow = self.markdown_toolbar_overflow.clone();
+        let i18n = I18n::get(cx);
         let scroll_button = |icon: Icon, id, label, direction, cx: &mut Context<Self>| {
             icon.bar_button(id, label, false, false, theme)
                 .max_w(gpui::relative(0.2))
@@ -149,7 +166,7 @@ impl Workspace {
                 bar.child(scroll_button(
                     Icon::ChevronLeft,
                     "markdown-tools-left",
-                    "Scroll Markdown toolbar left",
+                    i18n.text(Message::ScrollToolbarLeft),
                     1.,
                     cx,
                 ))
@@ -171,7 +188,7 @@ impl Workspace {
                             Markdown::Inline(Inline::Link) => Some("Ctrl+K"),
                             _ => None,
                         };
-                        icon.bar_button(id, (label, shortcut), false, false, theme)
+                        icon.bar_button(id, (i18n.text(label), shortcut), false, false, theme)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.apply_markdown(action, window, cx);
                             }))
@@ -182,7 +199,7 @@ impl Workspace {
                 bar.child(scroll_button(
                     Icon::ChevronRight,
                     "markdown-tools-right",
-                    "Scroll Markdown toolbar right",
+                    i18n.text(Message::ScrollToolbarRight),
                     -1.,
                     cx,
                 ))
@@ -213,7 +230,13 @@ impl Workspace {
             .h_full()
             .child(
                 Icon::Grid
-                    .bar_button("table-grid", "Insert table", false, open, self.palette())
+                    .bar_button(
+                        "table-grid",
+                        I18n::get(cx).text(Message::InsertTable),
+                        false,
+                        open,
+                        self.palette(),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.table_grid.is_some() {
                             this.dismiss_table_grid(window, cx);
@@ -256,6 +279,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.palette();
+        let i18n = I18n::get(cx);
+        let dimensions = FluentArgs::from_iter([("columns", columns), ("rows", rows)]);
         div()
             .id("table-grid-popup")
             .occlude()
@@ -279,11 +304,11 @@ impl Workspace {
                 },
             ))
             .on_key_down(cx.listener(Self::table_grid_key))
-            .child(format!("Columns {columns} · Rows {rows}"))
+            .child(i18n.format(Message::TableDimensions, Some(&dimensions)))
             .child(
                 div()
                     .text_color(rgb(theme.muted))
-                    .child("Rows include header"),
+                    .child(i18n.text(Message::RowsIncludeHeader)),
             )
             .children((1..=TABLE_GRID_SIZE).map(|row| {
                 div()

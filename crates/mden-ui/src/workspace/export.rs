@@ -5,7 +5,10 @@ use mden_core::Document;
 use mden_export::Format;
 
 use super::{Mode, Workspace};
-use crate::source::markdown::Markdown;
+use crate::{
+    i18n::{I18n, Message},
+    source::markdown::Markdown,
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum Command {
@@ -20,32 +23,38 @@ pub(super) enum Command {
     Export(Format),
 }
 
-pub(super) const COMMANDS: &[(&str, Command)] = &[
-    ("Export HTML", Command::Export(Format::Html)),
+pub(super) const COMMANDS: &[(Message, Command)] = &[
+    (Message::ExportHtml, Command::Export(Format::Html)),
     #[cfg(feature = "pdf-export")]
-    ("Export PDF", Command::Export(Format::Pdf)),
-    ("Switch to Reader", Command::Mode(Mode::Reader)),
-    ("Switch to Source", Command::Mode(Mode::Source)),
-    ("Switch to Split", Command::Mode(Mode::Split)),
-    ("Switch to Live Preview", Command::Mode(Mode::LivePreview)),
-    ("Toggle theme", Command::Theme),
-    ("Toggle vertical tabs", Command::ToggleVerticalTabs),
-    ("Toggle Markdown toolbar", Command::ToggleMarkdownToolbar),
-    ("Open Settings", Command::Settings),
+    (Message::ExportPdf, Command::Export(Format::Pdf)),
+    (Message::SwitchToReader, Command::Mode(Mode::Reader)),
+    (Message::SwitchToSource, Command::Mode(Mode::Source)),
+    (Message::SwitchToSplit, Command::Mode(Mode::Split)),
     (
-        "Insert Markdown table",
+        Message::SwitchToLivePreview,
+        Command::Mode(Mode::LivePreview),
+    ),
+    (Message::ToggleTheme, Command::Theme),
+    (Message::ToggleVerticalTabs, Command::ToggleVerticalTabs),
+    (
+        Message::ToggleMarkdownToolbar,
+        Command::ToggleMarkdownToolbar,
+    ),
+    (Message::OpenSettings, Command::Settings),
+    (
+        Message::InsertTableTemplate,
         Command::Template(Markdown::TableTemplate),
     ),
     (
-        "Insert Markdown code block with language",
+        Message::InsertCodeTemplate,
         Command::Template(Markdown::CodeTemplate),
     ),
     (
-        "Insert Markdown note callout",
+        Message::InsertNoteTemplate,
         Command::Template(Markdown::NoteTemplate),
     ),
-    ("Swap split panes", Command::SwapSplitPanes),
-    ("Toggle word count", Command::WordCount),
+    (Message::SwapSplitPanes, Command::SwapSplitPanes),
+    (Message::ToggleWordCount, Command::WordCount),
 ];
 
 impl Workspace {
@@ -91,11 +100,12 @@ impl Workspace {
             .or_else(|| self.folder.clone())
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
+        let untitled = I18n::get(cx).text(Message::Untitled);
         let mut name = PathBuf::from(
             source
                 .as_deref()
                 .and_then(Path::file_name)
-                .unwrap_or("Untitled.md".as_ref()),
+                .unwrap_or(untitled.as_str().as_ref()),
         );
         name.set_extension(format.extension());
         self.dialog_open = true;
@@ -109,7 +119,7 @@ impl Workspace {
                     weak.update(cx, |workspace, cx| {
                         workspace.dialog_open = false;
                         if let Ok(Err(error)) = &result {
-                            workspace.show_error("Export dialog failed", error, cx);
+                            workspace.show_error(Message::ExportDialogFailed, error, cx);
                         }
                     })
                 });
@@ -123,7 +133,7 @@ impl Workspace {
                 let _ = cx.update(|_, cx| {
                     weak.update(cx, |workspace, cx| match result {
                         Ok(()) => {}
-                        Err(error) => workspace.show_error("Export failed", error, cx),
+                        Err(error) => workspace.show_error(Message::ExportFailed, error, cx),
                     })
                 });
             })

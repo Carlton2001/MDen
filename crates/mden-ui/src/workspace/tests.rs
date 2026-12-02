@@ -696,6 +696,115 @@ fn the_title_bar_settings_switch_accepts_mouse_and_keyboard()
 
 #[test]
 #[ignore = "requires a native display server"]
+fn the_language_dropdown_switches_and_restores_the_interface_language()
+-> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("session.toml");
+    let enter = Keystroke::parse("enter")?;
+    let down = Keystroke::parse("down")?;
+    let escape = Keystroke::parse("escape")?;
+    let outcome = Rc::new(RefCell::new(
+        Err("the window did not finish drawing".into()),
+    ));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                let mut workspace = Workspace::new(None, None, themes, None, window, cx);
+                I18n::set_language(Language::English, cx);
+                workspace.enable_session(path, None, window, cx);
+                workspace.open_settings(window, cx);
+                workspace
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                let inset = window.client_inset().unwrap_or_default();
+                let menu_top = inset + BAR_HEIGHT.to_pixels(window.rem_size());
+                let row = |offset| {
+                    gpui::point(
+                        inset + px(26.),
+                        menu_top + rems(offset).to_pixels(window.rem_size()),
+                    )
+                };
+                let option = row(6.5);
+                click_at(row(4.375), MouseButton::Left, window, cx);
+                if root.read(cx).language_selection != Some(Language::English) {
+                    *finished.borrow_mut() =
+                        Err("clicking the language row did not open the dropdown".into());
+                    cx.quit();
+                    return;
+                }
+                window.on_next_frame(move |window, cx| {
+                    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+                        click_at(option, MouseButton::Left, window, cx);
+                        if I18n::get(cx).text(Message::Settings).as_str() != "Réglages"
+                            || root.read(cx).language_selection.is_some()
+                        {
+                            return Err(
+                                "selecting Français did not translate and close the dropdown"
+                                    .into(),
+                            );
+                        }
+                        window.dispatch_keystroke(enter.clone(), cx);
+                        window.dispatch_keystroke(down, cx);
+                        window.dispatch_keystroke(enter, cx);
+                        if I18n::get(cx).text(Message::Settings).as_str() != "Settings" {
+                            return Err("keyboard selection did not restore English".into());
+                        }
+                        window.dispatch_keystroke(escape, cx);
+                        if root.read(cx).settings_open || !root.read(cx).focus.is_focused(window) {
+                            return Err("Escape did not dismiss settings and restore focus".into());
+                        }
+                        root.update(cx, |workspace, cx| {
+                            I18n::set_language(Language::French, cx);
+                            workspace.picker = Some(Picker::Commands);
+                            workspace.query.update(cx, |query, cx| {
+                                query.set_document(Document::new("réglages", None), cx);
+                            });
+                            workspace.update_matches(cx);
+                            if !workspace.matches.iter().any(|&index| {
+                                matches!(
+                                    super::export::COMMANDS[index].1,
+                                    super::export::Command::Settings
+                                )
+                            }) {
+                                return Err(
+                                    "the command palette did not search the French command".into(),
+                                );
+                            }
+                            workspace.picker = None;
+                            workspace.persist_session(false, window, cx)?;
+                            let path = workspace
+                                .session_path
+                                .clone()
+                                .ok_or("missing session path")?;
+                            let session = Session::load(&path)?;
+                            I18n::set_language(Language::English, cx);
+                            workspace.enable_session(path, session, window, cx);
+                            if I18n::get(cx).language() != Language::French {
+                                return Err("the saved language preference was not restored".into());
+                            }
+                            Ok(())
+                        })
+                    })();
+                    *finished.borrow_mut() = result.map_err(|error| error.to_string());
+                    cx.quit();
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn markdown_typing_shortcuts_work_in_code_and_live_preview()
 -> Result<(), Box<dyn std::error::Error>> {
     const MARKDOWN: &str = "9. Été\r\n";
@@ -1058,7 +1167,7 @@ fn live_preview_uses_the_rendered_targets_and_document_history()
                     key("ctrl-shift-b", window, cx)?;
                     key("ctrl-4", window, cx)?;
                     if root.read(cx).mode != Mode::LivePreview {
-                        return Err("Ctrl+4 did not select Live Preview".to_owned());
+                        return Err("Ctrl+4 did not select Visual Editing".to_owned());
                     }
                     Ok(())
                 })();

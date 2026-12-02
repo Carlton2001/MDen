@@ -15,6 +15,7 @@ use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, Tag, TagEn
 
 use crate::{
     dimensions::RULE_WIDTH,
+    i18n::{I18n, Message},
     icons::Icon,
     live::{Content, FIRST_ROW_TOP_PADDING, ROW_PADDING},
     source::{LINE_HEIGHT, SourceEditor},
@@ -77,6 +78,7 @@ pub(crate) fn reader(
                     revision: document.revision(),
                     live: false,
                     rem_size: window.rem_size(),
+                    i18n: I18n::get(cx),
                 },
             ));
         #[cfg(test)]
@@ -123,6 +125,7 @@ pub(crate) fn preview(
                     revision: document.revision(),
                     live: true,
                     rem_size,
+                    i18n: I18n::get(cx),
                 },
             ),
             Content::Source => div().into_any_element(),
@@ -212,6 +215,7 @@ struct Interaction {
     revision: u64,
     live: bool,
     rem_size: Pixels,
+    i18n: I18n,
 }
 
 fn render_block(
@@ -265,10 +269,19 @@ fn render_block(
                     .mb_2()
                     .text_xs()
                     .text_color(rgb(theme.muted))
-                    .child(language.unwrap_or("Plain text").to_owned())
+                    .child(language.map_or_else(
+                        || interaction.i18n.text(Message::PlainText),
+                        |language| language.to_owned().into(),
+                    ))
                     .child(
                         Icon::Copy
-                            .button("copy-code", "Copy code", false, false, theme)
+                            .button(
+                                "copy-code",
+                                interaction.i18n.text(Message::CopyCode),
+                                false,
+                                false,
+                                theme,
+                            )
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
                                 cx.stop_propagation();
@@ -339,11 +352,17 @@ fn render_block(
     }
 
     let label = match block.kind {
-        BlockKind::Callout(BlockQuoteKind::Note) => Some("Note"),
-        BlockKind::Callout(BlockQuoteKind::Tip) => Some("Tip"),
-        BlockKind::Callout(BlockQuoteKind::Important) => Some("Important"),
-        BlockKind::Callout(BlockQuoteKind::Warning) => Some("Warning"),
-        BlockKind::Callout(BlockQuoteKind::Caution) => Some("Caution"),
+        BlockKind::Callout(BlockQuoteKind::Note) => Some(interaction.i18n.text(Message::Note)),
+        BlockKind::Callout(BlockQuoteKind::Tip) => Some(interaction.i18n.text(Message::Tip)),
+        BlockKind::Callout(BlockQuoteKind::Important) => {
+            Some(interaction.i18n.text(Message::Important))
+        }
+        BlockKind::Callout(BlockQuoteKind::Warning) => {
+            Some(interaction.i18n.text(Message::Warning))
+        }
+        BlockKind::Callout(BlockQuoteKind::Caution) => {
+            Some(interaction.i18n.text(Message::Caution))
+        }
         _ => None,
     };
     let heading_size = block.events.iter().find_map(|span| match &span.event {

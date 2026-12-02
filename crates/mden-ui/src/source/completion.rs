@@ -16,6 +16,7 @@ use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use crate::{
     dimensions::RULE_WIDTH,
     files::{FileIndex, fuzzy_score},
+    i18n::{I18n, Message},
 };
 
 use super::{EditorLayout, SourceEditor, markdown::container_indent};
@@ -737,7 +738,7 @@ impl SourceEditor {
         let mut panel = div()
             .id("markdown-completion")
             .role(gpui::Role::ListBox)
-            .aria_label("Markdown suggestions")
+            .aria_label(I18n::get(cx).text(Message::MarkdownSuggestions))
             .occlude()
             .min_w(rems(12.))
             .max_w(rems(26.))

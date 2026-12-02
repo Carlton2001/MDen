@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, Context, Decorations, EntityId, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    Pixels, Point, Rems, Window, canvas, div, point, prelude::*, rems, rgb,
+    Pixels, Point, Rems, SharedString, Window, canvas, div, point, prelude::*, rems, rgb,
 };
 use mden_core::{Document, LineEnding};
 use unicode_segmentation::UnicodeSegmentation;
@@ -10,7 +10,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
     files::fuzzy_score,
-    icons::Icon,
+    i18n::{FluentArgs, I18n, Message},
+    icons::{ControlLabel, Icon},
     reader::{SPLIT_COLUMN_WIDTH, reader, reading_column_width},
     scroll,
     scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
@@ -29,6 +30,7 @@ const SIDEBAR_ROW_HEIGHT: Rems = rems(1.625);
 impl Workspace {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
+        let i18n = I18n::get(cx);
         let body = match self.sidebar {
             Sidebar::Files => self.files_panel(cx).into_any_element(),
             Sidebar::Outline => self.outline_panel(cx).into_any_element(),
@@ -56,7 +58,7 @@ impl Workspace {
                         Icon::Folder
                             .button(
                                 "files",
-                                "Files",
+                                i18n.text(Message::Files),
                                 true,
                                 self.sidebar == Sidebar::Files,
                                 theme,
@@ -69,7 +71,7 @@ impl Workspace {
                         Icon::ListTree
                             .button(
                                 "outline",
-                                "Outline",
+                                i18n.text(Message::Outline),
                                 true,
                                 self.sidebar == Sidebar::Outline,
                                 theme,
@@ -140,6 +142,7 @@ impl Workspace {
 
     fn files_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
+        let i18n = I18n::get(cx);
         let active = self.active().editor.read(cx).document().path();
         let mut panel = div().flex().flex_col().pb_2().text_sm().child(
             div()
@@ -152,7 +155,13 @@ impl Workspace {
                 .text_xs()
                 .child(
                     Icon::FolderOpen
-                        .button("open-folder", "Open Folder", true, false, theme)
+                        .button(
+                            "open-folder",
+                            i18n.text(Message::OpenFolder),
+                            true,
+                            false,
+                            theme,
+                        )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.choose_paths(true, false, window, cx);
                         })),
@@ -160,7 +169,13 @@ impl Workspace {
                 .when(self.folder.is_some(), |row| {
                     row.child(
                         Icon::Refresh
-                            .button("refresh-folder", "Refresh folder", false, false, theme)
+                            .button(
+                                "refresh-folder",
+                                i18n.text(Message::RefreshFolder),
+                                false,
+                                false,
+                                theme,
+                            )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(folder) = this.folder.clone() {
                                     this.set_folder(folder, cx);
@@ -249,9 +264,9 @@ impl Workspace {
                         .text_xs()
                         .text_color(rgb(theme.muted))
                         .child(if self.scanning {
-                            "Scanning…"
+                            i18n.text(Message::Scanning)
                         } else {
-                            "No Markdown files"
+                            i18n.text(Message::NoMarkdownFiles)
                         }),
                 );
             }
@@ -261,6 +276,7 @@ impl Workspace {
 
     fn outline_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
+        let i18n = I18n::get(cx);
         let tab = self.active();
         let editor = tab.editor.read(cx);
         let document = editor.document();
@@ -303,7 +319,7 @@ impl Workspace {
                     .py_2()
                     .text_xs()
                     .text_color(rgb(theme.muted))
-                    .child("No headings"),
+                    .child(i18n.text(Message::NoHeadings)),
             );
         }
         panel
@@ -333,6 +349,7 @@ impl Workspace {
             return;
         }
         self.settings_open = false;
+        self.language_selection = None;
         self.table_grid = None;
         if self.picker != Some(picker) {
             self.query.update(cx, |query, cx| {
@@ -352,6 +369,7 @@ impl Workspace {
             Some(Picker::Files) => self.index.search(&query),
             Some(Picker::Commands) => {
                 let query = query.trim().to_lowercase();
+                let i18n = I18n::get(cx);
                 let mut matches: Vec<_> = COMMANDS
                     .iter()
                     .enumerate()
@@ -362,7 +380,8 @@ impl Workspace {
                         if query.is_empty() {
                             Some((0, index))
                         } else {
-                            fuzzy_score(&name.to_lowercase(), &query).map(|score| (score, index))
+                            fuzzy_score(&i18n.text(*name).to_lowercase(), &query)
+                                .map(|score| (score, index))
                         }
                     })
                     .collect();
@@ -427,6 +446,7 @@ impl Workspace {
 
     fn quick_open(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
+        let i18n = I18n::get(cx);
         let commands = self.picker == Some(Picker::Commands);
         let mut results = div()
             .id("quick-results")
@@ -436,14 +456,15 @@ impl Workspace {
             .track_scroll(&self.quick_scroll);
         for (index, result) in self.matches.iter().enumerate() {
             let (name, parent) = if commands {
-                (COMMANDS[*result].0.to_owned(), None)
+                (i18n.text(COMMANDS[*result].0), None)
             } else {
                 let path = &self.index.paths[*result];
                 (
                     path.file_name()
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy()
-                        .into_owned(),
+                        .into_owned()
+                        .into(),
                     path.parent()
                         .map(|parent| parent.to_string_lossy().into_owned()),
                 )
@@ -487,11 +508,11 @@ impl Workspace {
                     .text_xs()
                     .text_color(rgb(theme.muted))
                     .child(if commands {
-                        "No matching commands"
+                        i18n.text(Message::NoMatchingCommands)
                     } else if self.scanning {
-                        "Scanning files…"
+                        i18n.text(Message::ScanningFiles)
                     } else {
-                        "No matching Markdown files"
+                        i18n.text(Message::NoMatchingFiles)
                     }),
             );
         }
@@ -529,9 +550,9 @@ impl Workspace {
                             .text_xs()
                             .text_color(rgb(theme.muted))
                             .child(if commands {
-                                "Command Palette"
+                                i18n.text(Message::CommandPalette)
                             } else {
-                                "Quick Open · Type a file name or path"
+                                i18n.text(Message::QuickOpen)
                             }),
                     )
                     .child(
@@ -611,6 +632,7 @@ impl Workspace {
 
     fn body(&self, empty: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.palette();
+        let i18n = I18n::get(cx);
         match (self.mode, empty) {
             (Mode::Source, _) => self.source_panel(cx).into_any_element(),
             (Mode::LivePreview, _) => self.active().editor.clone().into_any_element(),
@@ -666,23 +688,30 @@ impl Workspace {
                     div()
                         .text_xl()
                         .font_weight(FontWeight::MEDIUM)
-                        .child("No document open"),
+                        .child(i18n.text(Message::NoDocument)),
                 )
                 .child(
                     div()
                         .flex()
                         .gap_2()
-                        .child(button("open-file", "Open Markdown", true, theme).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.choose_paths(false, false, window, cx);
-                            }),
-                        ))
                         .child(
-                            button("open-workspace", "Open Folder", false, theme).on_click(
-                                cx.listener(|this, _, window, cx| {
+                            button("open-file", i18n.text(Message::OpenMarkdown), true, theme)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_paths(false, false, window, cx);
+                                })),
+                        )
+                        .child(
+                            button(
+                                "open-workspace",
+                                i18n.text(Message::OpenFolder),
+                                false,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.choose_paths(true, false, window, cx);
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 )
                 .into_any_element(),
@@ -691,14 +720,15 @@ impl Workspace {
 
     fn status_bar(
         &self,
-        status: Option<String>,
+        status: Option<SharedString>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.palette();
+        let i18n = I18n::get(cx);
         let show_label = window.viewport_size().width >= rems(45.).to_pixels(window.rem_size());
-        let item = |icon: Icon, id, label, shortcut, mode, cx: &mut Context<Self>| {
-            icon.bar_button(id, (label, shortcut), show_label, self.mode == mode, theme)
+        let item = |icon: Icon, id, label: ControlLabel, mode, cx: &mut Context<Self>| {
+            icon.bar_button(id, label, show_label, self.mode == mode, theme)
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.change_mode(mode, window, cx)),
                 )
@@ -706,16 +736,14 @@ impl Workspace {
         let reader = item(
             Icon::BookOpen,
             "reader",
-            "Reader",
-            "Ctrl+1",
+            (i18n.text(Message::Reader), "Ctrl+1").into(),
             Mode::Reader,
             cx,
         );
         let source = item(
             Icon::CodeXml,
             "source",
-            "Source",
-            "Ctrl+2",
+            (i18n.text(Message::Source), "Ctrl+2").into(),
             Mode::Source,
             cx,
         );
@@ -738,7 +766,7 @@ impl Workspace {
                 Icon::PanelLeft
                     .bar_button(
                         "sidebar",
-                        ("Toggle sidebar", "Ctrl+Shift+B"),
+                        (i18n.text(Message::ToggleSidebar), "Ctrl+Shift+B"),
                         false,
                         self.sidebar_open,
                         theme,
@@ -752,16 +780,15 @@ impl Workspace {
             .child(item(
                 Icon::Columns,
                 "split",
-                "Split",
-                "Ctrl+3",
+                (i18n.text(Message::Split), "Ctrl+3").into(),
                 Mode::Split,
                 cx,
             ))
             .child(item(
                 Icon::Eye,
                 "live",
-                "Live Preview",
-                "Ctrl+4",
+                ControlLabel::from((i18n.text(Message::LivePreview), "Ctrl+4"))
+                    .with_description(i18n.text(Message::LivePreviewDescription)),
                 Mode::LivePreview,
                 cx,
             ))
@@ -770,7 +797,7 @@ impl Workspace {
                     Icon::ArrowLeftRight
                         .bar_button(
                             "swap-split-panes",
-                            "Swap split panes",
+                            i18n.text(Message::SwapSplitPanes),
                             false,
                             self.split_reversed,
                             theme,
@@ -785,7 +812,7 @@ impl Workspace {
                     Icon::Pilcrow
                         .bar_button(
                             "toggle-markdown-toolbar",
-                            "Toggle Markdown toolbar",
+                            i18n.text(Message::ToggleMarkdownToolbar),
                             false,
                             self.markdown_toolbar,
                             theme,
@@ -798,7 +825,13 @@ impl Workspace {
             .when(self.mode != Mode::Source, |bar| {
                 bar.child(
                     Icon::MoveHorizontal
-                        .bar_button("full-width", "Full width", false, self.full_width, theme)
+                        .bar_button(
+                            "full-width",
+                            i18n.text(Message::FullWidth),
+                            false,
+                            self.full_width,
+                            theme,
+                        )
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_full_width(cx))),
                 )
             })
@@ -817,9 +850,9 @@ impl Workspace {
                     .bar_button(
                         "theme",
                         if self.dark {
-                            "Light theme"
+                            i18n.text(Message::LightTheme)
                         } else {
-                            "Dark theme"
+                            i18n.text(Message::DarkTheme)
                         },
                         false,
                         false,
@@ -842,6 +875,7 @@ impl Render for Workspace {
             self.tab_drag = None;
         }
         let theme = self.palette();
+        let i18n = I18n::get(cx);
         let editor = self.active().editor.read(cx);
         let document = editor.document();
         let empty = document.rope().len_bytes() == 0 && document.path().is_none();
@@ -851,7 +885,11 @@ impl Render for Workspace {
                 LineEnding::Lf => "LF",
                 LineEnding::CrLf => "CRLF",
             };
-            format!("Ln {}, Col {} · UTF-8 · {ending}", line + 1, col + 1)
+            let mut args = FluentArgs::new();
+            args.set("line", line + 1);
+            args.set("column", col + 1);
+            args.set("ending", ending);
+            i18n.format(Message::LineColumn, Some(&args))
         });
         if self.show_word_count {
             let key = (document.id(), document.revision());
@@ -864,9 +902,10 @@ impl Render for Workspace {
                     self.word_count = Some((key.0, key.1, count));
                     count
                 });
-            let words = format!("{count} words");
+            let args = FluentArgs::from_iter([("count", count)]);
+            let words = i18n.format(Message::WordCount, Some(&args));
             status = Some(match status {
-                Some(position) => format!("{position} · {words}"),
+                Some(position) => format!("{position} · {words}").into(),
                 None => words,
             });
         }
@@ -961,23 +1000,26 @@ impl Render for Workspace {
                 cx,
             ))
             .when(!self.vertical_tabs, |root| root.child(self.tab_bar(cx)))
-            .when_some(self.error.clone(), |root, message| {
-                root.child(
-                    div()
-                        .bg(rgb(theme.surface))
-                        .px_4()
-                        .py_2()
-                        .text_sm()
-                        .text_color(rgb(theme.danger))
-                        .child(message),
-                )
-            })
+            .when_some(
+                self.error.as_ref().map(|error| error.text(&i18n)),
+                |root, message| {
+                    root.child(
+                        div()
+                            .bg(rgb(theme.surface))
+                            .px_4()
+                            .py_2()
+                            .text_sm()
+                            .text_color(rgb(theme.danger))
+                            .child(message),
+                    )
+                },
+            )
             .when_some(
                 self.active()
                     .disk
                     .as_ref()
                     .filter(|change| change.visible)
-                    .map(|change| change.message()),
+                    .map(|change| i18n.text(change.message())),
                 |root, message| {
                     root.child(
                         div()
@@ -989,12 +1031,17 @@ impl Render for Workspace {
                             .text_sm()
                             .bg(rgb(theme.surface))
                             .child(div().flex_1().min_w_0().truncate().child(message))
-                            .child(button("reload", "Reload", true, theme).on_click(
-                                cx.listener(|this, _, _, cx| this.discard_and_reload(cx)),
-                            ))
-                            .child(button("ignore", "Ignore", false, theme).on_click(
-                                cx.listener(|this, _, _, cx| this.ignore_external_change(cx)),
-                            )),
+                            .child(
+                                button("reload", i18n.text(Message::Reload), true, theme).on_click(
+                                    cx.listener(|this, _, _, cx| this.discard_and_reload(cx)),
+                                ),
+                            )
+                            .child(
+                                button("ignore", i18n.text(Message::Ignore), false, theme)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.ignore_external_change(cx)
+                                    })),
+                            ),
                     )
                 },
             )
