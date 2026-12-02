@@ -341,11 +341,14 @@ impl Render for IconTooltip {
                         .child(description),
                 )
             });
+        let target = self.anchor.get().map(|anchor| anchor.get());
         #[cfg(test)]
         let content = div().relative().child(content).child(
             canvas(
-                |bounds, _, _| tests::TOOLTIP_BOUNDS.set(Some(bounds)),
-                |_, (), _, _| {},
+                |_, _, _| (),
+                move |bounds, (), _, _| {
+                    tests::TOOLTIP_BOUNDS.set(target.map(|target| (target, bounds)));
+                },
             )
             .absolute()
             .top_0()
@@ -356,28 +359,36 @@ impl Render for IconTooltip {
         anchored()
             .anchor(Anchor::TopCenter)
             .offset(point(px(0.), px(4.)))
-            .when_some(self.anchor.get(), |tooltip, target| {
-                tooltip
-                    .attach(target.get(), Anchor::BottomCenter)
-                    .child(content)
+            .when_some(target, |tooltip, target| {
+                tooltip.attach(target, Anchor::BottomCenter).child(content)
             })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, time::Duration};
+    use std::{
+        cell::RefCell,
+        time::{Duration, Instant},
+    };
 
     use gpui::{
-        App, AppContext, MouseMoveEvent, PlatformInput, Point, WindowBounds, WindowOptions, size,
+        App, AppContext, AsyncWindowContext, MouseMoveEvent, PlatformInput, Point, WindowBounds,
+        WindowOptions, size,
     };
 
     use super::*;
     use crate::Themes;
 
+    type TooltipBounds = (Bounds<Pixels>, Bounds<Pixels>);
+
     thread_local! {
-        pub(super) static TOOLTIP_BOUNDS: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+        pub(super) static TOOLTIP_BOUNDS: Cell<Option<TooltipBounds>> = const { Cell::new(None) };
     }
+
+    const BUTTON_LEFT: Pixels = px(160.);
+    const TOP_BUTTON_TOP: Pixels = px(50.);
+    const BOTTOM_BUTTON_BOTTOM: Pixels = px(8.);
 
     struct Controls(Palette);
 
@@ -390,8 +401,8 @@ mod tests {
                     Icon::Copy
                         .button("copy", "Copy code", false, false, self.0)
                         .absolute()
-                        .left(px(160.))
-                        .top(px(50.)),
+                        .left(BUTTON_LEFT)
+                        .top(TOP_BUTTON_TOP),
                 )
                 .child(
                     Icon::Copy
@@ -404,8 +415,8 @@ mod tests {
                             self.0,
                         )
                         .absolute()
-                        .left(px(160.))
-                        .bottom(px(8.)),
+                        .left(BUTTON_LEFT)
+                        .bottom(BOTTOM_BUTTON_BOTTOM),
                 )
         }
     }
@@ -420,12 +431,43 @@ mod tests {
         );
     }
 
+    async fn wait_for_tooltip(
+        position: Point<Pixels>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<TooltipBounds, String> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let painted = cx
+                .update(|window, cx| {
+                    // Draw with the synthetic pointer position before the compositor can replace it.
+                    move_pointer(position, window, cx);
+                    TOOLTIP_BOUNDS.set(None);
+                    window.draw(cx).clear(cx);
+                    TOOLTIP_BOUNDS
+                        .take()
+                        .filter(|(control, _)| control.contains(&position))
+                })
+                .map_err(|error| error.to_string())?;
+            if let Some(bounds) = painted {
+                return Ok(bounds);
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+        Err(format!(
+            "no tooltip was painted for the control at {position:?}"
+        ))
+    }
+
     #[test]
     #[ignore = "requires a native display server"]
     fn tooltips_center_on_controls_and_flip_at_the_bottom_edge()
     -> Result<(), Box<dyn std::error::Error>> {
         let themes = Themes::load()?;
-        let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+        let outcome = Rc::new(RefCell::new(Err(
+            "the window did not finish drawing".to_owned()
+        )));
         let finished = outcome.clone();
         let app = gpui_platform::application().with_assets(IconAssets);
         app.run(move |cx| {
@@ -437,57 +479,42 @@ mod tests {
                 },
                 move |_, cx| cx.new(|_| Controls(themes.dark)),
             ) else {
-                *finished.borrow_mut() = Err("GPUI could not open the test window");
+                *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
                 cx.quit();
                 return;
             };
             let _ = handle.update(cx, move |_, window, _| {
                 window.on_next_frame(move |window, _| {
                     window.on_next_frame(move |window, cx| {
-                        let inset = window.client_inset().unwrap_or_default();
-                        let x = inset + px(160.);
-                        let top = inset + px(50.);
-                        let bottom = window.viewport_size().height - inset - px(8.);
-                        let button_size = rems(1.625).to_pixels(window.rem_size());
-                        let center_x = x + button_size / 2.;
-                        TOOLTIP_BOUNDS.set(None);
-                        move_pointer(point(x + px(3.), top + px(3.)), window, cx);
+                        let x = BUTTON_LEFT + px(3.);
+                        let top = TOP_BUTTON_TOP + px(3.);
+                        let bottom = window.viewport_size().height - BOTTOM_BUTTON_BOTTOM - px(3.);
                         window.spawn(cx, async move |cx| {
-                            cx.background_executor().timer(Duration::from_millis(650)).await;
-                            let advance = cx.update(|window, cx| {
-                                let positioned = TOOLTIP_BOUNDS.take().is_some_and(|bounds| {
-                                    (bounds.center().x - center_x).abs() <= px(1.)
-                                        && (bounds.top() - (top + button_size + px(4.))).abs() <= px(1.)
-                                });
-                                if positioned {
-                                    move_pointer(point(x + px(3.), (top + bottom) / 2.), window, cx);
-                                } else {
-                                    *finished.borrow_mut() = Err("the tooltip was not centered beneath the first control");
-                                    cx.quit();
+                            let result = async {
+                                for (position, above) in [
+                                    (point(x, top), false),
+                                    (point(x, bottom), true),
+                                ] {
+                                    let (control, tooltip) = wait_for_tooltip(position, cx).await?;
+                                    let gap = if above {
+                                        control.top() - tooltip.bottom()
+                                    } else {
+                                        tooltip.top() - control.bottom()
+                                    };
+                                    if (tooltip.center().x - control.center().x).abs() > px(1.)
+                                        || (gap - px(4.)).abs() > px(1.)
+                                    {
+                                        let side = if above { "above" } else { "below" };
+                                        return Err(format!(
+                                            "expected a centered tooltip four pixels {side} the control, got {tooltip:?} for {control:?}"
+                                        ));
+                                    }
                                 }
-                                positioned
-                            });
-                            if !matches!(advance, Ok(true)) {
-                                return;
+                                Ok(())
                             }
-                            cx.background_executor().timer(Duration::from_millis(100)).await;
-                            let _ = cx.update(|window, cx| {
-                                TOOLTIP_BOUNDS.set(None);
-                                move_pointer(point(x + px(3.), bottom - px(3.)), window, cx);
-                            });
-                            cx.background_executor().timer(Duration::from_millis(650)).await;
-                            let _ = cx.update(|_, cx| {
-                                let positioned = TOOLTIP_BOUNDS.take().is_some_and(|bounds| {
-                                    (bounds.center().x - center_x).abs() <= px(1.)
-                                        && (bounds.bottom() - (bottom - button_size - px(4.))).abs() <= px(1.)
-                                });
-                                *finished.borrow_mut() = if positioned {
-                                    Ok(())
-                                } else {
-                                    Err("the tooltip did not flip above the bottom control")
-                                };
-                                cx.quit();
-                            });
+                            .await;
+                            *finished.borrow_mut() = result;
+                            let _ = cx.update(|_, cx| cx.quit());
                         }).detach();
                     });
                 });
