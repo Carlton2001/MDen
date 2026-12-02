@@ -7,6 +7,7 @@
 
 ## Interface
 
+- Embarquer Inter pour l’interface et le texte Markdown rendu, et JetBrains Mono pour le code et l’édition de la source. Conserver leurs licences dans les distributions.
 - Utiliser `BAR_HEIGHT` (2,25 rem) pour la barre de titre, la barre d’état, les onglets et leur barre, ainsi que la barre Markdown. Utiliser `Icon::bar_button` pour leurs commandes pleine hauteur à icônes de 1 rem.
 - Utiliser les SVG officiels de [Lucide](https://lucide.dev/icons/) pour les icônes de l’application. Les stocker dans `assets/icons/lucide/` et les déclarer dans `crates/mden-ui/src/icons.rs`.
 - Donner une infobulle aux commandes affichées uniquement sous forme d’icône et conserver la licence Lucide dans les distributions.

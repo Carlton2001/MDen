@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
-    theme::Palette,
+    theme::{INTERFACE_FONT, Palette},
 };
 
 /// Built-in SVGs used by the GPUI renderer.
@@ -308,6 +308,7 @@ impl Render for IconTooltip {
             .border(RULE_WIDTH)
             .border_color(rgb(self.theme.border))
             .bg(rgb(self.theme.surface))
+            .font_family(INTERFACE_FONT)
             .text_color(rgb(self.theme.foreground))
             .flex()
             .flex_col()

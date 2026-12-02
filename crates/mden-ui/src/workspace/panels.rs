@@ -15,6 +15,7 @@ use crate::{
     reader::{SPLIT_COLUMN_WIDTH, reader, reading_column_width},
     scroll,
     scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
+    theme::INTERFACE_FONT,
 };
 
 use super::{
@@ -916,6 +917,7 @@ impl Render for Workspace {
             .flex_col()
             .track_focus(&self.focus)
             .bg(rgb(theme.background))
+            .font_family(INTERFACE_FONT)
             .text_color(rgb(theme.foreground))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;

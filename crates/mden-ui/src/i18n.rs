@@ -157,7 +157,7 @@ messages! {
     SaveSessionFailed => "save-session-failed",
     LoadSessionFailed => "load-session-failed",
     LoadConfigurationFailed => "load-configuration-failed",
-    LoadCodeFontFailed => "load-code-font-failed",
+    LoadFontsFailed => "load-fonts-failed",
     OpenDialogFailed => "open-dialog-failed",
     OpenFailed => "open-failed",
     ReadFolderFailed => "read-folder-failed",

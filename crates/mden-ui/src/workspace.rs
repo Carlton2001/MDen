@@ -370,10 +370,9 @@ impl Workspace {
                 Some(Notice::error(Message::LoadConfigurationFailed, error)),
             ),
         };
-        #[cfg(not(target_os = "windows"))]
-        let error = error.or(crate::theme::load_code_font(cx)
+        let error = error.or(crate::theme::load_fonts(cx)
             .err()
-            .map(|error| Notice::error(Message::LoadCodeFontFailed, error)));
+            .map(|error| Notice::error(Message::LoadFontsFailed, error)));
         let tab = Tab::new(
             document.unwrap_or_else(|| Document::new("", None)),
             themes.dark,

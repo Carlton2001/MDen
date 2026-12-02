@@ -12,7 +12,7 @@ use crate::{
     i18n::{I18n, Message},
     icons::{Icon, attach_tooltip},
     scrollbar::{Axis, ScrollTarget, scrollbar},
-    theme::Palette,
+    theme::{INTERFACE_FONT, Palette},
 };
 
 use super::{Close, Workspace};
@@ -68,6 +68,7 @@ impl Render for TabPreview {
             .border(RULE_WIDTH)
             .border_color(rgb(self.theme.accent))
             .bg(rgb(self.theme.surface))
+            .font_family(INTERFACE_FONT)
             .text_color(rgb(self.theme.foreground))
             .text_size(LABEL_SIZE)
             .shadow_md()
@@ -652,7 +653,7 @@ impl Workspace {
     pub(super) fn fit_tab_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         let rem = window.rem_size();
         let i18n = I18n::get(cx);
-        let font = window.text_style().font();
+        let font = gpui::font(INTERFACE_FONT);
         let width = self
             .tabs
             .iter()

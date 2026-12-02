@@ -257,7 +257,6 @@ fn render_block(
             .border(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .bg(rgb(theme.surface))
-            .font_family(MONOSPACE)
             .text_sm()
             .px_4()
             .py_3()
@@ -288,7 +287,11 @@ fn render_block(
                             }),
                     ),
             )
-            .child(StyledText::new(content).with_highlights(highlights))
+            .child(
+                div()
+                    .font_family(MONOSPACE)
+                    .child(StyledText::new(content).with_highlights(highlights)),
+            )
             .into_any_element();
     }
     if block.kind == BlockKind::Table {

@@ -24,6 +24,7 @@ mden/
 ├── Cargo.toml                  # Workspace manifest, shared dependencies, release profile
 ├── SPECS.md                    # This specification
 ├── assets/
+│   ├── fonts/                  # Embedded application fonts and their licenses
 │   ├── icons/                  # SVG vector icons (UI chrome, callouts, app icon)
 │   └── themes/                 # Built-in TOML themes (dark.toml, light.toml, sepia.toml)
 └── crates/
@@ -147,6 +148,7 @@ Users switch modes instantly via status bar buttons or keyboard shortcuts (`Ctrl
 The **Visual Editing** status control is labeled **Édition visuelle** in French. Its tooltip explains that clicking a block opens its Markdown for editing while the surrounding document stays formatted. The command palette uses **Switch to Visual Editing** or **Passer en édition visuelle**.
 
 ### 5.2 Workspace Chrome
+* **Typography.** Embed Inter and JetBrains Mono in the executable and register them with GPUI on startup on Windows and Linux. Use Inter for interface text and rendered Markdown prose. Use JetBrains Mono for Markdown source, inline code, fenced code blocks, and front matter. Include both SIL Open Font Licenses in the Linux and Windows packages.
 * **Icons.** Use the [Lucide 0.468.0 SVGs](https://github.com/lucide-icons/lucide/tree/0.468.0/icons) for the status bar, sidebar, tab bar, window controls drawn by Mden, and editor toolbar. Embed them through the GPUI asset source. Icon-only commands have tooltips, and the Linux and Windows packages include the Lucide license.
   * Center tooltips horizontally beneath their controls with a four-pixel gap. Place them above the control when space below is insufficient and keep them within the window. Show the shortcut in muted text to the right of the command label when available.
   * Use the default pointer for controls, the text cursor for editing, and resize cursors for dividers.

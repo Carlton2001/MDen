@@ -17,7 +17,7 @@ use crate::{
     scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
     syntax::Syntax,
     table,
-    theme::{MONOSPACE, Palette},
+    theme::{INTERFACE_FONT, MONOSPACE, Palette},
 };
 
 mod completion;
@@ -734,13 +734,13 @@ impl SourceEditor {
         let text = std::borrow::Cow::from(rope.line(line));
         let text = text.trim_end_matches(['\r', '\n']);
         let segment = self.wraps.segment(line, row, text.len());
-        let current = Self::shape(&text[segment.clone()], self.theme.foreground, window);
+        let current = self.shape(&text[segment.clone()], self.theme.foreground, window);
         let x = current.x_for_index(offset.saturating_sub(segment.start).min(segment.len()));
         let line = self.wraps.line_for_row(target);
         let text = std::borrow::Cow::from(rope.line(line));
         let text = text.trim_end_matches(['\r', '\n']);
         let segment = self.wraps.segment(line, target, text.len());
-        let target = Self::shape(&text[segment.clone()], self.theme.foreground, window);
+        let target = self.shape(&text[segment.clone()], self.theme.foreground, window);
         let offset = target.closest_index_for_x(x);
         Some((
             rope.line_to_byte(line) + segment.start + offset,
@@ -762,10 +762,15 @@ impl SourceEditor {
         ))
     }
 
-    fn shape(value: &str, color: u32, window: &Window) -> ShapedLine {
+    fn shape(&self, value: &str, color: u32, window: &Window) -> ShapedLine {
+        let family = if self.query {
+            INTERFACE_FONT
+        } else {
+            MONOSPACE
+        };
         let run = TextRun {
             len: value.len(),
-            font: gpui::font(MONOSPACE),
+            font: gpui::font(family),
             color: rgb(color).into(),
             background_color: None,
             underline: None,
@@ -845,9 +850,9 @@ impl SourceEditor {
                     offset: offset + segment.start,
                     origin: point(bounds.left() + gutter, origin + line_height * row),
                     ends_at_wrap: segment.end < text.len(),
-                    content: Self::shape(&text[segment], color, window),
+                    content: self.shape(&text[segment], color, window),
                     line_number: (row == start).then(|| {
-                        Self::shape(&(number + 1).to_string(), self.theme.line_number, window)
+                        self.shape(&(number + 1).to_string(), self.theme.line_number, window)
                     }),
                 });
             }
@@ -894,7 +899,7 @@ impl SourceEditor {
             let offset = rope.line_to_byte(row);
             let text = rope.line(row).to_string();
             let text = text.trim_end_matches(['\r', '\n']);
-            let content = Self::shape(text, self.line_color(offset), window);
+            let content = self.shape(text, self.line_color(offset), window);
             if (offset..=offset + text.len()).contains(&self.caret) {
                 let caret_x = content.x_for_index(self.caret - offset);
                 inline_scroll_x =

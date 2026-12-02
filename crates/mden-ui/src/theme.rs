@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -34,29 +36,28 @@ impl Themes {
     }
 }
 
-pub(crate) const MONOSPACE: &str = if cfg!(target_os = "windows") {
-    "Consolas"
-} else {
-    "Source Code Pro"
-};
+pub(crate) const INTERFACE_FONT: &str = "Inter";
+pub(crate) const MONOSPACE: &str = "JetBrains Mono";
 
-#[cfg(not(target_os = "windows"))]
-pub(crate) fn load_code_font(cx: &mut gpui::App) -> gpui::Result<()> {
-    use std::borrow::Cow;
+pub(crate) fn load_fonts(cx: &mut gpui::App) -> gpui::Result<()> {
+    struct FontsLoaded;
+    impl gpui::Global for FontsLoaded {}
 
-    struct CodeFontLoaded;
-    impl gpui::Global for CodeFontLoaded {}
-
-    if !cx.has_global::<CodeFontLoaded>() {
-        let faces: [&[u8]; 4] = [
-            include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-Regular.otf"),
-            include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-It.otf"),
-            include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-Semibold.otf"),
-            include_bytes!("../../../assets/fonts/source-code-pro/SourceCodePro-SemiboldIt.otf"),
+    if !cx.has_global::<FontsLoaded>() {
+        let faces: &[&[u8]] = &[
+            include_bytes!("../../../assets/fonts/inter/Inter-Regular.ttf"),
+            include_bytes!("../../../assets/fonts/inter/Inter-Italic.ttf"),
+            // GPUI's Linux text system only uses the default instance of each variable font.
+            #[cfg(target_os = "linux")]
+            include_bytes!("../../../assets/fonts/inter/Inter-Medium.ttf"),
+            #[cfg(target_os = "linux")]
+            include_bytes!("../../../assets/fonts/inter/Inter-SemiBold.ttf"),
+            include_bytes!("../../../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"),
+            include_bytes!("../../../assets/fonts/jetbrains-mono/JetBrainsMono-Italic.ttf"),
         ];
         cx.text_system()
-            .add_fonts(faces.into_iter().map(Cow::Borrowed).collect())?;
-        cx.set_global(CodeFontLoaded);
+            .add_fonts(faces.iter().copied().map(Cow::Borrowed).collect())?;
+        cx.set_global(FontsLoaded);
     }
     Ok(())
 }

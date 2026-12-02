@@ -1185,7 +1185,15 @@ fn live_preview_uses_the_rendered_targets_and_document_history()
                         let right = crate::reader::paint_probe::hit(start + code.len())
                             .ok_or("text after inline code did not paint")?;
                         let text_system = window.text_system();
-                        let font = text_system.resolve_font(&gpui::font(crate::theme::MONOSPACE));
+                        let interface = gpui::font(crate::theme::INTERFACE_FONT);
+                        let code = gpui::font(crate::theme::MONOSPACE);
+                        for requested in [&interface, &code] {
+                            let id = text_system.resolve_font(requested);
+                            if text_system.get_font_for_id(id).as_ref() != Some(requested) {
+                                return Err(format!("{} did not load", requested.family));
+                            }
+                        }
+                        let font = text_system.resolve_font(&code);
                         let narrow = text_system.layout_width(font, window.rem_size(), 'i');
                         let wide = text_system.layout_width(font, window.rem_size(), 'W');
                         if narrow <= px(0.) || (narrow - wide).abs() > px(0.01)
