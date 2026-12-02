@@ -1021,7 +1021,7 @@ impl Render for SourceEditor {
                 live.syntax.clone(),
                 self.theme,
                 self.focus.is_focused(window),
-                (!live.full_width).then(|| reader::reading_column_width(window)),
+                (!live.full_width).then_some(reader::READING_COLUMN_WIDTH),
             )
             .into_any_element()
         } else {

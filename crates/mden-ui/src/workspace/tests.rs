@@ -178,13 +178,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                     let column = painted_column();
                     let pane_width = window.viewport_size().width;
                     let rem_size = window.rem_size();
-                    let text_system = window.text_system();
-                    let default_width = if cfg!(target_os = "windows") {
-                        rems(42.5).to_pixels(rem_size)
-                    } else {
-                        let prose = text_system.resolve_font(&gpui::Font::default());
-                        text_system.layout_width(prose, rem_size, '0') * 76. + rem_size * 3.
-                    };
+                    let default_width = rems(60.).to_pixels(rem_size);
                     let restored = root.update(
                         cx,
                         |workspace, cx| -> Result<(), Box<dyn std::error::Error>> {
@@ -288,7 +282,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                                     let column = painted_column();
                                     let pane = root.read(cx).active().reader.viewport_bounds();
                                     let width = pane.size.width.min(
-                                        crate::reader::SPLIT_COLUMN_WIDTH
+                                        crate::reader::READING_COLUMN_WIDTH
                                             .to_pixels(window.rem_size()),
                                     );
                                     *finished.borrow_mut() = if (column.size.width - width).abs()

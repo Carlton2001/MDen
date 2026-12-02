@@ -139,10 +139,12 @@ Users switch modes instantly via status bar buttons or keyboard shortcuts (`Ctrl
 
 | Shortcut | Mode | Behavior |
 | :--- | :--- | :--- |
-| `Ctrl+1` | **Reader** | Centered typographic column (default max-width `76ch`, configurable), zero editing chrome. |
+| `Ctrl+1` | **Reader** | Centered reading column, zero editing chrome. |
 | `Ctrl+2` | **Source** | Raw Markdown editor with optional muted line numbers, active line highlight, soft wrap, and syntax coloring. |
 | `Ctrl+3` | **Split** | Side-by-side `Source` (left by default) and `Reader` (right by default) with **AST-anchored bidirectional scroll sync** (interpolating scroll offset via matching `BlockNode.line_range` rather than naive percentage). |
 | `Ctrl+4` | **Live Preview (WYSIWYM)** | Renders the document as formatted blocks; when the caret enters a `BlockNode` (or inline span), that specific element reveals its raw Markdown delimiters (`#`, `**`, `` ` ``, `[text](url)`) in-place for editing without shifting surrounding blocks. |
+
+Reader, Split, and Live Preview center the rendered content in a column up to 60 rem wide, including side padding. The **Full width** status-bar control lets the column fill the available pane.
 
 ### 5.2 Workspace Chrome
 * **Icons.** Use the [Lucide 0.468.0 SVGs](https://github.com/lucide-icons/lucide/tree/0.468.0/icons) for the status bar, sidebar, tab bar, window controls drawn by Mden, and editor toolbar. Embed them through the GPUI asset source. Icon-only commands have tooltips, and the Linux and Windows packages include the Lucide license.
@@ -213,7 +215,6 @@ assets_dir = "assets"
 font_family = "Inter"
 font_size = 16.0
 line_height = 1.65
-max_width_chars = 76
 ```
 
 ---

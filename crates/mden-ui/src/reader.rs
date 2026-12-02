@@ -24,26 +24,9 @@ use crate::{
 
 mod html_image;
 
-pub(crate) const SPLIT_COLUMN_WIDTH: Rems = rems(60.);
-const READING_COLUMN_WIDTH: Rems = rems(42.5);
+pub(crate) const READING_COLUMN_WIDTH: Rems = rems(60.);
 const COLUMN_PADDING: Rems = rems(1.5);
 const READING_FONT_SIZE: Rems = rems(1.);
-
-pub(crate) fn reading_column_width(window: &Window) -> Rems {
-    if cfg!(target_os = "windows") {
-        return READING_COLUMN_WIDTH;
-    }
-
-    let rem_size = window.rem_size();
-    let text_system = window.text_system();
-    let font = text_system.resolve_font(&gpui::Font::default());
-    let digit = text_system.layout_width(font, READING_FONT_SIZE.to_pixels(rem_size), '0');
-    if digit > Pixels::ZERO {
-        rems(digit / rem_size * 76.) + COLUMN_PADDING * 2.
-    } else {
-        READING_COLUMN_WIDTH
-    }
-}
 
 pub(crate) fn reader(
     editor: gpui::Entity<SourceEditor>,

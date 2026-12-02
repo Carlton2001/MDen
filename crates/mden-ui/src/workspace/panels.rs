@@ -11,7 +11,7 @@ use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
     files::fuzzy_score,
     icons::Icon,
-    reader::{SPLIT_COLUMN_WIDTH, reader, reading_column_width},
+    reader::{READING_COLUMN_WIDTH, reader},
     scroll,
     scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
 };
@@ -550,25 +550,14 @@ impl Workspace {
             )
     }
 
-    fn reader_panel(
-        &self,
-        id: EntityId,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn reader_panel(&self, id: EntityId, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.active();
         let weak = cx.weak_entity();
         let scroll_owner = weak.clone();
         let on_scroll = Rc::new(move |cx: &mut gpui::App| {
             let _ = scroll_owner.update(cx, |workspace, cx| workspace.reader_scrolled(id, cx));
         });
-        let width_limit = (!self.full_width).then(|| {
-            if self.mode == Mode::Split {
-                SPLIT_COLUMN_WIDTH
-            } else {
-                reading_column_width(window)
-            }
-        });
+        let width_limit = (!self.full_width).then_some(READING_COLUMN_WIDTH);
         div()
             .relative()
             .size_full()
@@ -609,16 +598,14 @@ impl Workspace {
             })
     }
 
-    fn body(&self, empty: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn body(&self, empty: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.palette();
         match (self.mode, empty) {
             (Mode::Source, _) => self.source_panel(cx).into_any_element(),
             (Mode::LivePreview, _) => self.active().editor.clone().into_any_element(),
             (Mode::Split, _) => {
                 let source = self.source_panel(cx).into_any_element();
-                let reader = self
-                    .reader_panel(self.active().id(), window, cx)
-                    .into_any_element();
+                let reader = self.reader_panel(self.active().id(), cx).into_any_element();
                 let (left, right) = if self.split_reversed {
                     (reader, source)
                 } else {
@@ -652,9 +639,7 @@ impl Workspace {
                     })
                     .into_any_element()
             }
-            (Mode::Reader, false) => self
-                .reader_panel(self.active().id(), window, cx)
-                .into_any_element(),
+            (Mode::Reader, false) => self.reader_panel(self.active().id(), cx).into_any_element(),
             (Mode::Reader, true) => div()
                 .size_full()
                 .flex()
@@ -1020,7 +1005,7 @@ impl Render for Workspace {
                                     .min_w_0()
                                     .h_full()
                                     .overflow_hidden()
-                                    .child(self.body(empty, window, cx)),
+                                    .child(self.body(empty, cx)),
                             )
                             .when(self.vertical_tabs, |pane| {
                                 pane.child(Divider {
