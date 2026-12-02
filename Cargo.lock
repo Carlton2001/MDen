@@ -3350,6 +3350,7 @@ dependencies = [
  "mden-export",
  "percent-encoding",
  "pulldown-cmark",
+ "quick-xml 0.42.0",
  "serde",
  "sys-locale",
  "tempfile",

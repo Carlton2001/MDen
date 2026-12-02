@@ -111,7 +111,7 @@ pub struct BlockNode {
 
 1. **CommonMark with selected GFM extensions.**
    * Support CommonMark headings (`H1`–`H6`), emphasis, strong emphasis, inline code, delimited autolinks, and reference links. Enable GFM strikethrough (`~~`), tables, task lists, and [extended autolinks](https://github.github.com/gfm/#autolinks-extension) for bare URLs and email addresses. If the parser lacks extended autolinks, add support that preserves their source byte ranges.
-   * Enable footnotes (`[^1]`) as a separate extension. Display raw HTML as literal text in Reader, Visual Editing, and exports. Recognize the page-break marker below before applying that rule.
+   * Enable footnotes (`[^1]`) as a separate extension. In Reader (including Split) and Visual Editing, render standalone local `<img>` blocks, optionally wrapped in `<p align="center">` or `<p align="right">`. Resolve the image path relative to the document, honor pixel and percentage widths within the reading column, preserve the aspect ratio, and show `alt` text if loading fails. Display other raw HTML as literal text and use literal HTML in exports. Recognize the page-break marker below before applying that rule.
    * **Interactive Task Lists:** Display rounded checkboxes in place of list markers. Checked boxes use the accent color and a Lucide check mark. Clicking a rendered `- [ ]` / `- [x]` checkbox mutates the exact `[ ]` $\leftrightarrow$ `[x]` byte in `Document::rope` without disrupting cursor focus or scroll position.
    * **List continuation:** In Source (including the Code pane in Split) and Visual Editing, `Enter` on a list marker's line adds the next item at the same indentation. It increments ordered markers, repeats bullets, and starts tasks unchecked. On an empty item, `Enter` removes its marker. `Shift+Enter` inserts a plain line break.
    * **Markdown completion:** In Source (including the Code pane in Split) and Visual Editing, pair `**`, `~~`, single backticks, square brackets, and link destination parentheses as they are typed. Typing a generated closer advances over it. `Backspace` removes an empty pair. Continue typing asterisks, tildes, or backticks inside an empty pair to produce a literal run for thematic breaks and fences.
@@ -140,12 +140,14 @@ Users switch modes instantly via status bar buttons or keyboard shortcuts (`Ctrl
 
 | Shortcut | Mode | Behavior |
 | :--- | :--- | :--- |
-| `Ctrl+1` | **Reader** | Centered typographic column (default max-width `76ch`, configurable), zero editing chrome. |
+| `Ctrl+1` | **Reader** | Centered reading column, zero editing chrome. |
 | `Ctrl+2` | **Source** | Raw Markdown editor with optional muted line numbers, active line highlight, soft wrap, and syntax coloring. |
 | `Ctrl+3` | **Split** | Side-by-side `Source` (left by default) and `Reader` (right by default) with **AST-anchored bidirectional scroll sync** (interpolating scroll offset via matching `BlockNode.line_range` rather than naive percentage). |
 | `Ctrl+4` | **Visual Editing (WYSIWYM)** | Renders the document as formatted blocks; when the caret enters a `BlockNode` (or inline span), that specific element reveals its raw Markdown delimiters (`#`, `**`, `` ` ``, `[text](url)`) in-place for editing without shifting surrounding blocks. |
 
 The **Visual Editing** status control is labeled **Édition visuelle** in French. Its tooltip explains that clicking a block opens its Markdown for editing while the surrounding document stays formatted. The command palette uses **Switch to Visual Editing** or **Passer en édition visuelle**.
+
+Reader, Split, and Visual Editing center the rendered content in a column up to 60 rem wide, including side padding. The **Full width** status-bar control lets the column fill the available pane.
 
 ### 5.2 Workspace Chrome
 * **Typography.** Embed Inter and JetBrains Mono in the executable and register them with GPUI on startup on Windows and Linux. Use Inter for interface text and rendered Markdown prose. Use JetBrains Mono for Markdown source, inline code, fenced code blocks, and front matter. Include both SIL Open Font Licenses in the Linux and Windows packages.
@@ -162,7 +164,7 @@ The **Visual Editing** status control is labeled **Édition visuelle** in French
   * The **Tab position** dropdown offers **Top**, **Left**, **Right**, and **Bottom**. Apply the choice immediately and restore it with the session. Restore older sessions with vertical tabs on the left.
   * Tab and Shift+Tab move between controls. Enter or Space opens a dropdown, the arrow keys move the highlight, and Enter or Space confirms. Escape first closes the dropdown, then dismisses the settings menu.
   * The interface uses embedded Fluent catalogs. English messages fall back to French if a translation is missing. Markdown contents are independent of the interface language.
-* **Document tabs.** Place tabs and their dirty indicators below the title bar by default. In the bottom position, place the tab strip below the active document’s status bar. In either horizontal strip, **New tab** directly follows the last tab. Each scroll arrow appears when there is more content in its direction.
+* **Document tabs.** Place tabs and their dirty indicators below the title bar by default. In the bottom position, place the tab strip below the active document’s status bar. Use the theme’s muted text color for inactive tab titles in both orientations. In either horizontal strip, **New tab** directly follows the last tab. Each scroll arrow appears when there is more content in its direction.
   * Show the welcome page at startup with no document and in every new tab opened with **New tab** or `Ctrl+N`. From the welcome page, **New document** starts editing in the current tab. Opening a file uses the current welcome tab or selects an existing tab for that file. Opening a folder shows its Files sidebar.
   * List up to eight recently opened files and eight explicitly opened folders on the welcome page, newest first. Selecting an entry opens it in MDen and moves it to the top of its list. The session saves the lists and restores welcome tabs.
   * Drag a tab to reorder it in either orientation. A preview follows the pointer, other tabs slide aside at the destination, and holding the pointer at a scroll edge reveals additional tabs. Releasing outside the strip cancels the reorder. Keep the active tab selected and restore the order with the session.
@@ -227,7 +229,6 @@ assets_dir = "assets"
 font_family = "Inter"
 font_size = 16.0
 line_height = 1.65
-max_width_chars = 76
 ```
 
 ---
@@ -247,7 +248,7 @@ Execute milestones sequentially. Do not proceed to the next milestone until all 
 * Build virtualized `Reader` view (headings, paragraphs, lists, blockquotes, callouts, images, `tree-sitter` code blocks) and `Source` view (cursor movement, selection, copy/paste, keyboard shortcuts).
 * **Verification.** Run `cargo check --workspace` on Windows 11 and Linux. Inspect the resolved Linux Cargo features to ensure GPUI builds with Wayland alone, then launch in a native Wayland session. Measure startup, peak memory, scrolling, typing, and binary size against §1 using the standard and large-file corpus as specified there.
 * Verify on Windows 11 and native Wayland that the title bar moves the window from the app label and empty space, the system buttons remain clickable, and double-click maximizes or restores where supported. Repeat at minimum window width.
-* Verify that changing a distant link reference updates the rendered block, raw HTML is displayed as text, and `Ctrl+B` applies bold to the current editor selection.
+* Verify that changing a distant link reference updates the rendered block, that supported local HTML images render and other raw HTML appears as text, and that `Ctrl+B` applies bold to the current editor selection.
 
 ### Milestone 3 — Split View, AST Scroll Sync & Workspace Navigation
 * Implement `Split` view with bidirectional scroll sync mapped via `BlockNode.line_range`.

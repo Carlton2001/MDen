@@ -23,26 +23,11 @@ use crate::{
     theme::{MONOSPACE, Palette},
 };
 
-pub(crate) const SPLIT_COLUMN_WIDTH: Rems = rems(60.);
-const READING_COLUMN_WIDTH: Rems = rems(42.5);
+mod html_image;
+
+pub(crate) const READING_COLUMN_WIDTH: Rems = rems(60.);
 const COLUMN_PADDING: Rems = rems(1.5);
 const READING_FONT_SIZE: Rems = rems(1.);
-
-pub(crate) fn reading_column_width(window: &Window) -> Rems {
-    if cfg!(target_os = "windows") {
-        return READING_COLUMN_WIDTH;
-    }
-
-    let rem_size = window.rem_size();
-    let text_system = window.text_system();
-    let font = text_system.resolve_font(&gpui::Font::default());
-    let digit = text_system.layout_width(font, READING_FONT_SIZE.to_pixels(rem_size), '0');
-    if digit > Pixels::ZERO {
-        rems(digit / rem_size * 76.) + COLUMN_PADDING * 2.
-    } else {
-        READING_COLUMN_WIDTH
-    }
-}
 
 pub(crate) fn reader(
     editor: gpui::Entity<SourceEditor>,
@@ -225,6 +210,11 @@ fn render_block(
     syntax: &Syntax,
     interaction: &Interaction,
 ) -> AnyElement {
+    if block.kind == BlockKind::HtmlBlock
+        && let Some(image) = html_image::HtmlImage::from_block(block, path)
+    {
+        return image.into_any_element();
+    }
     if matches!(block.kind, BlockKind::ThematicBreak | BlockKind::PageBreak) {
         return div()
             .w_full()
@@ -429,8 +419,7 @@ fn local_image(path: Option<&Path>, destination: &str) -> Option<PathBuf> {
         .ok()?;
     let destination = decoded.as_ref();
     if destination.contains("://")
-        || destination.starts_with("//")
-        || destination.starts_with("\\\\")
+        || destination.starts_with(['/', '\\']) && destination[1..].starts_with(['/', '\\'])
     {
         return None;
     }
