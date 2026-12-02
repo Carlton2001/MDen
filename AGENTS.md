@@ -9,7 +9,8 @@
 
 - Embarquer Inter pour l’interface et le texte Markdown rendu, et JetBrains Mono pour le code et l’édition de la source. Conserver leurs licences dans les distributions.
 - Utiliser `BAR_HEIGHT` (2,25 rem) pour la barre de titre, la barre d’état, les onglets et leur barre, ainsi que la barre Markdown. Utiliser `Icon::bar_button` pour leurs commandes pleine hauteur à icônes de 1 rem.
-- Utiliser les SVG officiels de [Lucide](https://lucide.dev/icons/) pour les icônes de l’application. Les stocker dans `assets/icons/lucide/` et les déclarer dans `crates/mden-ui/src/icons.rs`.
+- Utiliser les SVG officiels de [Lucide](https://lucide.dev/icons/) pour les icônes de commande. Les stocker dans `assets/icons/lucide/` et les déclarer dans `crates/mden-ui/src/icons.rs`.
+- Utiliser le logo MDen pour la barre de titre et les icônes système de l’application. Afficher le logo de la barre de titre à 1,25 rem. Conserver les déclinaisons dans `assets/icons/mden/`.
 - Donner une infobulle aux commandes affichées uniquement sous forme d’icône et conserver la licence Lucide dans les distributions.
 - Ajouter les libellés de l’interface aux catalogues Fluent `locales/fr.ftl` et `locales/en.ftl`, et les résoudre au moment de l’affichage.
 - Utiliser le curseur par défaut pour les commandes, le curseur de texte pour l’éditeur et les curseurs de redimensionnement pour les séparateurs.

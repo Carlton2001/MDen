@@ -35,7 +35,7 @@ pub(super) struct Divider {
 #[derive(Clone, Copy)]
 pub(super) enum DividerPosition {
     Split(f32),
-    Tabs(f32),
+    Tabs { width: f32, right: bool },
 }
 
 impl RenderOnce for Divider {
@@ -47,7 +47,8 @@ impl RenderOnce for Divider {
         } = self;
         let key = match position {
             DividerPosition::Split(_) => "split-divider",
-            DividerPosition::Tabs(_) => "tabs-divider",
+            DividerPosition::Tabs { right: false, .. } => "tabs-left-divider",
+            DividerPosition::Tabs { right: true, .. } => "tabs-right-divider",
         };
         let pointer = window
             .use_keyed_state(key, cx, |_, _| Rc::new(Pointer::default()))
@@ -55,13 +56,19 @@ impl RenderOnce for Divider {
             .clone();
         canvas(
             move |area, window, _| {
-                let width = match position {
-                    DividerPosition::Split(ratio) => area.size.width * ratio,
-                    DividerPosition::Tabs(width) => rems(width)
-                        .to_pixels(window.rem_size())
-                        .min(area.size.width * MAX_TAB_SIDEBAR_FRACTION),
+                let center = match position {
+                    DividerPosition::Split(ratio) => area.left() + area.size.width * ratio,
+                    DividerPosition::Tabs { width, right } => {
+                        let width = rems(width)
+                            .to_pixels(window.rem_size())
+                            .min(area.size.width * MAX_TAB_SIDEBAR_FRACTION);
+                        if right {
+                            area.right() - width
+                        } else {
+                            area.left() + width
+                        }
+                    }
                 };
-                let center = area.left() + width;
                 let hit_width = rems(0.4375).to_pixels(window.rem_size());
                 let bounds = Bounds::new(
                     point(center - hit_width / 2., area.top()),
@@ -112,10 +119,11 @@ impl RenderOnce for Divider {
                                         (left / area.size.width).clamp(minimum, 1. - minimum);
                                     set_ratio(&move_owner, ratio, cx);
                                 }
-                                DividerPosition::Tabs(_) => {
+                                DividerPosition::Tabs { right, .. } => {
                                     let maximum = area.size.width * MAX_TAB_SIDEBAR_FRACTION
                                         / window.rem_size();
-                                    let width = (left / window.rem_size())
+                                    let width = if right { area.size.width - left } else { left };
+                                    let width = (width / window.rem_size())
                                         .clamp(MIN_TAB_SIDEBAR_WIDTH.min(maximum), maximum);
                                     let _ = move_owner.update(cx, |workspace, cx| {
                                         if workspace.tab_sidebar_width != width {
@@ -172,7 +180,7 @@ impl RenderOnce for Divider {
                         pointer.grab.set(None);
                         match position {
                             DividerPosition::Split(_) => set_ratio(&owner, 0.5, cx),
-                            DividerPosition::Tabs(_) => {
+                            DividerPosition::Tabs { .. } => {
                                 let _ = owner.update(cx, |workspace, cx| {
                                     workspace.fit_tab_sidebar(window, cx)
                                 });

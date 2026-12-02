@@ -11,10 +11,11 @@ From the repository root, build an archive for the host architecture.
 sh packaging/linux/package.sh
 ```
 
-The archive in `target/dist` contains the executable, the desktop entry, and
-the MIME metadata for `.md` and `.markdown`. Extract it into an installation
-prefix on the application launcher's path, such as `$HOME/.local` for a per-user
-install. The desktop entry registers Mden as a handler for `text/markdown`.
+The archive in `target/dist` contains the executable, the desktop entry, the
+launcher icons, and the MIME metadata for `.md` and `.markdown`. Extract it into
+an installation prefix on the application launcher's path, such as
+`$HOME/.local` for a per-user install. The desktop entry registers Mden as a
+handler for `text/markdown`.
 
 ```sh
 mkdir -p "$HOME/.local"
@@ -36,3 +37,18 @@ ISCC "/DMdenVersion=$mdenVersion" packaging\windows\mden.iss
 
 The installer in `target\dist` adds a Start menu entry and offers Mden in
 Explorer's **Open with** menu for `.md` and `.markdown` files.
+
+## Application icons
+
+The title bar uses the simplified `assets/icons/mden/mden-titlebar.svg`. The
+Linux launcher uses `assets/MDen-600x600.svg` and a 48 px PNG. The Windows
+executable and installer share `mden.ico`, which contains seven sizes from 16
+to 256 px.
+
+When updating the artwork, regenerate the PNG and ICO with ImageMagick from
+the repository root.
+
+```sh
+magick assets/MDen-600x600.png -filter Lanczos -resize 48x48 -strip PNG32:assets/icons/mden/mden-48.png
+magick assets/MDen-600x600.png -filter Lanczos -strip -define icon:auto-resize=256,128,64,48,32,24,16 assets/icons/mden/mden.ico
+```

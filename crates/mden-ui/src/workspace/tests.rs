@@ -8,7 +8,7 @@ use gpui::{
 use mden_core::BlockKind;
 
 use super::*;
-use crate::dimensions::BAR_HEIGHT;
+use crate::{dimensions::BAR_HEIGHT, i18n::Language};
 
 fn application() -> gpui::Application {
     gpui_platform::application().with_assets(crate::IconAssets)
@@ -205,6 +205,14 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
     }
 
     let themes = Themes::load()?;
+    let choose_right = ["shift-tab", "enter", "down", "down", "enter"]
+        .map(Keystroke::parse)
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    let choose_bottom = ["enter", "down", "enter", "escape"]
+        .map(Keystroke::parse)
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
     let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
     let finished = outcome.clone();
     application().run(move |cx| {
@@ -233,39 +241,72 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
             }
             let selected = workspace.active().id();
             let root = cx.entity();
-            workspace.run_command(export::Command::ToggleVerticalTabs, window, cx);
+            workspace.open_settings(window, cx);
             window.on_next_frame(move |window, _| {
                 window.on_next_frame(move |window, cx| {
-                    if let Err(message) = root.update(cx, |workspace, cx| {
-                        let offset = workspace.tab_scroll.offset();
-                        if workspace.active().id() != selected
-                            || offset.x != px(0.)
-                            || offset.y >= px(0.)
-                            || !tab_is_visible(workspace)
-                        {
-                            return Err("the selected tab was not revealed vertically");
-                        }
-                        workspace.toggle_vertical_tabs(cx);
-                        Ok(())
-                    }) {
-                        *finished.borrow_mut() = Err(message);
-                        cx.quit();
-                        return;
+                    for key in choose_right {
+                        window.dispatch_keystroke(key, cx);
                     }
                     window.on_next_frame(move |window, _| {
-                        window.on_next_frame(move |_, cx| {
-                            let workspace = root.read(cx);
-                            let offset = workspace.tab_scroll.offset();
-                            *finished.borrow_mut() = if workspace.active().id() == selected
-                                && offset.x < px(0.)
-                                && offset.y == px(0.)
-                                && tab_is_visible(workspace)
-                            {
+                        window.on_next_frame(move |window, cx| {
+                            let right = (|| {
+                                let workspace = root.read(cx);
+                                let scroll = &workspace.tab_scroll;
+                                let offset = scroll.offset();
+                                if workspace.tab_position != TabPosition::Right
+                                    || !workspace.settings_open
+                                    || !workspace.tab_position_focus.is_focused(window)
+                                    || scroll.bounds().left() <= window.viewport_size().width / 2.
+                                {
+                                    return Err(
+                                        "the settings dropdown did not move tabs to the right",
+                                    );
+                                }
+                                if workspace.active().id() != selected
+                                    || offset.x != px(0.)
+                                    || offset.y >= px(0.)
+                                    || !tab_is_visible(workspace)
+                                {
+                                    return Err("the selected tab was not revealed vertically");
+                                }
                                 Ok(())
-                            } else {
-                                Err("the selected tab was not revealed horizontally")
-                            };
-                            cx.quit();
+                            })();
+                            if let Err(message) = right {
+                                *finished.borrow_mut() = Err(message);
+                                cx.quit();
+                                return;
+                            }
+                            for key in choose_bottom {
+                                window.dispatch_keystroke(key, cx);
+                            }
+                            window.on_next_frame(move |window, _| {
+                                window.on_next_frame(move |window, cx| {
+                                    let workspace = root.read(cx);
+                                    let scroll = &workspace.tab_scroll;
+                                    let offset = scroll.offset();
+                                    let content_bottom = window.viewport_size().height
+                                        - window.client_inset().unwrap_or_default();
+                                    let bar_height = BAR_HEIGHT.to_pixels(window.rem_size());
+                                    *finished.borrow_mut() = if workspace.tab_position
+                                        != TabPosition::Bottom
+                                        || workspace.settings_open
+                                        || !workspace.focus.is_focused(window)
+                                        || (scroll.bounds().bottom() - content_bottom).abs()
+                                            >= bar_height / 2.
+                                    {
+                                        Err("the tabs were not placed below the status bar")
+                                    } else if workspace.active().id() == selected
+                                        && offset.x < px(0.)
+                                        && offset.y == px(0.)
+                                        && tab_is_visible(workspace)
+                                    {
+                                        Ok(())
+                                    } else {
+                                        Err("the selected tab was not revealed horizontally")
+                                    };
+                                    cx.quit();
+                                });
+                            });
                         });
                     });
                 });
@@ -345,7 +386,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                             workspace.open_path(second.clone(), window, cx);
                             workspace.toggle_full_width(cx);
                             workspace.toggle_theme(cx);
-                            workspace.toggle_vertical_tabs(cx);
+                            workspace.set_tab_position(TabPosition::Right, cx);
                             workspace.split_ratio = 0.63;
                             workspace.show_word_count = true;
                             workspace.sidebar = Sidebar::Outline;
@@ -379,7 +420,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                             }
                             if workspace.dark
                                 || !workspace.full_width
-                                || !workspace.vertical_tabs
+                                || workspace.tab_position != TabPosition::Right
                                 || workspace.split_ratio != 0.63
                                 || !workspace.show_word_count
                                 || workspace.sidebar != Sidebar::Outline
@@ -404,7 +445,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                             {
                                 return Err("the unsaved draft or external change was lost".into());
                             }
-                            workspace.toggle_vertical_tabs(cx);
+                            workspace.set_tab_position(TabPosition::Top, cx);
                             Ok(())
                         },
                     );
@@ -881,7 +922,9 @@ fn the_language_dropdown_switches_and_restores_the_interface_language()
                 };
                 let option = row(6.5);
                 click_at(row(4.375), MouseButton::Left, window, cx);
-                if root.read(cx).language_selection != Some(Language::English) {
+                if root.read(cx).settings_selection
+                    != Some(settings::SettingsChoice::Language(Language::English))
+                {
                     *finished.borrow_mut() =
                         Err("clicking the language row did not open the dropdown".into());
                     cx.quit();
@@ -891,7 +934,7 @@ fn the_language_dropdown_switches_and_restores_the_interface_language()
                     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
                         click_at(option, MouseButton::Left, window, cx);
                         if I18n::get(cx).text(Message::Settings).as_str() != "Réglages"
-                            || root.read(cx).language_selection.is_some()
+                            || root.read(cx).settings_selection.is_some()
                         {
                             return Err(
                                 "selecting Français did not translate and close the dropdown"
@@ -1500,7 +1543,9 @@ fn middle_click_closes_inactive_tabs_in_both_layouts() -> Result<(), Box<dyn std
                         cx.quit();
                         return;
                     }
-                    root.update(cx, Workspace::toggle_vertical_tabs);
+                    root.update(cx, |workspace, cx| {
+                        workspace.set_tab_position(TabPosition::Left, cx)
+                    });
                     window.on_next_frame(move |window, _| {
                         window.on_next_frame(move |window, cx| {
                             *finished.borrow_mut() = check(&root, active, window, cx);
@@ -1720,14 +1765,16 @@ fn tabs_can_be_reordered_and_the_vertical_sidebar_fits_its_labels()
                         cx.quit();
                         return;
                     }
-                    root.update(cx, Workspace::toggle_vertical_tabs);
+                    root.update(cx, |workspace, cx| {
+                        workspace.set_tab_position(TabPosition::Right, cx)
+                    });
                     window.on_next_frame(move |window, _| {
                         window.on_next_frame(move |window, cx| {
                             let workspace = root.read(cx);
                             let from = tab_point(workspace, 1);
                             let to = tab_point(workspace, 0) - gpui::point(Pixels::ZERO, px(10.));
                             let viewport = workspace.tab_scroll.bounds();
-                            let center = gpui::point(viewport.right(), viewport.center().y);
+                            let center = gpui::point(viewport.left(), viewport.center().y);
                             let initial = workspace.tab_sidebar_width;
                             drag(from, to, window, cx);
                             if root.read(cx).tabs[0].id() != first
@@ -1740,7 +1787,7 @@ fn tabs_can_be_reordered_and_the_vertical_sidebar_fits_its_labels()
                             }
                             drag(
                                 center,
-                                center + gpui::point(px(32.), Pixels::ZERO),
+                                center - gpui::point(px(32.), Pixels::ZERO),
                                 window,
                                 cx,
                             );
@@ -1756,7 +1803,7 @@ fn tabs_can_be_reordered_and_the_vertical_sidebar_fits_its_labels()
                                     let expanded = workspace.tab_sidebar_width;
                                     let viewport = workspace.tab_scroll.bounds();
                                     let position =
-                                        gpui::point(viewport.right(), viewport.center().y);
+                                        gpui::point(viewport.left(), viewport.center().y);
                                     window.dispatch_event(
                                         PlatformInput::MouseDown(MouseDownEvent {
                                             position,

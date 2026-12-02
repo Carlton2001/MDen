@@ -3281,6 +3281,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "dunce",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "mden-core",

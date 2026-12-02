@@ -14,7 +14,6 @@ use crate::{
 pub(super) enum Command {
     Mode(Mode),
     Theme,
-    ToggleVerticalTabs,
     ToggleMarkdownToolbar,
     Settings,
     Template(Markdown),
@@ -35,7 +34,6 @@ pub(super) const COMMANDS: &[(Message, Command)] = &[
         Command::Mode(Mode::LivePreview),
     ),
     (Message::ToggleTheme, Command::Theme),
-    (Message::ToggleVerticalTabs, Command::ToggleVerticalTabs),
     (
         Message::ToggleMarkdownToolbar,
         Command::ToggleMarkdownToolbar,
@@ -67,7 +65,6 @@ impl Workspace {
         match command {
             Command::Mode(mode) => self.change_mode(mode, window, cx),
             Command::Theme => self.toggle_theme(cx),
-            Command::ToggleVerticalTabs => self.toggle_vertical_tabs(cx),
             Command::ToggleMarkdownToolbar => self.toggle_markdown_toolbar(window, cx),
             Command::Settings => self.open_settings(window, cx),
             Command::Template(template) => {

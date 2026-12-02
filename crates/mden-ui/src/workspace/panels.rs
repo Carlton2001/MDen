@@ -22,7 +22,7 @@ use crate::{
 use super::{
     Close, CloseDocument, CommandPalette, CreateDocument, LivePreviewMode, Mode, NextTab,
     OpenDocument, OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument,
-    SaveDocumentAs, Sidebar, SourceMode, SplitMode, ToggleSidebar, Workspace, button,
+    SaveDocumentAs, Sidebar, SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace, button,
     export::{COMMANDS, Command},
     split::{Divider, DividerPosition},
 };
@@ -351,7 +351,7 @@ impl Workspace {
             return;
         }
         self.settings_open = false;
-        self.language_selection = None;
+        self.settings_selection = None;
         self.table_grid = None;
         if self.picker != Some(picker) {
             self.query.update(cx, |query, cx| {
@@ -1021,7 +1021,9 @@ impl Render for Workspace {
                 window,
                 cx,
             ))
-            .when(!self.vertical_tabs, |root| root.child(self.tab_bar(cx)))
+            .when(self.tab_position == TabPosition::Top, |root| {
+                root.child(self.tab_bar(cx))
+            })
             .when_some(
                 self.error.as_ref().map(|error| error.text(&i18n)),
                 |root, message| {
@@ -1082,7 +1084,9 @@ impl Render for Workspace {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .when(self.vertical_tabs, |pane| pane.child(self.tab_bar(cx)))
+                            .when(self.tab_position == TabPosition::Left, |pane| {
+                                pane.child(self.tab_bar(cx))
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -1091,16 +1095,25 @@ impl Render for Workspace {
                                     .overflow_hidden()
                                     .child(self.body(empty, window, cx)),
                             )
-                            .when(self.vertical_tabs, |pane| {
+                            .when(self.tab_position == TabPosition::Right, |pane| {
+                                pane.child(self.tab_bar(cx))
+                            })
+                            .when(self.tab_position.is_vertical(), |pane| {
                                 pane.child(Divider {
                                     owner: cx.weak_entity(),
-                                    position: DividerPosition::Tabs(self.tab_sidebar_width),
+                                    position: DividerPosition::Tabs {
+                                        width: self.tab_sidebar_width,
+                                        right: self.tab_position == TabPosition::Right,
+                                    },
                                     theme,
                                 })
                             }),
                     ),
             )
             .child(self.status_bar(status, window, cx))
+            .when(self.tab_position == TabPosition::Bottom, |root| {
+                root.child(self.tab_bar(cx))
+            })
             .children(self.tab_context_menu(cx))
             .when(self.picker.is_some(), |root| {
                 root.child(self.quick_open(cx))

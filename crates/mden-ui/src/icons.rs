@@ -14,19 +14,24 @@ use crate::{
     theme::{INTERFACE_FONT, Palette},
 };
 
-/// Built-in SVGs used by the GPUI renderer.
+/// Built-in icons used by the GPUI renderer.
 pub struct IconAssets;
+
+const MDEN_ICON: &str = "icons/mden/mden-titlebar.svg";
+const MDEN_COPPER: u32 = 0xb87333;
 
 macro_rules! lucide_icons {
     ($($icon:ident => $file:literal),+ $(,)?) => {
         #[derive(Clone, Copy)]
         pub(crate) enum Icon {
+            Mden,
             $($icon),+
         }
 
         impl Icon {
             pub(crate) fn path(self) -> &'static str {
                 match self {
+                    Self::Mden => MDEN_ICON,
                     $(Self::$icon => concat!("icons/lucide/", $file, ".svg")),+
                 }
             }
@@ -35,6 +40,7 @@ macro_rules! lucide_icons {
         impl AssetSource for IconAssets {
             fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
                 let bytes: &'static [u8] = match path {
+                    MDEN_ICON => include_bytes!("../../../assets/icons/mden/mden-titlebar.svg"),
                     $(concat!("icons/lucide/", $file, ".svg") =>
                         include_bytes!(concat!("../../../assets/icons/lucide/", $file, ".svg"))),+,
                     _ => return Ok(None),
@@ -43,7 +49,7 @@ macro_rules! lucide_icons {
             }
 
             fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-                Ok([$(Icon::$icon),+].into_iter()
+                Ok([Icon::Mden, $(Icon::$icon),+].into_iter()
                     .map(Icon::path)
                     .filter(|file| file.starts_with(path))
                     .map(SharedString::from)
@@ -87,7 +93,6 @@ lucide_icons! {
     Moon => "moon",
     MoveHorizontal => "move-horizontal",
     PanelLeft => "panel-left",
-    PanelTop => "panel-top",
     PanelsTopLeft => "panels-top-left",
     Pilcrow => "pilcrow",
     Plus => "plus",
@@ -106,6 +111,10 @@ impl Icon {
     }
 
     pub(crate) fn sized(self, color: u32, size: Rems) -> Svg {
+        let color = match self {
+            Self::Mden => MDEN_COPPER,
+            _ => color,
+        };
         svg()
             .path(self.path())
             .size(size)
@@ -136,7 +145,11 @@ impl Icon {
         selected: bool,
         theme: Palette,
     ) -> Stateful<Div> {
-        self.control(id, label, show_label, selected, theme, rems(1.))
+        let icon_size = match self {
+            Self::Mden => rems(1.25),
+            _ => rems(1.),
+        };
+        self.control(id, label, show_label, selected, theme, icon_size)
             .h_full()
             .when(show_label, |button| button.min_w(BAR_HEIGHT).px_2())
             .when(!show_label, |button| button.w(BAR_HEIGHT))

@@ -13,6 +13,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
 ChangesAssociations=yes
+SetupIconFile=..\..\assets\icons\mden\mden.ico
 UninstallDisplayIcon={app}\mden.exe
 OutputDir=..\..\target\dist
 OutputBaseFilename=mden-{#MdenVersion}-windows-x64

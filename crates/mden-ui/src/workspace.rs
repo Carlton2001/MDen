@@ -17,7 +17,7 @@ use crate::{
     assets,
     dimensions::{BAR_HEIGHT, LIST_OVERDRAW, RULE_WIDTH},
     files::{FileIndex, FileRow},
-    i18n::{FluentArgs, I18n, Language, Message},
+    i18n::{FluentArgs, I18n, Message},
     icons::Icon,
     scroll::{self, BlockAnchor},
     scrollbar::LIST_ROW_HINT,
@@ -90,6 +90,22 @@ enum Mode {
     Source,
     Split,
     LivePreview,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TabPosition {
+    #[default]
+    Top,
+    Left,
+    Right,
+    Bottom,
+}
+
+impl TabPosition {
+    fn is_vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -303,7 +319,7 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     selected: usize,
     tab_scroll: ScrollHandle,
-    vertical_tabs: bool,
+    tab_position: TabPosition,
     tab_sidebar_width: f32,
     tab_arrows: Rc<Cell<tabs::TabArrows>>,
     tab_drag: Option<tabs::TabDrag>,
@@ -318,7 +334,8 @@ pub struct Workspace {
     settings_open: bool,
     settings_focus: FocusHandle,
     language_focus: FocusHandle,
-    language_selection: Option<Language>,
+    tab_position_focus: FocusHandle,
+    settings_selection: Option<settings::SettingsChoice>,
     markdown_toolbar_overflow: Rc<Cell<bool>>,
     markdown_toolbar_scroll: ScrollHandle,
     table_grid: Option<(usize, usize)>,
@@ -416,7 +433,7 @@ impl Workspace {
             tabs: vec![tab],
             selected: 0,
             tab_scroll: ScrollHandle::new(),
-            vertical_tabs: false,
+            tab_position: TabPosition::default(),
             tab_sidebar_width: tabs::DEFAULT_TAB_SIDEBAR_WIDTH,
             tab_arrows: Default::default(),
             tab_drag: None,
@@ -431,7 +448,8 @@ impl Workspace {
             settings_open: false,
             settings_focus: cx.focus_handle(),
             language_focus: cx.focus_handle(),
-            language_selection: None,
+            tab_position_focus: cx.focus_handle(),
+            settings_selection: None,
             markdown_toolbar_overflow: Rc::default(),
             markdown_toolbar_scroll: ScrollHandle::new(),
             table_grid: None,
@@ -492,7 +510,7 @@ impl Workspace {
 
     fn focus_panel_at(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
-        self.language_selection = None;
+        self.settings_selection = None;
         let syntax = (self.mode == Mode::LivePreview).then(|| self.syntax.clone());
         self.active().editor.update(cx, |editor, cx| {
             editor.set_live(syntax, line, window, cx);
@@ -613,13 +631,19 @@ impl Workspace {
         cx.notify();
     }
 
-    fn toggle_vertical_tabs(&mut self, cx: &mut Context<Self>) {
-        self.vertical_tabs = !self.vertical_tabs;
+    fn set_tab_position(&mut self, position: TabPosition, cx: &mut Context<Self>) {
+        if self.tab_position == position {
+            return;
+        }
+        let orientation_changed = self.tab_position.is_vertical() != position.is_vertical();
+        self.tab_position = position;
         self.tab_arrows.set(tabs::TabArrows::default());
         self.tab_drag = None;
         self.tab_menu = None;
-        self.tab_scroll = ScrollHandle::new();
-        self.reveal_selected_tab();
+        if orientation_changed {
+            self.tab_scroll = ScrollHandle::new();
+            self.reveal_selected_tab();
+        }
         cx.notify();
     }
 

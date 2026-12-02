@@ -19,8 +19,6 @@ pub(crate) enum Language {
 }
 
 impl Language {
-    pub(crate) const ALL: [Self; 2] = [Self::French, Self::English];
-
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::French => "Français",
@@ -92,8 +90,11 @@ messages! {
     Ignore => "ignore",
     Untitled => "untitled",
     CloseTab => "close-tab",
-    TopTabs => "top-tabs",
-    VerticalTabs => "vertical-tabs",
+    TabPosition => "tab-position",
+    TabPositionTop => "tab-position-top",
+    TabPositionLeft => "tab-position-left",
+    TabPositionRight => "tab-position-right",
+    TabPositionBottom => "tab-position-bottom",
     NewTab => "new-tab",
     ScrollTabsLeft => "scroll-tabs-left",
     ScrollTabsRight => "scroll-tabs-right",
@@ -130,7 +131,6 @@ messages! {
     SwitchToSplit => "switch-to-split",
     SwitchToLivePreview => "switch-to-live-preview",
     ToggleTheme => "toggle-theme",
-    ToggleVerticalTabs => "toggle-vertical-tabs",
     OpenSettings => "open-settings",
     InsertTableTemplate => "insert-table-template",
     InsertCodeTemplate => "insert-code-template",

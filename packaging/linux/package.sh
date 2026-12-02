@@ -13,6 +13,8 @@ trap 'rm -rf -- "$stage"' EXIT
 
 install -Dm755 "$binary" "$stage/bin/mden"
 install -Dm644 packaging/linux/mden.desktop "$stage/share/applications/mden.desktop"
+install -Dm644 assets/MDen-600x600.svg "$stage/share/icons/hicolor/scalable/apps/mden.svg"
+install -Dm644 assets/icons/mden/mden-48.png "$stage/share/icons/hicolor/48x48/apps/mden.png"
 install -Dm644 packaging/linux/mden-markdown.xml "$stage/share/mime/packages/mden-markdown.xml"
 install -Dm644 assets/fonts/inter/OFL.txt "$stage/share/licenses/mden/Inter-OFL.txt"
 install -Dm644 assets/fonts/jetbrains-mono/OFL.txt "$stage/share/licenses/mden/JetBrainsMono-OFL.txt"

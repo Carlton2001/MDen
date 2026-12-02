@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::{
-    Mode, Notice, NoticeDetail, Sidebar, Tab, Workspace,
+    Mode, Notice, NoticeDetail, Sidebar, Tab, TabPosition, Workspace,
     tabs::{DEFAULT_TAB_SIDEBAR_WIDTH, MIN_TAB_SIDEBAR_WIDTH},
 };
 
@@ -33,6 +33,8 @@ pub struct Session {
     mode: Mode,
     dark: bool,
     full_width: bool,
+    tab_position: Option<TabPosition>,
+    #[serde(skip_serializing)]
     vertical_tabs: bool,
     tab_sidebar_width: f32,
     markdown_toolbar: bool,
@@ -56,6 +58,7 @@ impl Default for Session {
             mode: Mode::Reader,
             dark: true,
             full_width: false,
+            tab_position: None,
             vertical_tabs: false,
             tab_sidebar_width: DEFAULT_TAB_SIDEBAR_WIDTH,
             markdown_toolbar: true,
@@ -75,6 +78,14 @@ impl Default for Session {
 }
 
 impl Session {
+    fn tab_position(&self) -> TabPosition {
+        self.tab_position.unwrap_or(if self.vertical_tabs {
+            TabPosition::Left
+        } else {
+            TabPosition::Top
+        })
+    }
+
     pub fn load(path: &Path) -> Result<Option<Self>, Box<dyn Error>> {
         match fs::read_to_string(path) {
             Ok(text) => Ok(Some(toml::from_str(&text)?)),
@@ -255,7 +266,7 @@ impl Workspace {
         }
         self.mode = session.mode;
         self.full_width = session.full_width;
-        self.vertical_tabs = session.vertical_tabs;
+        self.tab_position = session.tab_position();
         self.tab_sidebar_width = if session.tab_sidebar_width.is_finite() {
             session.tab_sidebar_width.max(MIN_TAB_SIDEBAR_WIDTH)
         } else {
@@ -400,7 +411,8 @@ impl Workspace {
             mode: self.mode,
             dark: self.dark,
             full_width: self.full_width,
-            vertical_tabs: self.vertical_tabs,
+            tab_position: Some(self.tab_position),
+            vertical_tabs: false,
             tab_sidebar_width: self.tab_sidebar_width,
             markdown_toolbar: self.markdown_toolbar,
             markdown_completion: self.markdown_completion,
@@ -435,7 +447,7 @@ mod tests {
         let expected_path = native.to_path_buf();
         let session = Session {
             full_width: true,
-            vertical_tabs: true,
+            tab_position: Some(TabPosition::Bottom),
             tab_sidebar_width: 17.5,
             markdown_toolbar: false,
             markdown_completion: false,
@@ -457,7 +469,7 @@ mod tests {
         session.write(&path)?;
         let restored = Session::load(&path)?.ok_or("session was not saved")?;
         assert!(restored.full_width);
-        assert!(restored.vertical_tabs);
+        assert_eq!(restored.tab_position(), TabPosition::Bottom);
         assert_eq!(restored.tab_sidebar_width, 17.5);
         assert!(!restored.markdown_toolbar);
         assert!(!restored.markdown_completion);
@@ -486,12 +498,14 @@ mod tests {
     #[test]
     fn older_sessions_use_default_layout() -> Result<(), toml::de::Error> {
         let session: Session = toml::from_str("full_width = true")?;
-        assert!(!session.vertical_tabs);
+        assert_eq!(session.tab_position(), TabPosition::Top);
         assert_eq!(session.tab_sidebar_width, DEFAULT_TAB_SIDEBAR_WIDTH);
         assert!(session.markdown_toolbar);
         assert!(session.markdown_completion);
         assert_eq!(session.language, None);
         assert!(!session.split_reversed);
+        let session: Session = toml::from_str("vertical_tabs = true")?;
+        assert_eq!(session.tab_position(), TabPosition::Left);
         Ok(())
     }
 }

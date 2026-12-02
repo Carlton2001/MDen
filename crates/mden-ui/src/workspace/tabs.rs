@@ -15,7 +15,7 @@ use crate::{
     theme::{INTERFACE_FONT, Palette},
 };
 
-use super::{Close, Workspace};
+use super::{Close, TabPosition, Workspace};
 
 const TAB_WIDTH: Rems = rems(9.75);
 const LABEL_SIZE: Rems = rems(0.875);
@@ -110,7 +110,7 @@ impl Workspace {
     pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
-        let vertical = self.vertical_tabs;
+        let vertical = self.tab_position.is_vertical();
         let scroll = self.tab_scroll.clone();
         let mut tabs = div()
             .id("tabs")
@@ -287,23 +287,6 @@ impl Workspace {
                     )),
             );
         }
-        let toggle = if vertical {
-            Icon::PanelTop
-        } else {
-            Icon::PanelLeft
-        }
-        .bar_button(
-            "toggle-vertical-tabs",
-            if vertical {
-                i18n.text(Message::TopTabs)
-            } else {
-                i18n.text(Message::VerticalTabs)
-            },
-            false,
-            false,
-            theme,
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_vertical_tabs(cx)));
         let new_tab = Icon::Plus
             .bar_button(
                 "new-tab",
@@ -360,10 +343,9 @@ impl Workspace {
                         .flex_shrink_0()
                         .h(BAR_HEIGHT)
                         .items_center()
-                        .justify_between()
+                        .justify_end()
                         .border_b(RULE_WIDTH)
                         .border_color(rgb(theme.border))
-                        .child(toggle)
                         .children(new_tab),
                 )
                 .child(viewport);
@@ -377,7 +359,12 @@ impl Workspace {
             .h(BAR_HEIGHT)
             .items_center()
             .w_full()
-            .border_b(RULE_WIDTH)
+            .when(self.tab_position == TabPosition::Top, |bar| {
+                bar.border_b(RULE_WIDTH)
+            })
+            .when(self.tab_position == TabPosition::Bottom, |bar| {
+                bar.border_t(RULE_WIDTH)
+            })
             .when(controls.overflow, |row| {
                 row.child(div().w(BAR_HEIGHT).h_full().flex_shrink_0().when(
                     controls.left,
@@ -419,13 +406,12 @@ impl Workspace {
                     },
                 ))
             })
-            .child(toggle)
             .child(
                 canvas(
                     move |bounds, window, _| {
                         let rem = window.rem_size();
                         // Compare against the bar without arrow slots, to keep the threshold stable.
-                        let overflow = (TAB_WIDTH * count as f32 + BAR_HEIGHT * 2.).to_pixels(rem)
+                        let overflow = (TAB_WIDTH * count as f32 + BAR_HEIGHT).to_pixels(rem)
                             > bounds.size.width;
                         let offset = -scroll.offset().x;
                         let controls = TabArrows {
@@ -535,7 +521,8 @@ impl Workspace {
     fn tab_drag_scroll(&self, drag: TabDrag, cx: &Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
         let scroll = self.tab_scroll.clone();
-        let vertical = self.vertical_tabs;
+        let position = self.tab_position;
+        let vertical = position.is_vertical();
         canvas(
             move |_, window, _| {
                 let bounds = scroll.bounds();
@@ -575,7 +562,7 @@ impl Workspace {
                 window.on_next_frame(move |window, cx| {
                     let _ = owner.update(cx, |this, cx| {
                         if cx.has_active_drag()
-                            && this.vertical_tabs == vertical
+                            && this.tab_position == position
                             && this.tab_drag.is_some_and(|state| state.id == drag.id)
                         {
                             this.tab_scroll.set_offset(if vertical {
@@ -598,7 +585,8 @@ impl Workspace {
     }
 
     fn selected_tab_scroll_item(&self) -> usize {
-        let is_last_horizontal = !self.vertical_tabs && self.selected + 1 == self.tabs.len();
+        let is_last_horizontal =
+            !self.tab_position.is_vertical() && self.selected + 1 == self.tabs.len();
         self.selected + usize::from(is_last_horizontal)
     }
 
@@ -630,7 +618,7 @@ impl Workspace {
             return None;
         }
         let point = pointer - bounds.origin - scroll.offset();
-        let (position, step) = if self.vertical_tabs {
+        let (position, step) = if self.tab_position.is_vertical() {
             (point.y, BAR_HEIGHT)
         } else {
             (point.x, TAB_WIDTH)

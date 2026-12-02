@@ -1,9 +1,9 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnimationExt, Bounds, Context, FontWeight, KeyDownEvent, Modifiers, MouseDownEvent, Pixels,
-    Role, SpringAnimation, SpringConfig, Toggled, Window, anchored, canvas, deferred, div,
-    prelude::*, rems, rgb,
+    AnimationExt, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent, Modifiers,
+    MouseDownEvent, Pixels, Role, SharedString, SpringAnimation, SpringConfig, Toggled, Window,
+    anchored, canvas, deferred, div, prelude::*, rems, rgb,
 };
 
 use crate::{
@@ -13,22 +13,61 @@ use crate::{
     theme::Palette,
 };
 
-use super::Workspace;
+use super::{TabPosition, Workspace};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingsChoice {
+    Language(Language),
+    TabPosition(TabPosition),
+}
+
+impl SettingsChoice {
+    fn options(self) -> &'static [Self] {
+        match self {
+            Self::Language(_) => &[
+                Self::Language(Language::French),
+                Self::Language(Language::English),
+            ],
+            Self::TabPosition(_) => &[
+                Self::TabPosition(TabPosition::Top),
+                Self::TabPosition(TabPosition::Left),
+                Self::TabPosition(TabPosition::Right),
+                Self::TabPosition(TabPosition::Bottom),
+            ],
+        }
+    }
+
+    fn label(self, i18n: &I18n) -> SharedString {
+        match self {
+            Self::Language(language) => language.name().into(),
+            Self::TabPosition(position) => i18n.text(match position {
+                TabPosition::Top => Message::TabPositionTop,
+                TabPosition::Left => Message::TabPositionLeft,
+                TabPosition::Right => Message::TabPositionRight,
+                TabPosition::Bottom => Message::TabPositionBottom,
+            }),
+        }
+    }
+}
 
 impl Workspace {
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tab_menu = None;
         self.table_grid = None;
         self.settings_open = true;
-        self.language_selection = None;
+        self.settings_selection = None;
         window.focus(&self.settings_focus, cx);
         cx.notify();
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
-        self.language_selection = None;
-        if self.settings_focus.is_focused(window) || self.language_focus.is_focused(window) {
+        self.settings_selection = None;
+        if self
+            .settings_controls()
+            .iter()
+            .any(|focus| focus.is_focused(window))
+        {
             self.focus_panel(window, cx);
         }
         cx.notify();
@@ -41,7 +80,7 @@ impl Workspace {
             .flex_shrink_0()
             .h_full()
             .child(
-                Icon::FileText
+                Icon::Mden
                     .bar_button("mden-settings", "MDen", true, open, self.palette())
                     .aria_label(I18n::get(cx).text(Message::MdenSettings))
                     .aria_expanded(open)
@@ -92,7 +131,7 @@ impl Workspace {
         div()
             .id("mden-settings-menu")
             .occlude()
-            .w(rems(15.))
+            .w(rems(17.))
             .p_1()
             .rounded_md()
             .border(RULE_WIDTH)
@@ -138,32 +177,56 @@ impl Workspace {
                     .child(div().flex_1().child(completion))
                     .child(setting_switch(enabled, theme))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.language_selection = None;
+                        this.settings_selection = None;
                         window.focus(&this.settings_focus, cx);
                         this.toggle_markdown_completion(cx);
                     })),
             )
-            .child(self.language_picker(&i18n, theme, cx))
+            .child(self.settings_dropdown(
+                SettingsChoice::Language(i18n.language()),
+                &self.language_focus,
+                &i18n,
+                theme,
+                cx,
+            ))
+            .child(self.settings_dropdown(
+                SettingsChoice::TabPosition(self.tab_position),
+                &self.tab_position_focus,
+                &i18n,
+                theme,
+                cx,
+            ))
     }
 
-    fn language_picker(
+    fn settings_dropdown(
         &self,
+        current: SettingsChoice,
+        focus: &FocusHandle,
         i18n: &I18n,
         theme: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let language = i18n.language();
-        let label = i18n.text(Message::Language);
-        let selection = self.language_selection;
+        let (id, label) = match current {
+            SettingsChoice::Language(_) => ("language", Message::Language),
+            SettingsChoice::TabPosition(_) => ("tab-position", Message::TabPosition),
+        };
+        let label = i18n.text(label);
+        let value = current.label(i18n);
+        let options = current.options();
+        let selection = self
+            .settings_selection
+            .filter(|choice| options.contains(choice));
+        let trigger_focus = focus.clone();
         div()
+            .id(id)
             .child(
                 div()
-                    .id("language-setting")
+                    .id("setting")
                     .role(Role::ComboBox)
                     .aria_label(label.clone())
-                    .aria_value(language.name())
+                    .aria_value(value.clone())
                     .aria_expanded(selection.is_some())
-                    .track_focus(&self.language_focus)
+                    .track_focus(focus)
                     .flex()
                     .items_center()
                     .gap_2()
@@ -173,58 +236,60 @@ impl Workspace {
                     .text_sm()
                     .hover(move |row| row.bg(rgb(theme.raised)))
                     .child(div().flex_1().child(label.clone()))
-                    .child(div().text_color(rgb(theme.muted)).child(language.name()))
+                    .child(div().text_color(rgb(theme.muted)).child(value))
                     .child(Icon::ChevronDown.sized(theme.muted, rems(0.875)))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.language_selection =
-                            this.language_selection.is_none().then_some(language);
-                        window.focus(&this.language_focus, cx);
+                        this.settings_selection = selection.is_none().then_some(current);
+                        window.focus(&trigger_focus, cx);
                         cx.notify();
                     })),
             )
             .when_some(selection, |picker, highlighted| {
                 picker.child(
                     div()
-                        .id("language-options")
+                        .id("options")
                         .role(Role::ListBox)
                         .aria_label(label)
                         .p_1()
                         .rounded_md()
                         .border(RULE_WIDTH)
                         .border_color(rgb(theme.border))
-                        .children(
-                            Language::ALL
-                                .into_iter()
-                                .enumerate()
-                                .map(|(index, option)| {
-                                    div()
-                                        .id(("language-option", index))
-                                        .role(Role::ListBoxOption)
-                                        .aria_label(option.name())
-                                        .aria_selected(option == language)
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .h(rems(2.))
-                                        .px_2()
-                                        .rounded_md()
-                                        .text_sm()
-                                        .when(option == highlighted, |row| {
-                                            row.bg(rgb(theme.raised))
-                                        })
-                                        .hover(move |row| row.bg(rgb(theme.raised)))
-                                        .child(div().flex_1().child(option.name()))
-                                        .when(option == language, |row| {
-                                            row.child(Icon::Check.sized(theme.accent, rems(0.875)))
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            window.focus(&this.language_focus, cx);
-                                            this.select_language(option, cx);
-                                        }))
-                                }),
-                        ),
+                        .children(options.iter().copied().enumerate().map(|(index, option)| {
+                            let name = option.label(i18n);
+                            let focus = focus.clone();
+                            div()
+                                .id(("option", index))
+                                .role(Role::ListBoxOption)
+                                .aria_label(name.clone())
+                                .aria_selected(option == current)
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .h(rems(2.))
+                                .px_2()
+                                .rounded_md()
+                                .text_sm()
+                                .when(option == highlighted, |row| row.bg(rgb(theme.raised)))
+                                .hover(move |row| row.bg(rgb(theme.raised)))
+                                .child(div().flex_1().child(name))
+                                .when(option == current, |row| {
+                                    row.child(Icon::Check.sized(theme.accent, rems(0.875)))
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    window.focus(&focus, cx);
+                                    this.select_settings_choice(option, cx);
+                                }))
+                        })),
                 )
             })
+    }
+
+    fn settings_controls(&self) -> [&FocusHandle; 3] {
+        [
+            &self.settings_focus,
+            &self.language_focus,
+            &self.tab_position_focus,
+        ]
     }
 
     fn settings_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -234,36 +299,57 @@ impl Workspace {
         {
             return;
         }
-        let language_focused = self.language_focus.is_focused(window);
+        let choice = if self.language_focus.is_focused(window) {
+            Some(SettingsChoice::Language(I18n::get(cx).language()))
+        } else if self.tab_position_focus.is_focused(window) {
+            Some(SettingsChoice::TabPosition(self.tab_position))
+        } else {
+            None
+        };
         match key.key.as_str() {
             "tab" => {
-                self.language_selection = None;
-                let focus = if language_focused {
-                    &self.settings_focus
+                self.settings_selection = None;
+                let controls = self.settings_controls();
+                let index = controls
+                    .iter()
+                    .position(|focus| focus.is_focused(window))
+                    .unwrap_or(0);
+                let next = if key.modifiers.shift {
+                    (index + controls.len() - 1) % controls.len()
                 } else {
-                    &self.language_focus
+                    (index + 1) % controls.len()
                 };
-                window.focus(focus, cx);
+                window.focus(controls[next], cx);
             }
             "escape" => {
-                if self.language_selection.take().is_none() {
+                if self.settings_selection.take().is_none() {
                     self.close_settings(window, cx);
                 }
             }
-            "enter" | "space" if language_focused => {
-                if let Some(language) = self.language_selection {
-                    self.select_language(language, cx);
+            "enter" | "space" => {
+                if let Some(selection) = self.settings_selection {
+                    self.select_settings_choice(selection, cx);
+                } else if let Some(choice) = choice {
+                    self.settings_selection = Some(choice);
                 } else {
-                    self.language_selection = Some(I18n::get(cx).language());
+                    self.toggle_markdown_completion(cx);
                 }
             }
-            "enter" | "space" => self.toggle_markdown_completion(cx),
-            "up" | "down" if language_focused => {
-                self.language_selection = Some(match self.language_selection {
-                    None => I18n::get(cx).language(),
-                    Some(_) if key.key == "up" => Language::ALL[0],
-                    Some(_) => Language::ALL[1],
-                });
+            "up" | "down" => {
+                let Some(choice) = choice else { return };
+                let options = choice.options();
+                self.settings_selection = Some(
+                    self.settings_selection
+                        .and_then(|selected| options.iter().position(|&option| option == selected))
+                        .map_or(choice, |index| {
+                            let next = if key.key == "up" {
+                                index.saturating_sub(1)
+                            } else {
+                                (index + 1).min(options.len() - 1)
+                            };
+                            options[next]
+                        }),
+                );
             }
             _ => return,
         }
@@ -272,8 +358,16 @@ impl Workspace {
         cx.notify();
     }
 
+    fn select_settings_choice(&mut self, choice: SettingsChoice, cx: &mut Context<Self>) {
+        self.settings_selection = None;
+        match choice {
+            SettingsChoice::Language(language) => self.select_language(language, cx),
+            SettingsChoice::TabPosition(position) => self.set_tab_position(position, cx),
+        }
+        cx.notify();
+    }
+
     fn select_language(&mut self, language: Language, cx: &mut Context<Self>) {
-        self.language_selection = None;
         if language != I18n::get(cx).language() {
             I18n::set_language(language, cx);
             for tab in &self.tabs {
@@ -289,7 +383,6 @@ impl Workspace {
                 self.update_matches(cx);
             }
         }
-        cx.notify();
     }
 }
 
