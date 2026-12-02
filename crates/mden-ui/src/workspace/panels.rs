@@ -20,10 +20,11 @@ use crate::{
 };
 
 use super::{
-    Close, CloseDocument, CommandPalette, CreateDocument, LivePreviewMode, Mode, NextTab,
-    OpenDocument, OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument,
-    SaveDocumentAs, Sidebar, SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace, button,
+    Close, CloseDocument, CommandPalette, LivePreviewMode, Mode, NewTab, NextTab, OpenDocument,
+    OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument, SaveDocumentAs, Sidebar,
+    SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace, button,
     export::{COMMANDS, Command},
+    frame::WindowFrame,
     split::{Divider, DividerPosition},
 };
 
@@ -632,13 +633,15 @@ impl Workspace {
             })
     }
 
-    fn body(&self, empty: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.active().welcome {
+            return self.welcome_page(cx).into_any_element();
+        }
         let theme = self.palette();
-        let i18n = I18n::get(cx);
-        match (self.mode, empty) {
-            (Mode::Source, _) => self.source_panel(cx).into_any_element(),
-            (Mode::LivePreview, _) => self.active().editor.clone().into_any_element(),
-            (Mode::Split, _) => {
+        match self.mode {
+            Mode::Source => self.source_panel(cx).into_any_element(),
+            Mode::LivePreview => self.active().editor.clone().into_any_element(),
+            Mode::Split => {
                 let source = self.source_panel(cx).into_any_element();
                 let reader = self
                     .reader_panel(self.active().id(), window, cx)
@@ -676,64 +679,8 @@ impl Workspace {
                     })
                     .into_any_element()
             }
-            (Mode::Reader, false) => self
+            Mode::Reader => self
                 .reader_panel(self.active().id(), window, cx)
-                .into_any_element(),
-            (Mode::Reader, true) => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .p_3()
-                .text_center()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(i18n.text(Message::NoDocument)),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(theme.muted))
-                        .child(i18n.text(Message::DropFilesOrFolder)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .justify_center()
-                        .gap_1()
-                        .mt_2()
-                        .text_sm()
-                        .child(
-                            button("open-file", i18n.text(Message::OpenMarkdown), true, theme)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.choose_paths(false, false, window, cx);
-                                })),
-                        )
-                        .child(
-                            button(
-                                "open-workspace",
-                                i18n.text(Message::OpenFolder),
-                                false,
-                                theme,
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.choose_paths(true, false, window, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            button("create-file", i18n.text(Message::NewDocument), false, theme)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.create_document(window, cx);
-                                })),
-                        ),
-                )
                 .into_any_element(),
         }
     }
@@ -741,14 +688,14 @@ impl Workspace {
     fn status_bar(
         &self,
         status: Option<SharedString>,
-        window: &Window,
+        show_label: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
-        let show_label = window.viewport_size().width >= rems(45.).to_pixels(window.rem_size());
+        let current_mode = (!self.active().welcome).then_some(self.mode);
         let item = |icon: Icon, id, label: ControlLabel, mode, cx: &mut Context<Self>| {
-            icon.bar_button(id, label, show_label, self.mode == mode, theme)
+            icon.bar_button(id, label, show_label, current_mode == Some(mode), theme)
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.change_mode(mode, window, cx)),
                 )
@@ -812,7 +759,7 @@ impl Workspace {
                 Mode::LivePreview,
                 cx,
             ))
-            .when(self.mode == Mode::Split, |bar| {
+            .when(current_mode == Some(Mode::Split), |bar| {
                 bar.child(
                     Icon::ArrowLeftRight
                         .bar_button(
@@ -827,34 +774,43 @@ impl Workspace {
                         ),
                 )
             })
-            .when(matches!(self.mode, Mode::Source | Mode::Split), |bar| {
-                bar.child(
-                    Icon::Pilcrow
-                        .bar_button(
-                            "toggle-markdown-toolbar",
-                            i18n.text(Message::ToggleMarkdownToolbar),
-                            false,
-                            self.markdown_toolbar,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_markdown_toolbar(window, cx)
-                        })),
-                )
-            })
-            .when(self.mode != Mode::Source, |bar| {
-                bar.child(
-                    Icon::MoveHorizontal
-                        .bar_button(
-                            "full-width",
-                            i18n.text(Message::FullWidth),
-                            false,
-                            self.full_width,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_full_width(cx))),
-                )
-            })
+            .when(
+                matches!(current_mode, Some(Mode::Source | Mode::Split)),
+                |bar| {
+                    bar.child(
+                        Icon::Pilcrow
+                            .bar_button(
+                                "toggle-markdown-toolbar",
+                                i18n.text(Message::ToggleMarkdownToolbar),
+                                false,
+                                self.markdown_toolbar,
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_markdown_toolbar(window, cx)
+                            })),
+                    )
+                },
+            )
+            .when(
+                matches!(
+                    current_mode,
+                    Some(Mode::Reader | Mode::LivePreview | Mode::Split)
+                ),
+                |bar| {
+                    bar.child(
+                        Icon::MoveHorizontal
+                            .bar_button(
+                                "full-width",
+                                i18n.text(Message::FullWidth),
+                                false,
+                                self.full_width,
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_full_width(cx))),
+                    )
+                },
+            )
             .child(div().flex_1().min_w_0().when_some(status, |bar, status| {
                 bar.child(
                     div()
@@ -898,9 +854,8 @@ impl Render for Workspace {
         let i18n = I18n::get(cx);
         let editor = self.active().editor.read(cx);
         let document = editor.document();
-        let empty =
-            document.rope().len_bytes() == 0 && document.path().is_none() && !document.is_dirty();
-        let mut status = (self.mode != Mode::Reader).then(|| {
+        let welcome = self.active().welcome;
+        let mut status = (!welcome && self.mode != Mode::Reader).then(|| {
             let (line, col) = editor.position();
             let ending = match document.line_ending() {
                 LineEnding::Lf => "LF",
@@ -912,7 +867,7 @@ impl Render for Workspace {
             args.set("ending", ending);
             i18n.format(Message::LineColumn, Some(&args))
         });
-        if self.show_word_count {
+        if !welcome && self.show_word_count {
             let key = (document.id(), document.revision());
             let count = self
                 .word_count
@@ -930,7 +885,11 @@ impl Render for Workspace {
                 None => words,
             });
         }
-        div()
+        let frame = WindowFrame::new(window);
+        frame.configure(window);
+        let show_status_labels =
+            frame.content_bounds(window).size.width >= rems(45.).to_pixels(self.rem_size);
+        let content = div()
             .relative()
             .size_full()
             .flex()
@@ -952,6 +911,23 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     return;
                 }
+                if this.active().welcome
+                    && !this.settings_open
+                    && this.picker.is_none()
+                    && key.key == "tab"
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && !key.modifiers.platform
+                {
+                    if key.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    return;
+                }
                 if this.mode == Mode::Reader
                     && this.picker.is_none()
                     && key.modifiers.control
@@ -965,11 +941,7 @@ impl Render for Workspace {
                     window.prevent_default();
                 }
             }))
-            .on_action(
-                cx.listener(|this, _: &CreateDocument, window, cx| {
-                    this.create_document(window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.open_new_tab(window, cx)))
             .on_action(cx.listener(|this, _: &OpenDocument, window, cx| {
                 this.choose_paths(false, false, window, cx)
             }))
@@ -1093,7 +1065,7 @@ impl Render for Workspace {
                                     .min_w_0()
                                     .h_full()
                                     .overflow_hidden()
-                                    .child(self.body(empty, window, cx)),
+                                    .child(self.body(window, cx)),
                             )
                             .when(self.tab_position == TabPosition::Right, |pane| {
                                 pane.child(self.tab_bar(cx))
@@ -1110,13 +1082,14 @@ impl Render for Workspace {
                             }),
                     ),
             )
-            .child(self.status_bar(status, window, cx))
+            .child(self.status_bar(status, show_status_labels, cx))
             .when(self.tab_position == TabPosition::Bottom, |root| {
                 root.child(self.tab_bar(cx))
             })
             .children(self.tab_context_menu(cx))
             .when(self.picker.is_some(), |root| {
                 root.child(self.quick_open(cx))
-            })
+            });
+        frame.render(content, theme, window)
     }
 }

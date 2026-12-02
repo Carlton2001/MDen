@@ -69,8 +69,8 @@ impl Workspace {
             Command::Settings => self.open_settings(window, cx),
             Command::Template(template) => {
                 if self.markdown_completion {
-                    if self.mode == Mode::Reader {
-                        self.change_mode(Mode::Source, window, cx);
+                    if self.active().welcome || self.mode == Mode::Reader {
+                        self.change_mode(self.new_document_mode(), window, cx);
                     }
                     self.active()
                         .editor

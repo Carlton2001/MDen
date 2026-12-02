@@ -28,6 +28,7 @@ use crate::{
 
 mod disk;
 mod export;
+mod frame;
 mod panels;
 mod prompt;
 mod session;
@@ -37,13 +38,14 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 mod toolbar;
+mod welcome;
 
 pub use session::{Session, session_path};
 
 actions!(
     mden,
     [
-        CreateDocument,
+        NewTab,
         OpenDocument,
         OpenFolder,
         SaveDocument,
@@ -65,7 +67,7 @@ pub type WatchPaths = Box<dyn FnMut(Vec<PathBuf>) -> Result<(), String>>;
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-n", CreateDocument, None),
+        KeyBinding::new("ctrl-n", NewTab, None),
         KeyBinding::new("ctrl-o", OpenDocument, None),
         KeyBinding::new("ctrl-shift-o", OpenFolder, None),
         KeyBinding::new("ctrl-s", SaveDocument, None),
@@ -129,6 +131,7 @@ enum Sidebar {
 
 struct Tab {
     editor: Entity<SourceEditor>,
+    welcome: bool,
     reader: ListState,
     revision: u64,
     pending_reader: Option<BlockAnchor>,
@@ -138,12 +141,14 @@ struct Tab {
 
 impl Tab {
     fn new(
-        document: Document,
+        document: Option<Document>,
         theme: Palette,
         assets_dir: PathBuf,
         window: &Window,
         cx: &mut Context<Workspace>,
     ) -> Self {
+        let welcome = document.is_none();
+        let document = document.unwrap_or_else(|| Document::new("", None));
         let reader = ListState::new(
             block_count(&document),
             ListAlignment::Top,
@@ -212,6 +217,7 @@ impl Tab {
         );
         Self {
             editor,
+            welcome,
             reader,
             revision,
             pending_reader: None,
@@ -341,6 +347,8 @@ pub struct Workspace {
     table_grid: Option<(usize, usize)>,
     table_grid_focus: FocusHandle,
     session_path: Option<PathBuf>,
+    recent_files: Vec<PathBuf>,
+    recent_folders: Vec<PathBuf>,
     syntax: Rc<Syntax>,
     assets_dir: PathBuf,
     themes: Themes,
@@ -379,6 +387,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.default_global::<I18n>();
+        frame::WindowFrame::new(window).configure(window);
         if let Some(document) = &mut document
             && let Some(path) = document
                 .path()
@@ -398,13 +407,7 @@ impl Workspace {
         let error = error.or(crate::theme::load_fonts(cx)
             .err()
             .map(|error| Notice::error(Message::LoadFontsFailed, error)));
-        let tab = Tab::new(
-            document.unwrap_or_else(|| Document::new("", None)),
-            themes.dark,
-            assets_dir.clone(),
-            window,
-            cx,
-        );
+        let tab = Tab::new(document, themes.dark, assets_dir.clone(), window, cx);
         let query = cx.new(|cx| SourceEditor::query(themes.dark, cx));
         let query_observer = cx.observe(&query, |workspace, _, cx| {
             if workspace.picker.is_some() {
@@ -455,6 +458,8 @@ impl Workspace {
             table_grid: None,
             table_grid_focus: cx.focus_handle(),
             session_path: None,
+            recent_files: Vec::new(),
+            recent_folders: Vec::new(),
             syntax: Rc::new(Syntax::default()),
             assets_dir,
             themes,
@@ -511,6 +516,10 @@ impl Workspace {
     fn focus_panel_at(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
         self.settings_selection = None;
+        if self.active().welcome {
+            window.focus(&self.focus, cx);
+            return;
+        }
         let syntax = (self.mode == Mode::LivePreview).then(|| self.syntax.clone());
         self.active().editor.update(cx, |editor, cx| {
             editor.set_live(syntax, line, window, cx);
@@ -545,6 +554,9 @@ impl Workspace {
 
     fn change_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         self.table_grid = None;
+        if mode != Mode::Reader {
+            self.tabs[self.selected].welcome = false;
+        }
         let previous = self.mode;
         let source = self.active().editor.read(cx);
         let live_line = source.live().map(|live| live.top_line() as f32);
@@ -655,13 +667,15 @@ impl Workspace {
         }
     }
 
-    fn create_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.add_tab(
-            Document::new("", None),
-            self.new_document_mode(),
+    fn open_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.push(Tab::new(
+            None,
+            self.palette(),
+            self.assets_dir.clone(),
             window,
             cx,
-        );
+        ));
+        self.select_tab(self.tabs.len() - 1, window, cx);
     }
 
     fn select_relative(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -677,23 +691,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let placeholder = self.tabs.len() == 1 && {
-            let document = self.active().editor.read(cx).document();
-            document.path().is_none() && !document.is_dirty() && document.rope().len_bytes() == 0
-        };
         let tab = Tab::new(
-            document,
+            Some(document),
             self.palette(),
             self.assets_dir.clone(),
             window,
             cx,
         );
-        if placeholder {
-            self.tabs.clear();
-        }
-        self.tabs.push(tab);
+        let index = if self.active().welcome {
+            self.tabs[self.selected] = tab;
+            self.selected
+        } else {
+            self.tabs.push(tab);
+            self.tabs.len() - 1
+        };
         self.mode = mode;
-        self.select_tab(self.tabs.len() - 1, window, cx);
+        self.select_tab(index, window, cx);
         self.update_watch(cx);
     }
 
@@ -765,7 +778,7 @@ impl Workspace {
         self.tabs.remove(index);
         if self.tabs.is_empty() {
             self.tabs.push(Tab::new(
-                Document::new("", None),
+                None,
                 self.palette(),
                 self.assets_dir.clone(),
                 window,
@@ -888,6 +901,9 @@ impl Workspace {
         for path in paths {
             if path.is_dir() {
                 self.set_folder(path.clone(), cx);
+                if let Some(folder) = &self.folder {
+                    welcome::remember_path(&mut self.recent_folders, folder.clone());
+                }
                 self.sidebar = Sidebar::Files;
                 self.sidebar_open = true;
                 cx.notify();
@@ -920,10 +936,12 @@ impl Workspace {
             .iter()
             .position(|tab| tab.editor.read(cx).document().path() == Some(path.as_path()))
         {
+            welcome::remember_path(&mut self.recent_files, path);
             self.select_tab(index, window, cx);
             return Ok(());
         }
         let text = std::fs::read_to_string(&path)?;
+        welcome::remember_path(&mut self.recent_files, path.clone());
         if self.folder.is_none()
             && let Some(parent) = path.parent()
         {
@@ -1065,6 +1083,7 @@ impl Workspace {
         }
         let path = dunce::canonicalize(&path).unwrap_or(path);
         self.error = None;
+        self.tabs[index].welcome = false;
         self.tabs[index].disk = None;
         editor.update(cx, |editor, cx| {
             editor.document_mut().mark_saved(path.clone());

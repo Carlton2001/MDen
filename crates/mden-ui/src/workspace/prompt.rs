@@ -9,6 +9,8 @@ use crate::{
     theme::{INTERFACE_FONT, Palette},
 };
 
+use super::frame::WindowFrame;
+
 pub(super) fn show(
     theme: Palette,
     title: &str,
@@ -82,9 +84,9 @@ impl ClosePrompt {
 }
 
 impl Render for ClosePrompt {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        div()
+        let overlay = div()
             .occlude()
             .size_full()
             .flex()
@@ -172,6 +174,7 @@ impl Render for ClosePrompt {
                                 }),
                         ),
                     ),
-            )
+            );
+        WindowFrame::new(window).constrain_overlay(overlay)
     }
 }

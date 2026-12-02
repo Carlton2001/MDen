@@ -98,7 +98,10 @@ fn tab_label(title: SharedString, dirty: bool, theme: Palette) -> gpui::Div {
         })
 }
 
-fn tab_title(document: &Document, i18n: &I18n) -> SharedString {
+fn tab_title(document: &Document, welcome: bool, i18n: &I18n) -> SharedString {
+    if welcome {
+        return i18n.text(Message::NewTab);
+    }
     document
         .path()
         .and_then(Path::file_name)
@@ -161,7 +164,7 @@ impl Workspace {
             let document = self.tabs[index].editor.read(cx).document();
             let dirty = document.is_dirty();
             let active = index == self.selected;
-            let title = tab_title(document, &i18n);
+            let title = tab_title(document, self.tabs[index].welcome, &i18n);
             let tooltip = document.path().map_or_else(
                 || title.clone(),
                 |path| {
@@ -295,7 +298,7 @@ impl Workspace {
                 false,
                 theme,
             )
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(super::CreateDocument), cx));
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(super::NewTab), cx));
         let new_tab = if vertical {
             Some(new_tab)
         } else {
@@ -647,7 +650,7 @@ impl Workspace {
             .iter()
             .map(|tab| {
                 let document = tab.editor.read(cx).document();
-                let title = tab_title(document, &i18n);
+                let title = tab_title(document, tab.welcome, &i18n);
                 let run = TextRun {
                     len: title.len(),
                     font: font.clone(),

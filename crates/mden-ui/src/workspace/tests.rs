@@ -7,6 +7,7 @@ use gpui::{
 };
 use mden_core::BlockKind;
 
+use super::frame::WindowFrame;
 use super::*;
 use crate::{dimensions::BAR_HEIGHT, i18n::Language};
 
@@ -42,6 +43,107 @@ pub(super) fn click_at(
 
 fn after_draw(window: &mut Window, check: impl FnOnce(&mut Window, &mut App) + 'static) {
     window.on_next_frame(move |window, _| window.on_next_frame(check));
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn new_tabs_restore_the_welcome_page_and_open_recent_paths()
+-> Result<(), Box<dyn std::error::Error>> {
+    fn activate_item(index: usize, window: &mut Window, cx: &mut App) {
+        for _ in 0..index {
+            window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
+        }
+        let enter = Keystroke::parse("enter").unwrap();
+        window.dispatch_keystroke(enter.clone(), cx);
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }), cx);
+    }
+
+    let directory = tempfile::tempdir()?;
+    let base = dunce::canonicalize(directory.path())?;
+    let first = base.join("first.md");
+    let second = base.join("second.md");
+    let first_folder = base.join("first-folder");
+    let second_folder = base.join("second-folder");
+    fs::write(&first, "# First\n")?;
+    fs::write(&second, "# Second\n")?;
+    fs::create_dir(&first_folder)?;
+    fs::create_dir(&second_folder)?;
+    let session_path = base.join("session.toml");
+    let new_tab = Keystroke::parse("ctrl-n")?;
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        bind_keys(cx);
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.enable_session(session_path.clone(), None, window, cx);
+            workspace.open_paths(&[first.clone(), first_folder.clone(), second.clone(), second_folder.clone(), first.clone()], window, cx);
+            workspace.close(Close::Tab(workspace.active().id()), window, cx);
+            workspace.change_mode(Mode::Source, window, cx);
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                window.dispatch_keystroke(new_tab, cx);
+                let restored = root.update(cx, |workspace, cx| -> Result<(), Box<dyn std::error::Error>> {
+                    if !workspace.active().welcome || workspace.tabs.len() != 2 || workspace.mode != Mode::Source {
+                        return Err("Ctrl+N did not open the welcome page alongside the source document".into());
+                    }
+                    workspace.persist_session(false, window, cx)?;
+                    let saved = Session::load(&session_path)?.ok_or("the session was not saved")?;
+                    workspace.enable_session(session_path, Some(saved), window, cx);
+                    if !workspace.active().welcome
+                        || workspace.recent_files != [first.clone(), second]
+                        || workspace.recent_folders != [second_folder, first_folder.clone()]
+                    {
+                        return Err("the welcome tab or recent path order was lost during restoration".into());
+                    }
+                    Ok(())
+                });
+                if let Err(error) = restored {
+                    *finished.borrow_mut() = Err(error.to_string());
+                    cx.quit();
+                    return;
+                }
+                after_draw(window, move |window, cx| {
+                    activate_item(7, window, cx);
+                    let workspace = root.read(cx);
+                    if workspace.folder.as_ref() != Some(&first_folder)
+                        || workspace.recent_folders.first() != Some(&first_folder)
+                        || !workspace.sidebar_open
+                        || !workspace.active().welcome
+                    {
+                        *finished.borrow_mut() = Err("the recent folder did not open in the sidebar".to_owned());
+                        cx.quit();
+                        return;
+                    }
+                    let focus = workspace.focus.clone();
+                    window.focus(&focus, cx);
+                    after_draw(window, move |window, cx| {
+                        activate_item(4, window, cx);
+                        let workspace = root.read(cx);
+                        *finished.borrow_mut() = if workspace.tabs.len() == 2
+                            && !workspace.active().welcome
+                            && workspace.active().editor.read(cx).document().path() == Some(first.as_path())
+                        {
+                            Ok(())
+                        } else {
+                            Err("the recent file did not open in the welcome tab".to_owned())
+                        };
+                        cx.quit();
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
 }
 
 #[test]
@@ -284,8 +386,8 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
                                     let workspace = root.read(cx);
                                     let scroll = &workspace.tab_scroll;
                                     let offset = scroll.offset();
-                                    let content_bottom = window.viewport_size().height
-                                        - window.client_inset().unwrap_or_default();
+                                    let content_bottom =
+                                        WindowFrame::new(window).content_bounds(window).bottom();
                                     let bar_height = BAR_HEIGHT.to_pixels(window.rem_size());
                                     *finished.borrow_mut() = if workspace.tab_position
                                         != TabPosition::Bottom
@@ -363,7 +465,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
             window.on_next_frame(move |window, _| {
                 window.on_next_frame(move |window, cx| {
                     let column = painted_column();
-                    let pane_width = window.viewport_size().width;
+                    let pane = root.read(cx).active().reader.viewport_bounds();
                     let rem_size = window.rem_size();
                     let text_system = window.text_system();
                     let default_width = if cfg!(target_os = "windows") {
@@ -375,8 +477,9 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                     let restored = root.update(
                         cx,
                         |workspace, cx| -> Result<(), Box<dyn std::error::Error>> {
-                            if (column.size.width - pane_width.min(default_width)).abs() > px(1.)
-                                || (column.center().x - pane_width / 2.).abs() > px(1.)
+                            if (column.size.width - pane.size.width.min(default_width)).abs()
+                                > px(1.)
+                                || (column.center().x - pane.center().x).abs() > px(1.)
                             {
                                 return Err(
                                     "the default rendering column was not capped and centered"
@@ -457,7 +560,8 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                     window.on_next_frame(move |window, _| {
                         window.on_next_frame(move |window, cx| {
                             let wide = painted_column().size.width;
-                            if (wide - window.viewport_size().width).abs() > px(1.) {
+                            let pane = root.read(cx).active().reader.viewport_bounds();
+                            if (wide - pane.size.width).abs() > px(1.) {
                                 *finished.borrow_mut() = Err(
                                     "Full width did not expand the rendering column".to_owned(),
                                 );
@@ -633,7 +737,8 @@ fn split_divider_and_wrapped_source_are_interactive() -> Result<(), Box<dyn std:
                             }
                             window.on_next_frame(move |window, _| {
                                 window.on_next_frame(move |window, cx| {
-                                    let rail = width - px(8.);
+                                    let pane = root.read(cx).active().reader.viewport_bounds();
+                                    let rail = pane.right() - px(8.);
                                     window.dispatch_event(press(rail, 1), cx);
                                     window.dispatch_event(release(rail), cx);
                                     window.on_next_frame(move |window, _| {
@@ -876,6 +981,86 @@ fn the_title_bar_settings_switch_accepts_mouse_and_keyboard()
                     cx.quit();
                 });
             });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires native client-side window decorations"]
+fn the_client_frame_follows_maximize_and_restore() -> Result<(), Box<dyn std::error::Error>> {
+    use std::time::Duration;
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::centered(None, size(px(600.), px(480.)), cx)),
+                window_decorations: Some(WindowDecorations::Client),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            window
+                .spawn(cx, async move |cx| {
+                    let result = async {
+                        for (step, maximized) in [false, true, false].into_iter().enumerate() {
+                            let mut drawn = false;
+                            for _ in 0..60 {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(25))
+                                    .await;
+                                drawn = cx
+                                    .update(|window, cx| {
+                                        let inset = window.client_inset().unwrap_or_default();
+                                        let tabs = root.read(cx).tab_scroll.bounds();
+                                        let title_height = BAR_HEIGHT.to_pixels(window.rem_size());
+                                        let positioned = if maximized {
+                                            tabs.left() == px(0.) && tabs.top() == title_height
+                                        } else {
+                                            inset > px(0.)
+                                                && tabs.left() > inset
+                                                && tabs.top() > title_height + inset
+                                        };
+                                        window.is_maximized() == maximized && positioned
+                                    })
+                                    .map_err(|error| error.to_string())?;
+                                if drawn {
+                                    break;
+                                }
+                            }
+                            if !drawn {
+                                return Err(format!(
+                                    "the frame did not follow window state at step {step}"
+                                ));
+                            }
+                            if step < 2 {
+                                cx.update(|window, _| window.zoom_window())
+                                    .map_err(|error| error.to_string())?;
+                            }
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    let _ = cx.update(|_, cx| {
+                        *finished.borrow_mut() = result;
+                        cx.quit();
+                    });
+                })
+                .detach();
         });
     });
     outcome.replace(Ok(())).map_err(Into::into)
@@ -1866,7 +2051,7 @@ fn the_tab_menu_saves_its_document_only_when_dirty() -> Result<(), Box<dyn std::
             after_layout(window, move |window, cx| {
                 let workspace = root.read(cx);
                 let scroll = &workspace.tab_scroll;
-                let top = window.client_inset().unwrap_or_default();
+                let top = WindowFrame::new(window).content_bounds(window).top();
                 if (scroll.bounds().top() - top - BAR_HEIGHT.to_pixels(window.rem_size())).abs() > px(1.) {
                     *finished.borrow_mut() = Err("the title bar did not use the shared bar height");
                     cx.quit();

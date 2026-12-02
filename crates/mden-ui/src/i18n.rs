@@ -75,6 +75,8 @@ messages! {
     NoDocument => "no-document",
     NewDocument => "new-document",
     DropFilesOrFolder => "drop-files-or-folder",
+    RecentFiles => "recent-files",
+    RecentFolders => "recent-folders",
     Reader => "reader",
     Source => "source",
     Split => "split",

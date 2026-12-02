@@ -20,6 +20,7 @@ use crate::{
 use super::{
     Mode, Notice, NoticeDetail, Sidebar, Tab, TabPosition, Workspace,
     tabs::{DEFAULT_TAB_SIDEBAR_WIDTH, MIN_TAB_SIDEBAR_WIDTH},
+    welcome::{RECENT_PATH_LIMIT, remember_path},
 };
 
 pub fn session_path() -> Option<PathBuf> {
@@ -47,6 +48,8 @@ pub struct Session {
     sidebar: Sidebar,
     sidebar_open: bool,
     collapsed: Vec<SavedPath>,
+    recent_files: Option<Vec<SavedPath>>,
+    recent_folders: Vec<SavedPath>,
     selected: usize,
     tabs: Vec<SavedTab>,
 }
@@ -71,6 +74,8 @@ impl Default for Session {
             sidebar: Sidebar::Files,
             sidebar_open: false,
             collapsed: Vec::new(),
+            recent_files: None,
+            recent_folders: Vec::new(),
             selected: 0,
             tabs: Vec::new(),
         }
@@ -168,6 +173,7 @@ enum WindowMode {
 #[serde(default)]
 struct SavedTab {
     path: Option<SavedPath>,
+    welcome: Option<bool>,
     caret: usize,
     source_line: f32,
     reader_line: f32,
@@ -284,6 +290,9 @@ impl Workspace {
         self.sidebar = session.sidebar;
         self.sidebar_open = session.sidebar_open;
         self.show_word_count = session.show_word_count;
+        let recover_recent_files = session.recent_files.is_none();
+        self.recent_files = load_recent_paths(session.recent_files.unwrap_or_default());
+        self.recent_folders = load_recent_paths(session.recent_folders);
         if self.dark != session.dark {
             self.toggle_theme(cx);
         }
@@ -310,6 +319,9 @@ impl Workspace {
                 missing += 1;
                 continue;
             };
+            if recover_recent_files && let Some(path) = document.path() {
+                remember_path(&mut self.recent_files, path.to_owned());
+            }
             if document.is_dirty()
                 && let Some(path) = document.path()
             {
@@ -328,13 +340,18 @@ impl Workspace {
             } else {
                 0.
             };
+            let welcome = saved.welcome.unwrap_or(session.mode == Mode::Reader)
+                && document.path().is_none()
+                && !document.is_dirty()
+                && document.rope().len_bytes() == 0;
             let mut tab = Tab::new(
-                document,
+                Some(document),
                 self.palette(),
                 self.assets_dir.clone(),
                 window,
                 cx,
             );
+            tab.welcome = welcome;
             tab.editor.update(cx, |editor, cx| {
                 editor.restore_position(saved.caret, source_line, saved.preview, cx);
             });
@@ -346,6 +363,10 @@ impl Workspace {
         if !tabs.is_empty() {
             self.tabs = tabs;
             self.selected = selected;
+        }
+        if recover_recent_files && let Some(path) = self.active().editor.read(cx).document().path()
+        {
+            remember_path(&mut self.recent_files, path.to_owned());
         }
         self.reveal_selected_tab();
         let caret_line = self.active().editor.read(cx).position().0;
@@ -394,6 +415,7 @@ impl Workspace {
             .unwrap_or(source_line);
             tabs.push(SavedTab {
                 path: document.path().map(SavedPath::from),
+                welcome: Some(tab.welcome),
                 caret,
                 source_line,
                 reader_line,
@@ -424,11 +446,30 @@ impl Workspace {
             sidebar: self.sidebar,
             sidebar_open: self.sidebar_open,
             collapsed: collapsed.into_iter().map(SavedPath::from).collect(),
+            recent_files: Some(
+                self.recent_files
+                    .iter()
+                    .map(|path| SavedPath::from(path.as_path()))
+                    .collect(),
+            ),
+            recent_folders: self
+                .recent_folders
+                .iter()
+                .map(|path| SavedPath::from(path.as_path()))
+                .collect(),
             selected,
             tabs,
         }
         .write(path)
     }
+}
+
+fn load_recent_paths(paths: Vec<SavedPath>) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .take(RECENT_PATH_LIMIT)
+        .map(SavedPath::to_path_buf)
+        .collect()
 }
 
 #[cfg(test)]
@@ -453,6 +494,8 @@ mod tests {
             markdown_completion: false,
             language: Some(Language::French),
             split_reversed: true,
+            recent_files: Some(vec![SavedPath::from(expected_path.as_path())]),
+            recent_folders: vec![SavedPath::from(directory.path())],
             tabs: vec![
                 SavedTab {
                     path: Some(SavedPath::from(expected_path.as_path())),
@@ -475,6 +518,14 @@ mod tests {
         assert!(!restored.markdown_completion);
         assert_eq!(restored.language, Some(Language::French));
         assert!(restored.split_reversed);
+        assert_eq!(
+            load_recent_paths(restored.recent_files.unwrap()),
+            [expected_path.clone()]
+        );
+        assert_eq!(
+            load_recent_paths(restored.recent_folders),
+            [directory.path()]
+        );
         assert_eq!(restored.tabs.len(), 2);
         let draft = restored.tabs[0].document()?;
         assert!(draft.is_dirty());
