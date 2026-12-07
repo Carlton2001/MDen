@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::{
-    Mode, Notice, NoticeDetail, Sidebar, Tab, TabPosition, Workspace,
+    Mode, Notice, NoticeDetail, Tab, TabPosition, Workspace,
     tabs::{DEFAULT_TAB_SIDEBAR_WIDTH, MIN_TAB_SIDEBAR_WIDTH},
     welcome::{RECENT_PATH_LIMIT, remember_path},
 };
@@ -45,9 +45,10 @@ pub struct Session {
     split_reversed: bool,
     show_word_count: bool,
     folder: Option<SavedPath>,
-    sidebar: Sidebar,
+    #[serde(rename = "sidebar", skip_serializing)]
+    legacy_sidebar: Option<LegacySidebar>,
     sidebar_open: bool,
-    collapsed: Vec<SavedPath>,
+    outline_open: bool,
     recent_files: Option<Vec<SavedPath>>,
     recent_folders: Vec<SavedPath>,
     selected: usize,
@@ -71,9 +72,9 @@ impl Default for Session {
             split_reversed: false,
             show_word_count: false,
             folder: None,
-            sidebar: Sidebar::Files,
+            legacy_sidebar: None,
             sidebar_open: false,
-            collapsed: Vec::new(),
+            outline_open: false,
             recent_files: None,
             recent_folders: Vec::new(),
             selected: 0,
@@ -82,7 +83,22 @@ impl Default for Session {
     }
 }
 
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum LegacySidebar {
+    Files,
+    Outline,
+}
+
 impl Session {
+    fn panel_visibility(&self) -> (bool, bool) {
+        let legacy_outline = self.legacy_sidebar == Some(LegacySidebar::Outline);
+        (
+            self.sidebar_open && !legacy_outline,
+            self.outline_open || (self.sidebar_open && legacy_outline),
+        )
+    }
+
     fn tab_position(&self) -> TabPosition {
         self.tab_position.unwrap_or(if self.vertical_tabs {
             TabPosition::Left
@@ -287,8 +303,7 @@ impl Workspace {
             0.5
         };
         self.split_reversed = session.split_reversed;
-        self.sidebar = session.sidebar;
-        self.sidebar_open = session.sidebar_open;
+        (self.sidebar_open, self.outline_open) = session.panel_visibility();
         self.show_word_count = session.show_word_count;
         let recover_recent_files = session.recent_files.is_none();
         self.recent_files = load_recent_paths(session.recent_files.unwrap_or_default());
@@ -303,11 +318,6 @@ impl Workspace {
             .filter(|path| path.is_dir())
         {
             self.set_folder(folder, cx);
-            self.collapsed = session
-                .collapsed
-                .iter()
-                .map(SavedPath::to_path_buf)
-                .collect();
         }
 
         let mut tabs = Vec::new();
@@ -371,6 +381,7 @@ impl Workspace {
         self.reveal_selected_tab();
         let caret_line = self.active().editor.read(cx).position().0;
         self.focus_panel_at(caret_line, window, cx);
+        self.reset_outline_scroll(cx);
         self.update_watch(cx);
         if !drafts_on_disk.is_empty() {
             self.files_changed(drafts_on_disk, cx);
@@ -426,8 +437,6 @@ impl Workspace {
                 }),
             });
         }
-        let mut collapsed: Vec<_> = self.collapsed.iter().map(PathBuf::as_path).collect();
-        collapsed.sort_unstable();
         Session {
             window: Some(window.window_bounds().into()),
             mode: self.mode,
@@ -443,9 +452,9 @@ impl Workspace {
             split_reversed: self.split_reversed,
             show_word_count: self.show_word_count,
             folder: self.folder.as_deref().map(SavedPath::from),
-            sidebar: self.sidebar,
+            legacy_sidebar: None,
             sidebar_open: self.sidebar_open,
-            collapsed: collapsed.into_iter().map(SavedPath::from).collect(),
+            outline_open: self.outline_open,
             recent_files: Some(
                 self.recent_files
                     .iter()
@@ -494,6 +503,8 @@ mod tests {
             markdown_completion: false,
             language: Some(Language::French),
             split_reversed: true,
+            sidebar_open: true,
+            outline_open: true,
             recent_files: Some(vec![SavedPath::from(expected_path.as_path())]),
             recent_folders: vec![SavedPath::from(directory.path())],
             tabs: vec![
@@ -518,6 +529,7 @@ mod tests {
         assert!(!restored.markdown_completion);
         assert_eq!(restored.language, Some(Language::French));
         assert!(restored.split_reversed);
+        assert_eq!(restored.panel_visibility(), (true, true));
         assert_eq!(
             load_recent_paths(restored.recent_files.unwrap()),
             [expected_path.clone()]
@@ -548,15 +560,27 @@ mod tests {
 
     #[test]
     fn older_sessions_use_default_layout() -> Result<(), toml::de::Error> {
-        let session: Session = toml::from_str("full_width = true")?;
+        let session: Session = toml::from_str("full_width = true\ncollapsed = ['manual']")?;
         assert_eq!(session.tab_position(), TabPosition::Top);
         assert_eq!(session.tab_sidebar_width, DEFAULT_TAB_SIDEBAR_WIDTH);
         assert!(session.markdown_toolbar);
         assert!(session.markdown_completion);
         assert_eq!(session.language, None);
         assert!(!session.split_reversed);
+        assert_eq!(session.panel_visibility(), (false, false));
         let session: Session = toml::from_str("vertical_tabs = true")?;
         assert_eq!(session.tab_position(), TabPosition::Left);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_sidebar_restores_the_panel_that_was_visible() -> Result<(), toml::de::Error> {
+        let files: Session = toml::from_str("sidebar = 'files'\nsidebar_open = true")?;
+        let outline: Session = toml::from_str("sidebar = 'outline'\nsidebar_open = true")?;
+        let hidden: Session = toml::from_str("sidebar = 'outline'\nsidebar_open = false")?;
+        assert_eq!(files.panel_visibility(), (true, false));
+        assert_eq!(outline.panel_visibility(), (false, true));
+        assert_eq!(hidden.panel_visibility(), (false, false));
         Ok(())
     }
 }

@@ -158,23 +158,22 @@ Reader, Split, and Visual Editing center the rendered content in a column up to 
 * **Window title bar.** Show the MDen name and a simplified copper SVG logo at 1.25 rem in the settings button. Use the same SVG renderer as the toolbar icons so it scales with the display. In MDen’s window decorations, drag the title row outside the window buttons to move the window, or double-click to maximize or restore where supported. With server-side decorations, MDen shows its branding below the system title bar.
   * On Wayland, a floating window with client-side decorations has a thin border in the active theme, rounded corners, and an exterior shadow. Drag an edge or a corner to resize the window. Tiled edges sit flush against their boundaries, and maximized and full-screen windows fill their allocated area. The compositor draws server-side decorations, and Windows supplies its native frame and shadow.
   * Keep **Open Markdown** and **Open Folder** available in the title bar in every mode.
-  * Drop local files or a folder from the system file manager onto the workspace. Files open in tabs and existing tabs for the same paths are selected. A dropped folder opens the Files sidebar. Dropping images onto the source editor or an editable block still inserts them into the document.
+  * Drop local files or a folder from the system file manager onto the workspace. Files open in tabs and existing tabs for the same paths are selected. A dropped folder opens the left folder panel. Dropping images onto the source editor or an editable block still inserts them into the document.
 * **Settings menu.** Open it from the **MDen** button in the title bar or **Open Settings** in the command palette. The **Markdown completion** switch uses the Oxyde-style sliding thumb and controls delimiter pairing, suggestions, and template commands in editing modes. Enable it by default and restore the preference with the session. List continuation is always available. Click outside or press `Esc` to dismiss the menu.
   * The **Language** dropdown offers **Français** and **English**. The choice immediately updates the interface, including command palette labels and search, and is saved with the session on close. On first launch or when restoring a session without a language preference, use French for a French system locale and English otherwise.
   * The **Tab position** dropdown offers **Top**, **Left**, **Right**, and **Bottom**. Apply the choice immediately and restore it with the session. Restore older sessions with vertical tabs on the left.
   * Tab and Shift+Tab move between controls. Enter or Space opens a dropdown, the arrow keys move the highlight, and Enter or Space confirms. Escape first closes the dropdown, then dismisses the settings menu.
   * The interface uses embedded Fluent catalogs. English messages fall back to French if a translation is missing. Markdown contents are independent of the interface language.
 * **Document tabs.** Place tabs and their dirty indicators below the title bar by default. In the bottom position, place the tab strip below the active document’s status bar. Use the theme’s muted text color for inactive tab titles in both orientations. In either horizontal strip, **New tab** directly follows the last tab. Each scroll arrow appears when there is more content in its direction.
-  * Show the welcome page at startup with no document and in every new tab opened with **New tab** or `Ctrl+N`. From the welcome page, **New document** starts editing in the current tab. Opening a file uses the current welcome tab or selects an existing tab for that file. Opening a folder shows its Files sidebar.
+  * Show the welcome page at startup with no document and in every new tab opened with **New tab** or `Ctrl+N`. From the welcome page, **New document** starts editing in the current tab. Opening a file uses the current welcome tab or selects an existing tab for that file. Opening a folder shows the left folder panel.
   * List up to eight recently opened files and eight explicitly opened folders on the welcome page, newest first. Selecting an entry opens it in MDen and moves it to the top of its list. The session saves the lists and restores welcome tabs.
   * Drag a tab to reorder it in either orientation. A preview follows the pointer, other tabs slide aside at the destination, and holding the pointer at a scroll edge reveals additional tabs. Releasing outside the strip cancels the reorder. Keep the active tab selected and restore the order with the session.
   * Drag the divider between a vertical tab strip and the document to resize the strip. Double-click the divider to fit the longest tab label within the available space. Truncate labels with an ellipsis when space is limited. Use the same width for left and right layouts and restore it with the session.
   * Show the full file path in each saved tab’s tooltip. Align the 2.25 rem close button with the right edge of each tab. Middle-click also closes the tab through the same unsaved-changes dialog. The view mode selector lives in the status bar.
   * Right-click a tab for **Save** and **Save As…**, with their shortcuts. Both commands apply to that tab. **Save** is disabled while its document has no unsaved changes.
 * **Close confirmation.** Display a modal in the active theme when closing an edited tab or exiting with unsaved changes. Cancel has initial keyboard focus, Tab cycles through the buttons, and Escape cancels. On exit, **Keep drafts** restores the unsaved changes on next launch when session storage is enabled. **Discard** closes without keeping those changes. If saving the session fails, the confirmation for closing anyway uses the same modal.
-* **Collapsible Left Sidebar (`Ctrl+Shift+B`).**
-  * *Files Tab:* Filtered tree of `.md` / `.markdown` files when a folder is opened.
-  * *Outline Tab:* Interactive `H1`–`H6` table of contents synced with the current viewport scroll position.
+* **Left folder panel (`Ctrl+Shift+B`).** Show the open folder's name above its files, with the full path in a tooltip and a **Change Folder…** command. With no folder open, offer **Open Folder**. List `.md` files from the open folder and its subfolders, matching the extension case-insensitively. Show the relative path below each filename in smaller text at reduced opacity. Update the list automatically when `.md` files are added or removed on disk.
+* **Document outline.** Use **Document Outline** in the tab bar to toggle a panel at the right edge of the document. On narrow document panes, the outline overlays the document. Show the active document's name and its interactive `H1`–`H6` table of contents, synced with the viewport scroll position. Hide the outline on welcome tabs. Restore the visibility of the folder and outline panels independently with the session.
 * **Command Palette & Quick Open:**
   * `Ctrl+P`: Fuzzy file finder across the open workspace folder.
   * `Ctrl+Shift+P`: Fuzzy command launcher (switch mode, toggle theme, export HTML/PDF, toggle word count).
@@ -191,7 +190,7 @@ Reader, Split, and Visual Editing center the rendered content in a column up to 
 * `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`): Undo / Redo.
 * `Ctrl+F` / `Ctrl+H`: Find / Find & Replace bar.
 * `Ctrl+B` (in editor with selection) / `Ctrl+I` / `Ctrl+K` / `Ctrl+E`: Wrap selection in `**bold**`, `*italic*`, `[link](url)`, or `` `code` ``.
-* `Ctrl+Shift+B` toggles sidebar visibility.
+* `Ctrl+Shift+B` toggles the folder panel.
 * `Ctrl++` / `Ctrl+-` / `Ctrl+0`: Zoom editor & reader font scale.
 
 ---
@@ -252,10 +251,10 @@ Execute milestones sequentially. Do not proceed to the next milestone until all 
 
 ### Milestone 3 — Split View, AST Scroll Sync & Workspace Navigation
 * Implement `Split` view with bidirectional scroll sync mapped via `BlockNode.line_range`.
-* Add the separate document tab row, collapsible sidebar (`Files` tree + live `Outline`), and fuzzy `Quick Open` (`Ctrl+P`).
+* Add the separate document tab row, folder panel, live document outline, and fuzzy `Quick Open` (`Ctrl+P`).
 * Wire the `notify` file watcher and native open/save dialogs described in §2.
 * **Verification:** Scrolling either pane in `Split` view tracks the exact corresponding block regardless of tall images or code blocks.
-* Verify that overflowing tabs remain reachable, that opening, selecting, or closing tabs leaves the title bar available for dragging, and that `Ctrl+Shift+B` toggles the sidebar.
+* Verify that overflowing tabs remain reachable, that opening, selecting, or closing tabs leaves the title bar available for dragging, and that `Ctrl+Shift+B` toggles the folder panel.
 
 ### Milestone 4 — Visual Editing (WYSIWYM) & Interactive GFM
 * Implement `LivePreview` mode: render blocks in reader layout while dynamically swapping only the active cursor block/inline element to raw source editing without layout jitter.

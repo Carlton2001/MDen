@@ -97,7 +97,6 @@ lucide_icons! {
     Pilcrow => "pilcrow",
     Plus => "plus",
     Quote => "quote",
-    Refresh => "refresh-cw",
     Square => "square",
     SquareCode => "square-code",
     Strikethrough => "strikethrough",

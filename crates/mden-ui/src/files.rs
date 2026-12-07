@@ -1,26 +1,11 @@
 use std::{
-    collections::{BTreeMap, HashSet},
-    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
 };
 
 #[derive(Default)]
 pub(crate) struct FileIndex {
-    tree: Folder,
     pub paths: Vec<PathBuf>,
-}
-
-#[derive(Default)]
-struct Folder {
-    folders: BTreeMap<OsString, Folder>,
-    files: Vec<usize>,
-}
-
-pub(crate) struct FileRow {
-    pub relative: PathBuf,
-    pub depth: usize,
-    pub folder: bool,
 }
 
 impl FileIndex {
@@ -46,52 +31,14 @@ impl FileIndex {
             }
         }
         paths.sort_unstable();
-        let mut tree = Folder::default();
-        for (index, path) in paths.iter().enumerate() {
-            let mut folder = &mut tree;
-            if let Some(parent) = path.parent() {
-                for component in parent.components() {
-                    folder = folder
-                        .folders
-                        .entry(component.as_os_str().to_owned())
-                        .or_default();
-                }
-            }
-            folder.files.push(index);
-        }
-        Ok(Self { paths, tree })
+        Ok(Self { paths })
     }
 
-    pub fn rows(&self, collapsed: &HashSet<PathBuf>) -> Vec<FileRow> {
-        let mut rows = Vec::new();
-        self.add_rows(&self.tree, Path::new(""), 0, collapsed, &mut rows);
-        rows
-    }
-
-    fn add_rows(
-        &self,
-        folder: &Folder,
-        parent: &Path,
-        depth: usize,
-        collapsed: &HashSet<PathBuf>,
-        rows: &mut Vec<FileRow>,
-    ) {
-        for (name, children) in &folder.folders {
-            let path = parent.join(name);
-            rows.push(FileRow {
-                relative: path.clone(),
-                depth,
-                folder: true,
-            });
-            if !collapsed.contains(&path) {
-                self.add_rows(children, &path, depth + 1, collapsed, rows);
-            }
-        }
-        rows.extend(folder.files.iter().map(|&index| FileRow {
-            relative: self.paths[index].clone(),
-            depth,
-            folder: false,
-        }));
+    pub fn md_paths(&self) -> impl Iterator<Item = &Path> {
+        self.paths.iter().map(PathBuf::as_path).filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        })
     }
 
     pub fn search(&self, query: &str) -> Vec<usize> {
@@ -159,18 +106,19 @@ mod tests {
         let directory = tempfile::tempdir()?;
         fs::create_dir(directory.path().join("manual"))?;
         fs::write(directory.path().join("guide.md"), "intro")?;
+        fs::write(directory.path().join("manual/setup.MD"), "setup")?;
         fs::write(directory.path().join("manual/User-Guide.MARKDOWN"), "intro")?;
         fs::write(directory.path().join("guide.txt"), "excluded")?;
         let index = FileIndex::scan(directory.path())?;
-        assert_eq!(index.paths.len(), 2);
+        assert_eq!(index.paths.len(), 3);
         assert_eq!(index.paths[index.search("gde")[0]], Path::new("guide.md"));
         assert_eq!(
             index.paths[index.search("man/gde")[0]],
             Path::new("manual/User-Guide.MARKDOWN")
         );
         assert_eq!(
-            index.rows(&HashSet::from([PathBuf::from("manual")])).len(),
-            2
+            index.md_paths().collect::<Vec<_>>(),
+            [Path::new("guide.md"), Path::new("manual/setup.MD")]
         );
         Ok(())
     }

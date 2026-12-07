@@ -174,11 +174,12 @@ fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
     let first = folder.join("first.md");
     let second = folder.join("deuxième.markdown");
     fs::write(&first, "# First")?;
-    fs::write(&second, "# Second")?;
+    fs::write(&second, "# Second\n\n## Details")?;
     let themes = Themes::load()?;
     let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
     let finished = outcome.clone();
     application().run(move |cx| {
+        bind_keys(cx);
         let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
             cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
         }) else {
@@ -201,19 +202,57 @@ fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
                         cx.quit();
                         return;
                     }
+                    let tab_bar = workspace.tab_scroll.bounds();
+                    let right = WindowFrame::new(window).content_bounds(window).right();
+                    let bar_height = BAR_HEIGHT.to_pixels(window.rem_size());
+                    click_at(
+                        point(right - bar_height / 2., tab_bar.center().y),
+                        MouseButton::Left,
+                        window,
+                        cx,
+                    );
                     root.update(cx, |workspace, cx| workspace.change_mode(Mode::Source, window, cx));
                     after_draw(window, move |window, cx| {
                         drop_at([second, first.clone()], window, cx);
-                        after_draw(window, move |_, cx| {
+                        after_draw(window, move |window, cx| {
                             let workspace = root.read(cx);
-                            *finished.borrow_mut() = if workspace.tabs.len() == 2
-                                && workspace.active().editor.read(cx).document().path() == Some(&first)
+                            if workspace.tabs.len() != 2
+                                || workspace.active().editor.read(cx).document().path() != Some(&first)
                             {
-                                Ok(())
-                            } else {
-                                Err("the drop over Source did not open the new file and select the existing tab")
-                            };
-                            cx.quit();
+                                *finished.borrow_mut() = Err("the drop over Source did not open the new file and select the existing tab");
+                                cx.quit();
+                                return;
+                            }
+                            if !workspace.sidebar_open
+                                || !workspace.outline_open
+                                || workspace.outline_scroll.bounds_for_item(0).is_none()
+                                || workspace.outline_scroll.bounds_for_item(1).is_some()
+                            {
+                                *finished.borrow_mut() = Err("the folder and first document's outline were not visible together");
+                                cx.quit();
+                                return;
+                            }
+                            window.dispatch_keystroke(Keystroke::parse("ctrl-tab").unwrap(), cx);
+                            window.dispatch_keystroke(Keystroke::parse("ctrl-shift-b").unwrap(), cx);
+                            after_draw(window, move |window, cx| {
+                                let workspace = root.read(cx);
+                                let heading = workspace.outline_scroll.bounds_for_item(1);
+                                *finished.borrow_mut() = if let Some(heading) = heading
+                                    && workspace.outline_open
+                                    && !workspace.sidebar_open
+                                    && workspace.folder.as_ref() == Some(&folder)
+                                {
+                                    click_at(heading.center(), MouseButton::Left, window, cx);
+                                    if root.read(cx).active().editor.read(cx).position().0 == 2 {
+                                        Ok(())
+                                    } else {
+                                        Err("selecting a heading did not navigate in the new tab")
+                                    }
+                                } else {
+                                    Err("switching tabs or toggling the folder broke the outline")
+                                };
+                                cx.quit();
+                            });
                         });
                     });
                 });
@@ -486,7 +525,8 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                             workspace.set_tab_position(TabPosition::Right, cx);
                             workspace.split_ratio = 0.63;
                             workspace.show_word_count = true;
-                            workspace.sidebar = Sidebar::Outline;
+                            workspace.sidebar_open = true;
+                            workspace.outline_open = true;
                             workspace.follow_source(27.5, cx);
                             workspace.active().editor.update(cx, |editor, cx| {
                                 let rope = editor.document().rope();
@@ -520,7 +560,8 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                                 || workspace.tab_position != TabPosition::Right
                                 || workspace.split_ratio != 0.63
                                 || !workspace.show_word_count
-                                || workspace.sidebar != Sidebar::Outline
+                                || !workspace.sidebar_open
+                                || !workspace.outline_open
                             {
                                 return Err(
                                     "the appearance and layout settings were not restored".into()

@@ -1,6 +1,5 @@
 use std::{
     cell::Cell,
-    collections::HashSet,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -16,7 +15,7 @@ use mden_core::Document;
 use crate::{
     assets,
     dimensions::{BAR_HEIGHT, LIST_OVERDRAW, RULE_WIDTH},
-    files::{FileIndex, FileRow},
+    files::FileIndex,
     i18n::{FluentArgs, I18n, Message},
     icons::Icon,
     scroll::{self, BlockAnchor},
@@ -120,13 +119,6 @@ enum Picker {
 enum Close {
     Tab(EntityId),
     Window,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Sidebar {
-    Files,
-    Outline,
 }
 
 struct Tab {
@@ -358,15 +350,14 @@ pub struct Workspace {
     tab_menu: Option<tabs::TabMenu>,
     error: Option<Notice>,
     watch: Option<WatchPaths>,
-    sidebar: Sidebar,
     sidebar_open: bool,
-    sidebar_scroll: ScrollHandle,
+    files_scroll: ScrollHandle,
+    outline_open: bool,
+    outline_scroll: ScrollHandle,
     folder: Option<PathBuf>,
     scan_ticket: u64,
     scanning: bool,
     index: Rc<FileIndex>,
-    collapsed: HashSet<PathBuf>,
-    rows: Vec<FileRow>,
     picker: Option<Picker>,
     query: Entity<SourceEditor>,
     matches: Vec<usize>,
@@ -469,15 +460,14 @@ impl Workspace {
             tab_menu: None,
             error,
             watch,
-            sidebar: Sidebar::Files,
             sidebar_open: show_folder,
-            sidebar_scroll: ScrollHandle::new(),
+            files_scroll: ScrollHandle::new(),
+            outline_open: false,
+            outline_scroll: ScrollHandle::new(),
             folder: None,
             scan_ticket: 0,
             scanning: false,
             index: Rc::default(),
-            collapsed: HashSet::new(),
-            rows: Vec::new(),
             picker: None,
             query,
             matches: Vec::new(),
@@ -640,6 +630,7 @@ impl Workspace {
         self.reveal_selected_tab();
         self.error = None;
         self.focus_panel(window, cx);
+        self.reset_outline_scroll(cx);
         cx.notify();
     }
 
@@ -904,7 +895,6 @@ impl Workspace {
                 if let Some(folder) = &self.folder {
                     welcome::remember_path(&mut self.recent_folders, folder.clone());
                 }
-                self.sidebar = Sidebar::Files;
                 self.sidebar_open = true;
                 cx.notify();
             } else if let Err(error) = self.open_file(path.clone(), window, cx) {
@@ -959,8 +949,7 @@ impl Workspace {
         let path = dunce::canonicalize(&path).unwrap_or(path);
         if self.folder.as_ref() != Some(&path) {
             self.index = Rc::default();
-            self.collapsed.clear();
-            self.rows.clear();
+            self.files_scroll = ScrollHandle::new();
             self.folder = Some(path.clone());
             self.configure_editor_completion(cx);
         }
@@ -980,7 +969,6 @@ impl Workspace {
                 match scanned {
                     Ok(index) => {
                         workspace.index = Rc::new(index);
-                        workspace.rows = workspace.index.rows(&workspace.collapsed);
                         workspace.configure_editor_completion(cx);
                         if workspace.picker == Some(Picker::Files) {
                             workspace.update_matches(cx);

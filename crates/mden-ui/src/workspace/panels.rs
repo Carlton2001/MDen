@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Decorations, EntityId, ExternalPaths, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, Pixels, Point, Rems, SharedString, Window, canvas, div, point, prelude::*, rems,
-    rgb,
+    AnyElement, Context, Decorations, Div, EntityId, ExternalPaths, Focusable, FontWeight,
+    KeyDownEvent, MouseButton, Point, Rems, ScrollHandle, SharedString, Stateful, Window, canvas,
+    div, prelude::*, rems, rgb,
 };
 use mden_core::{Document, LineEnding};
 use unicode_segmentation::UnicodeSegmentation;
@@ -12,288 +12,306 @@ use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
     files::fuzzy_score,
     i18n::{FluentArgs, I18n, Message},
-    icons::{ControlLabel, Icon},
+    icons::{ControlLabel, Icon, attach_tooltip},
     reader::{READING_COLUMN_WIDTH, reader},
     scroll,
     scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
-    theme::INTERFACE_FONT,
+    theme::{INTERFACE_FONT, Palette},
 };
 
 use super::{
     Close, CloseDocument, CommandPalette, LivePreviewMode, Mode, NewTab, NextTab, OpenDocument,
-    OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument, SaveDocumentAs, Sidebar,
+    OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument, SaveDocumentAs,
     SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace, button,
     export::{COMMANDS, Command},
     frame::WindowFrame,
     split::{Divider, DividerPosition},
+    tabs::{MAX_TAB_SIDEBAR_FRACTION, tab_title},
 };
 
-const SIDEBAR_ROW_HEIGHT: Rems = rems(1.625);
+const NAVIGATION_WIDTH: Rems = rems(14.875);
+const FOLDER_FRACTION: f32 = 0.35;
+
+fn navigation_list(
+    list: Stateful<Div>,
+    scrollbar_id: &'static str,
+    scroll: &ScrollHandle,
+    theme: Palette,
+) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .child(
+            list.size_full()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .pr(TRACK_WIDTH),
+        )
+        .child(scrollbar(
+            scrollbar_id,
+            Axis::Vertical,
+            ScrollTarget::Handle(scroll.clone()),
+            theme,
+        ))
+}
+
+fn navigation_header(title: SharedString, theme: Palette) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .h(BAR_HEIGHT)
+        .pl_3()
+        .text_xs()
+        .text_color(rgb(theme.muted))
+        .child(div().flex_1().min_w_0().truncate().child(title))
+}
+
+fn navigation_name() -> Div {
+    div()
+        .w_full()
+        .px_3()
+        .pb_2()
+        .truncate()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+}
 
 impl Workspace {
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn folder_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
-        let body = match self.sidebar {
-            Sidebar::Files => self.files_panel(cx).into_any_element(),
-            Sidebar::Outline => self.outline_panel(cx).into_any_element(),
-        };
-        div()
-            .relative()
+        let panel = div()
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .w(gpui::relative(0.35))
-            .max_w(rems(14.875))
+            .w(gpui::relative(FOLDER_FRACTION))
+            .max_w(NAVIGATION_WIDTH)
             .h_full()
             .border_r(RULE_WIDTH)
             .border_color(rgb(theme.border))
-            .bg(rgb(theme.surface))
-            .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .gap_1()
-                    .px_2()
-                    .py_2()
-                    .text_xs()
-                    .child(
-                        Icon::Folder
-                            .button(
-                                "files",
-                                i18n.text(Message::Files),
+            .bg(rgb(theme.surface));
+
+        let Some(folder) = &self.folder else {
+            return panel
+                .child(navigation_header(i18n.text(Message::Folder), theme))
+                .child(
+                    div().h(BAR_HEIGHT).text_xs().child(
+                        Icon::FolderOpen
+                            .bar_button(
+                                "open-folder-in-panel",
+                                (i18n.text(Message::OpenFolder), "Ctrl+Shift+O"),
                                 true,
-                                self.sidebar == Sidebar::Files,
+                                false,
                                 theme,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.change_sidebar(Sidebar::Files, cx)
-                            })),
-                    )
-                    .child(
-                        Icon::ListTree
-                            .button(
-                                "outline",
-                                i18n.text(Message::Outline),
-                                true,
-                                self.sidebar == Sidebar::Outline,
-                                theme,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.change_sidebar(Sidebar::Outline, cx)
+                            .w_full()
+                            .justify_start()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_paths(true, false, window, cx);
                             })),
                     ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("sidebar-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.sidebar_scroll)
-                            .pr(TRACK_WIDTH)
-                            .child(body),
-                    )
-                    .child(scrollbar(
-                        "sidebar-scrollbar",
-                        Axis::Vertical,
-                        ScrollTarget::Handle(self.sidebar_scroll.clone()),
-                        theme,
-                    )),
-            )
-    }
-
-    fn change_sidebar(&mut self, panel: Sidebar, cx: &mut Context<Self>) {
-        self.sidebar = panel;
-        self.sidebar_scroll.set_offset(Point::default());
-        cx.notify();
-    }
-
-    pub(super) fn reveal_outline(&self, line: f32, cx: &mut Context<Self>) {
-        if !self.sidebar_open || self.sidebar != Sidebar::Outline {
-            return;
-        }
-        let document = self.active().editor.read(cx).document();
-        let Some(index) = document
-            .ast()
-            .outline
-            .partition_point(|heading| heading.line as f32 <= line)
-            .checked_sub(1)
-        else {
-            return;
+                );
         };
-        let row_height = SIDEBAR_ROW_HEIGHT.to_pixels(self.rem_size);
-        let first = row_height * index;
-        let height = self.sidebar_scroll.bounds().size.height;
-        let offset = -self.sidebar_scroll.offset().y;
-        if height > Pixels::ZERO {
-            let target = if first < offset {
-                first
-            } else {
-                (first + row_height - height).max(offset)
-            };
-            if target != offset {
-                self.sidebar_scroll
-                    .set_offset(point(Pixels::ZERO, -target.max(Pixels::ZERO)));
-            }
-        }
-    }
-
-    fn files_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.palette();
-        let i18n = I18n::get(cx);
-        let active = self.active().editor.read(cx).document().path();
-        let mut panel = div().flex().flex_col().pb_2().text_sm().child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .pb_2()
-                .text_xs()
-                .child(
+        let name = folder
+            .file_name()
+            .unwrap_or(folder.as_os_str())
+            .to_string_lossy()
+            .replace(['\r', '\n'], " ");
+        let path = folder.to_string_lossy().replace(['\r', '\n'], " ");
+        panel
+            .child(
+                navigation_header(i18n.text(Message::OpenFolderTitle), theme).child(
                     Icon::FolderOpen
-                        .button(
-                            "open-folder",
-                            i18n.text(Message::OpenFolder),
-                            true,
+                        .bar_button(
+                            "change-folder",
+                            (i18n.text(Message::ChangeFolder), "Ctrl+Shift+O"),
+                            false,
                             false,
                             theme,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.choose_paths(true, false, window, cx);
                         })),
-                )
-                .when(self.folder.is_some(), |row| {
-                    row.child(
-                        Icon::Refresh
-                            .button(
-                                "refresh-folder",
-                                i18n.text(Message::RefreshFolder),
-                                false,
-                                false,
-                                theme,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(folder) = this.folder.clone() {
-                                    this.set_folder(folder, cx);
-                                }
-                            })),
-                    )
-                }),
-        );
-        if let Some(folder) = &self.folder {
-            let name = folder
-                .file_name()
-                .unwrap_or(folder.as_os_str())
-                .to_string_lossy()
-                .into_owned();
-            panel = panel.child(
-                div()
-                    .px_3()
-                    .pb_2()
-                    .truncate()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme.muted))
-                    .child(name),
-            );
-            for (index, file) in self.rows.iter().enumerate() {
-                let relative = file.relative.clone();
-                let path = folder.join(&relative);
-                let name = relative
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                let is_folder = file.folder;
-                let selected = active == Some(path.as_path());
-                let collapsed = self.collapsed.contains(&relative);
-                let caret = if collapsed {
-                    Icon::ChevronRight
-                } else {
-                    Icon::ChevronDown
-                };
-                let icon = match (is_folder, collapsed) {
-                    (true, true) => Icon::Folder,
-                    (true, false) => Icon::FolderOpen,
-                    (false, _) => Icon::FileText,
-                };
-                panel = panel.child(
-                    div()
-                        .id(("workspace-file", index))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .w_full()
-                        .h(SIDEBAR_ROW_HEIGHT)
-                        .pl(rems(0.5 + 0.8125 * file.depth.min(16) as f32))
-                        .pr_2()
-                        .when(selected, |row| {
-                            row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
-                        })
-                        .hover(move |row| row.bg(rgb(theme.raised)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if is_folder {
-                                if !this.collapsed.remove(&relative) {
-                                    this.collapsed.insert(relative.clone());
-                                }
-                                this.rows = this.index.rows(&this.collapsed);
-                                cx.notify();
-                            } else {
-                                this.open_path(path.clone(), window, cx);
-                            }
-                        }))
-                        .child(
-                            div()
-                                .w(rems(0.9375))
-                                .flex_shrink_0()
-                                .when(is_folder, |row| row.child(caret.render(theme.muted))),
-                        )
-                        .child(icon.render(if selected { theme.accent } else { theme.muted }))
-                        .child(div().min_w_0().truncate().child(name)),
-                );
-            }
-            if self.rows.is_empty() {
-                panel = panel.child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .text_xs()
-                        .text_color(rgb(theme.muted))
-                        .child(if self.scanning {
-                            i18n.text(Message::Scanning)
-                        } else {
-                            i18n.text(Message::NoMarkdownFiles)
-                        }),
-                );
-            }
-        }
-        panel
+                ),
+            )
+            .child(attach_tooltip(
+                navigation_name().id("folder-name").child(name),
+                SharedString::from(path),
+                theme,
+            ))
+            .child(navigation_list(
+                self.folder_files(folder, cx),
+                "files-scrollbar",
+                &self.files_scroll,
+                theme,
+            ))
     }
 
-    fn outline_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn folder_files(&self, folder: &std::path::Path, cx: &mut Context<Self>) -> Stateful<Div> {
+        let panel = div().id("folder-files").flex().flex_col().pb_2().text_sm();
         let theme = self.palette();
         let i18n = I18n::get(cx);
+        let active = self.active().editor.read(cx).document().path();
+        let mut paths = self.index.md_paths().peekable();
+        if paths.peek().is_none() {
+            return panel.child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(theme.muted))
+                    .child(if self.scanning {
+                        i18n.text(Message::Scanning)
+                    } else {
+                        i18n.text(Message::NoMdFiles)
+                    }),
+            );
+        }
+
+        panel.children(paths.enumerate().map(|(index, relative)| {
+            let path = folder.join(relative);
+            let name = relative
+                .file_name()
+                .unwrap_or(relative.as_os_str())
+                .to_string_lossy()
+                .replace(['\r', '\n'], " ");
+            let relative =
+                SharedString::from(relative.to_string_lossy().replace(['\r', '\n'], " "));
+            let selected = active == Some(path.as_path());
+            let row = div()
+                .id(("workspace-file", index))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .px_3()
+                .py_1()
+                .when(selected, |row| {
+                    row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
+                })
+                .hover(move |row| row.bg(rgb(theme.raised)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_path(path.clone(), window, cx);
+                }))
+                .child(Icon::FileText.render(if selected { theme.accent } else { theme.muted }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(name))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(rgb(theme.foreground).opacity(0.7))
+                                .child(relative.clone()),
+                        ),
+                );
+            attach_tooltip(row, relative, theme)
+        }))
+    }
+
+    pub(super) fn toggle_outline(&mut self, cx: &mut Context<Self>) {
+        self.outline_open = !self.outline_open;
+        self.reset_outline_scroll(cx);
+        cx.notify();
+    }
+
+    pub(super) fn reset_outline_scroll(&mut self, cx: &Context<Self>) {
+        self.outline_scroll = ScrollHandle::new();
+        self.reveal_outline(self.outline_line(cx), cx);
+    }
+
+    pub(super) fn reveal_outline(&self, line: f32, cx: &Context<Self>) {
+        if self.outline_open
+            && let Some(index) = self.outline_heading(line, cx)
+        {
+            self.outline_scroll.scroll_to_item(index);
+        }
+    }
+
+    fn outline_line(&self, cx: &Context<Self>) -> f32 {
         let tab = self.active();
         let editor = tab.editor.read(cx);
-        let document = editor.document();
-        let line = match self.mode {
+        match self.mode {
             Mode::Source => editor.top_line(),
             Mode::LivePreview => editor.live().map_or(0., |live| live.top_line() as f32),
-            _ => scroll::for_block(document, tab.reader_anchor()).unwrap_or_default(),
-        };
-        let active = document
+            _ => scroll::for_block(editor.document(), tab.reader_anchor()).unwrap_or_default(),
+        }
+    }
+
+    fn outline_heading(&self, line: f32, cx: &Context<Self>) -> Option<usize> {
+        self.active()
+            .editor
+            .read(cx)
+            .document()
             .ast()
             .outline
             .partition_point(|heading| heading.line as f32 <= line)
-            .checked_sub(1);
-        let mut panel = div().flex().flex_col().pb_2().text_sm();
+            .checked_sub(1)
+    }
+
+    fn outline_panel(&self, overlay: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.palette();
+        let i18n = I18n::get(cx);
+        let document = self.active().editor.read(cx).document();
+        let name = tab_title(document, false, &i18n);
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .h_full()
+            .w(gpui::relative(0.4))
+            .max_w(NAVIGATION_WIDTH)
+            .border_l(RULE_WIDTH)
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.surface))
+            .when(overlay, |panel| {
+                panel.absolute().top_0().right_0().w_full().occlude()
+            })
+            .child(
+                navigation_header(i18n.text(Message::Outline), theme).child(
+                    Icon::X
+                        .bar_button(
+                            "close-outline",
+                            i18n.text(Message::CloseOutline),
+                            false,
+                            false,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx))),
+                ),
+            )
+            .child(attach_tooltip(
+                navigation_name().id("outline-document").child(name.clone()),
+                name,
+                theme,
+            ))
+            .child(navigation_list(
+                self.outline_headings(cx),
+                "outline-scrollbar",
+                &self.outline_scroll,
+                theme,
+            ))
+    }
+
+    fn outline_headings(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = self.palette();
+        let i18n = I18n::get(cx);
+        let tab = self.active();
+        let document = tab.editor.read(cx).document();
+        let active = self.outline_heading(self.outline_line(cx), cx);
+        let mut panel = div()
+            .id(("outline-headings", tab.id()))
+            .flex()
+            .flex_col()
+            .pb_2()
+            .text_sm();
         for (index, heading) in document.ast().outline.iter().enumerate() {
             let line = heading.line;
             panel =
@@ -301,8 +319,9 @@ impl Workspace {
                     div()
                         .id(("outline-heading", index))
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
-                        .h(SIDEBAR_ROW_HEIGHT)
+                        .h(rems(1.625))
                         .pl(rems(0.75 + heading.level.saturating_sub(1) as f32 * 0.625))
                         .pr_2()
                         .when(active == Some(index), |row| {
@@ -872,8 +891,19 @@ impl Render for Workspace {
         }
         let frame = WindowFrame::new(window);
         frame.configure(window);
-        let show_status_labels =
-            frame.content_bounds(window).size.width >= rems(45.).to_pixels(self.rem_size);
+        let content_width = frame.content_bounds(window).size.width;
+        let show_status_labels = content_width >= rems(45.).to_pixels(self.rem_size);
+        let mut document_width = content_width;
+        if self.sidebar_open {
+            document_width -=
+                (content_width * FOLDER_FRACTION).min(NAVIGATION_WIDTH.to_pixels(self.rem_size));
+        }
+        if self.tab_position.is_vertical() {
+            document_width -= rems(self.tab_sidebar_width)
+                .to_pixels(self.rem_size)
+                .min(document_width * MAX_TAB_SIDEBAR_FRACTION);
+        }
+        let overlay_outline = document_width < rems(30.).to_pixels(self.rem_size);
         let content = div()
             .relative()
             .size_full()
@@ -1033,7 +1063,7 @@ impl Render for Workspace {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .when(self.sidebar_open, |pane| pane.child(self.sidebar(cx)))
+                    .when(self.sidebar_open, |pane| pane.child(self.folder_panel(cx)))
                     .child(
                         div()
                             .relative()
@@ -1046,11 +1076,23 @@ impl Render for Workspace {
                             })
                             .child(
                                 div()
+                                    .relative()
+                                    .flex()
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
                                     .overflow_hidden()
-                                    .child(self.body(cx)),
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h_full()
+                                            .overflow_hidden()
+                                            .child(self.body(cx)),
+                                    )
+                                    .when(self.outline_open && !welcome, |pane| {
+                                        pane.child(self.outline_panel(overlay_outline, cx))
+                                    }),
                             )
                             .when(self.tab_position == TabPosition::Right, |pane| {
                                 pane.child(self.tab_bar(cx))
