@@ -5,8 +5,8 @@ use std::{
 };
 
 use gpui::{
-    App, Bounds, CursorStyle, DispatchPhase, HitboxBehavior, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, WeakEntity, Window, canvas, fill, point, prelude::*,
+    App, Bounds, Context, CursorStyle, DispatchPhase, HitboxBehavior, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, WeakEntity, Window, canvas, fill, point, prelude::*, px,
     rems, rgb, size,
 };
 
@@ -18,6 +18,8 @@ use super::{
 };
 
 const HOVER_DELAY: Duration = Duration::from_millis(250);
+pub(super) const DEFAULT_NAVIGATION_WIDTH: f32 = 14.875;
+pub(super) const MIN_NAVIGATION_WIDTH: f32 = 8.;
 
 #[derive(Default)]
 struct Pointer {
@@ -35,7 +37,43 @@ pub(super) struct Divider {
 #[derive(Clone, Copy)]
 pub(super) enum DividerPosition {
     Split(f32),
-    Tabs { width: f32, right: bool },
+    Tabs {
+        width: f32,
+        right: bool,
+    },
+    Navigation {
+        panel: NavigationPanel,
+        width: Pixels,
+        maximum: Pixels,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum NavigationPanel {
+    Folder,
+    Outline,
+}
+
+impl NavigationPanel {
+    fn set_width(
+        self,
+        workspace: &mut Workspace,
+        width: Pixels,
+        maximum: Pixels,
+        rem: Pixels,
+        cx: &mut Context<Workspace>,
+    ) {
+        let maximum = maximum / rem;
+        let width = (width / rem).clamp(MIN_NAVIGATION_WIDTH.min(maximum), maximum);
+        let current = match self {
+            Self::Folder => &mut workspace.folder_width,
+            Self::Outline => &mut workspace.outline_width,
+        };
+        if *current != width {
+            *current = width;
+            cx.notify();
+        }
+    }
 }
 
 impl RenderOnce for Divider {
@@ -49,6 +87,14 @@ impl RenderOnce for Divider {
             DividerPosition::Split(_) => "split-divider",
             DividerPosition::Tabs { right: false, .. } => "tabs-left-divider",
             DividerPosition::Tabs { right: true, .. } => "tabs-right-divider",
+            DividerPosition::Navigation {
+                panel: NavigationPanel::Folder,
+                ..
+            } => "folder-divider",
+            DividerPosition::Navigation {
+                panel: NavigationPanel::Outline,
+                ..
+            } => "outline-divider",
         };
         let pointer = window
             .use_keyed_state(key, cx, |_, _| Rc::new(Pointer::default()))
@@ -68,6 +114,10 @@ impl RenderOnce for Divider {
                             area.left() + width
                         }
                     }
+                    DividerPosition::Navigation { panel, width, .. } => match panel {
+                        NavigationPanel::Folder => area.left() + width,
+                        NavigationPanel::Outline => area.right() - width,
+                    },
                 };
                 let hit_width = rems(0.4375).to_pixels(window.rem_size());
                 let bounds = Bounds::new(
@@ -132,6 +182,21 @@ impl RenderOnce for Divider {
                                         }
                                     });
                                 }
+                                DividerPosition::Navigation { panel, maximum, .. } => {
+                                    let width = match panel {
+                                        NavigationPanel::Folder => left,
+                                        NavigationPanel::Outline => area.size.width - left,
+                                    };
+                                    let _ = move_owner.update(cx, |workspace, cx| {
+                                        panel.set_width(
+                                            workspace,
+                                            width,
+                                            maximum,
+                                            window.rem_size(),
+                                            cx,
+                                        );
+                                    });
+                                }
                             }
                             cx.stop_propagation();
                         } else {
@@ -183,6 +248,19 @@ impl RenderOnce for Divider {
                             DividerPosition::Tabs { .. } => {
                                 let _ = owner.update(cx, |workspace, cx| {
                                     workspace.fit_tab_sidebar(window, cx)
+                                });
+                            }
+                            DividerPosition::Navigation { panel, maximum, .. } => {
+                                let _ = owner.update(cx, |workspace, cx| {
+                                    let width = workspace
+                                        .navigation_content_width(panel, maximum, window, cx);
+                                    panel.set_width(
+                                        workspace,
+                                        px(width.as_f32().ceil()),
+                                        maximum,
+                                        window.rem_size(),
+                                        cx,
+                                    );
                                 });
                             }
                         }

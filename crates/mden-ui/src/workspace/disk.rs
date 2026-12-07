@@ -48,10 +48,13 @@ impl ExternalChange {
 
 impl Workspace {
     pub fn files_changed(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let paths: Vec<_> = paths
+        let mut paths: Vec<_> = paths
             .into_iter()
             .map(|path| dunce::simplified(&path).to_owned())
             .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        let mut changed_ancestors = Vec::new();
         for index in 0..self.tabs.len() {
             let Some(path) = self.tabs[index]
                 .editor
@@ -62,33 +65,49 @@ impl Workspace {
             else {
                 continue;
             };
+            let ancestors = paths
+                .iter()
+                .filter(|changed| *changed != &path && path.starts_with(changed));
+            let before = changed_ancestors.len();
+            changed_ancestors.extend(ancestors.cloned());
+            if changed_ancestors.len() != before || paths.binary_search(&path).is_ok() {
+                self.inspect_disk(index, &path, cx);
+            }
+        }
+        if let Some(folder) = &self.folder {
+            changed_ancestors.extend(
+                paths
+                    .iter()
+                    .filter(|path| folder.starts_with(path))
+                    .cloned(),
+            );
             if paths
                 .iter()
-                .any(|changed| changed == &path || path.parent() == Some(changed.as_path()))
+                .any(|path| self.index.may_change(folder, path, self.scanning))
+            {
+                self.refresh_folder(cx);
+            }
+        }
+        if !changed_ancestors.is_empty() {
+            changed_ancestors.sort_unstable();
+            changed_ancestors.dedup();
+            self.request_watch(changed_ancestors, cx);
+        }
+    }
+
+    pub fn recheck_disk(&mut self, cx: &mut Context<Self>) {
+        for index in 0..self.tabs.len() {
+            if let Some(path) = self.tabs[index]
+                .editor
+                .read(cx)
+                .document()
+                .path()
+                .map(Path::to_owned)
             {
                 self.inspect_disk(index, &path, cx);
             }
         }
-        if let Some(folder) = self.folder.clone()
-            && paths.iter().any(|path| {
-                let Ok(relative) = path.strip_prefix(&folder) else {
-                    return false;
-                };
-                path.extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| {
-                        ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
-                    })
-                    && self
-                        .index
-                        .paths
-                        .binary_search_by(|path| path.as_path().cmp(relative))
-                        .is_ok()
-                        != path.is_file()
-            })
-        {
-            self.set_folder(folder, cx);
-        }
+        self.refresh_folder(cx);
     }
 
     pub fn watch_failed(&mut self, error: String, cx: &mut Context<Self>) {
@@ -128,6 +147,7 @@ impl Workspace {
         &mut self,
         index: usize,
         path: &Path,
+        overwrite_acknowledged: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let tab = &mut self.tabs[index];
@@ -139,12 +159,8 @@ impl Workspace {
         if version.is_saved(document) {
             return true;
         }
-        if tab
-            .disk
-            .as_ref()
-            .is_some_and(|change| !change.visible && change.version == version)
-        {
-            return true;
+        if let Some(change) = tab.disk.as_ref().filter(|change| change.version == version) {
+            return overwrite_acknowledged && !change.visible;
         }
         tab.disk = Some(ExternalChange {
             version,
@@ -187,6 +203,7 @@ impl Workspace {
             .map_or(source_line, |line| scroll::after_reload(old, &next, line));
         let reader_anchor = scroll::for_line(&next, reader_line);
         tab.disk = None;
+        tab.auto_save_task = None;
         tab.reset_reader(&next, self.rem_size);
         if let Some(anchor) = reader_anchor {
             tab.scroll_reader(anchor);

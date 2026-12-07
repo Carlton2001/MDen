@@ -45,19 +45,143 @@ fn after_draw(window: &mut Window, check: impl FnOnce(&mut Window, &mut App) + '
     window.on_next_frame(move |window, _| window.on_next_frame(check));
 }
 
+fn drag(from: Point<Pixels>, to: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: from,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position: to,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
+fn activate_welcome_item(index: usize, window: &mut Window, cx: &mut App) {
+    for _ in 0..index {
+        window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
+    }
+    let enter = Keystroke::parse("enter").unwrap();
+    window.dispatch_keystroke(enter.clone(), cx);
+    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }), cx);
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn folder_changes_update_the_panel_and_open_quick_picker() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::{path::Path, time::Duration};
+
+    let directory = tempfile::tempdir()?;
+    let folder = dunce::canonicalize(directory.path())?;
+    let initial = folder.join("initial");
+    let moved = folder.join("moved");
+    fs::create_dir(&initial)?;
+    fs::write(initial.join("note.md"), "# Test")?;
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        bind_keys(cx);
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(None, Some(folder), themes, None, window, cx))
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let result = async {
+                for (step, expected) in ["initial/note.md", "moved/note.md", "moved/recovered.md"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if step == 1 {
+                        fs::rename(&initial, &moved).map_err(|error| error.to_string())?;
+                        handle
+                            .update(cx, |workspace, _, cx| {
+                                workspace.files_changed(vec![initial.clone(), moved.clone()], cx);
+                            })
+                            .map_err(|error| error.to_string())?;
+                    } else if step == 2 {
+                        fs::rename(moved.join("note.md"), moved.join("recovered.md"))
+                            .map_err(|error| error.to_string())?;
+                        handle
+                            .update(cx, |workspace, _, cx| workspace.recheck_disk(cx))
+                            .map_err(|error| error.to_string())?;
+                    }
+
+                    let mut updated = false;
+                    for _ in 0..100 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(25))
+                            .await;
+                        updated = cx
+                            .update_window(handle.into(), |root, window, cx| {
+                                let root = root.downcast::<Workspace>().unwrap();
+                                if step == 0 && root.read(cx).picker.is_none() {
+                                    window.dispatch_keystroke(
+                                        Keystroke::parse("ctrl-p").unwrap(),
+                                        cx,
+                                    );
+                                }
+                                let workspace = root.read(cx);
+                                let expected = Path::new(expected);
+                                workspace.sidebar_open
+                                    && workspace.active().welcome
+                                    && workspace.index.md_paths().eq([expected])
+                                    && workspace.picker == Some(Picker::Files)
+                                    && workspace
+                                        .matches
+                                        .iter()
+                                        .map(|&index| workspace.index.paths[index].as_path())
+                                        .eq([expected])
+                            })
+                            .map_err(|error| error.to_string())?;
+                        if updated {
+                            break;
+                        }
+                    }
+                    if !updated {
+                        return Err(format!(
+                            "the folder panel and Quick Open did not show {expected}"
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            *finished.borrow_mut() = result;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
 #[test]
 #[ignore = "requires a native display server"]
 fn new_tabs_restore_the_welcome_page_and_open_recent_paths()
 -> Result<(), Box<dyn std::error::Error>> {
-    fn activate_item(index: usize, window: &mut Window, cx: &mut App) {
-        for _ in 0..index {
-            window.dispatch_keystroke(Keystroke::parse("tab").unwrap(), cx);
-        }
-        let enter = Keystroke::parse("enter").unwrap();
-        window.dispatch_keystroke(enter.clone(), cx);
-        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }), cx);
-    }
-
     let directory = tempfile::tempdir()?;
     let base = dunce::canonicalize(directory.path())?;
     let first = base.join("first.md");
@@ -87,7 +211,7 @@ fn new_tabs_restore_the_welcome_page_and_open_recent_paths()
         let _ = handle.update(cx, move |workspace, window, cx| {
             workspace.enable_session(session_path.clone(), None, window, cx);
             workspace.open_paths(&[first.clone(), first_folder.clone(), second.clone(), second_folder.clone(), first.clone()], window, cx);
-            workspace.close(Close::Tab(workspace.active().id()), window, cx);
+            workspace.close_tab(workspace.active().id(), window, cx);
             workspace.change_mode(Mode::Source, window, cx);
             let root = cx.entity();
             after_draw(window, move |window, cx| {
@@ -96,7 +220,7 @@ fn new_tabs_restore_the_welcome_page_and_open_recent_paths()
                     if !workspace.active().welcome || workspace.tabs.len() != 2 || workspace.mode != Mode::Source {
                         return Err("Ctrl+N did not open the welcome page alongside the source document".into());
                     }
-                    workspace.persist_session(false, window, cx)?;
+                    workspace.persist_session(window, cx)?;
                     let saved = Session::load(&session_path)?.ok_or("the session was not saved")?;
                     workspace.enable_session(session_path, Some(saved), window, cx);
                     if !workspace.active().welcome
@@ -113,7 +237,7 @@ fn new_tabs_restore_the_welcome_page_and_open_recent_paths()
                     return;
                 }
                 after_draw(window, move |window, cx| {
-                    activate_item(7, window, cx);
+                    activate_welcome_item(10, window, cx);
                     let workspace = root.read(cx);
                     if workspace.folder.as_ref() != Some(&first_folder)
                         || workspace.recent_folders.first() != Some(&first_folder)
@@ -127,7 +251,7 @@ fn new_tabs_restore_the_welcome_page_and_open_recent_paths()
                     let focus = workspace.focus.clone();
                     window.focus(&focus, cx);
                     after_draw(window, move |window, cx| {
-                        activate_item(4, window, cx);
+                        activate_welcome_item(4, window, cx);
                         let workspace = root.read(cx);
                         *finished.borrow_mut() = if workspace.tabs.len() == 2
                             && !workspace.active().welcome
@@ -143,6 +267,116 @@ fn new_tabs_restore_the_welcome_page_and_open_recent_paths()
             });
         });
     });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_welcome_page_flags_unavailable_paths_and_clears_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let missing = directory.path().join("deleted.md");
+    let present = directory.path().join("available.md");
+    let replaced_folder = directory.path().join("former-folder");
+    let session_path = directory.path().join("session.toml");
+    fs::write(&present, "# Available")?;
+    fs::write(&replaced_folder, "This path is now a file.")?;
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.enable_session(session_path.clone(), None, window, cx);
+            workspace.recent_files = vec![missing.clone(), present.clone()];
+            workspace.recent_folders = vec![replaced_folder.clone()];
+            workspace.refresh_recent_paths(cx);
+            cx.notify();
+        });
+        cx.spawn(async move |cx| {
+            for _ in 0..100 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
+                let ready = handle.update(cx, |workspace, _, _| {
+                    workspace.recent_errors.get(&(false, missing.clone()))
+                        == Some(&io::ErrorKind::NotFound)
+                        && workspace
+                            .recent_errors
+                            .contains_key(&(true, replaced_folder.clone()))
+                        && !workspace
+                            .recent_errors
+                            .contains_key(&(false, present.clone()))
+                });
+                if matches!(ready, Ok(true)) {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let root = cx.entity();
+                        after_draw(window, move |window, cx| {
+                            activate_welcome_item(4, window, cx);
+                            let workspace = root.read(cx);
+                            if !workspace.showing_welcome() || workspace.tabs.len() != 1 {
+                                *finished.borrow_mut() =
+                                    Err("a missing recent path opened a tab".into());
+                                cx.quit();
+                                return;
+                            }
+                            let focus = workspace.focus.clone();
+                            window.focus(&focus, cx);
+                            activate_welcome_item(7, window, cx);
+                            if root.read(cx).recent_files != [missing] || !present.is_file() {
+                                *finished.borrow_mut() =
+                                    Err("the remove button did not forget just the selected entry"
+                                        .into());
+                                cx.quit();
+                                return;
+                            }
+                            after_draw(window, move |window, cx| {
+                                activate_welcome_item(8, window, cx);
+                                let result = root.update(
+                                    cx,
+                                    |workspace, cx| -> Result<(), Box<dyn std::error::Error>> {
+                                        workspace.persist_session(window, cx)?;
+                                        let session = Session::load(&session_path)?;
+                                        workspace.enable_session(session_path, session, window, cx);
+                                        if !workspace.recent_files.is_empty()
+                                            || !workspace.recent_folders.is_empty()
+                                        {
+                                            return Err(
+                                                "the cleared history was restored from the session"
+                                                    .into(),
+                                            );
+                                        }
+                                        if !present.is_file() || !replaced_folder.is_file() {
+                                            return Err(
+                                                "clearing history removed a file from disk".into(),
+                                            );
+                                        }
+                                        Ok(())
+                                    },
+                                );
+                                *finished.borrow_mut() = result.map_err(|error| error.to_string());
+                                cx.quit();
+                            });
+                        });
+                    });
+                    return;
+                }
+            }
+            *finished.borrow_mut() = Err("unavailable paths were not identified".into());
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+
     outcome.replace(Ok(())).map_err(Into::into)
 }
 
@@ -202,11 +436,10 @@ fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
                         cx.quit();
                         return;
                     }
-                    let tab_bar = workspace.tab_scroll.bounds();
-                    let right = WindowFrame::new(window).content_bounds(window).right();
+                    let frame = WindowFrame::new(window).content_bounds(window);
                     let bar_height = BAR_HEIGHT.to_pixels(window.rem_size());
                     click_at(
-                        point(right - bar_height / 2., tab_bar.center().y),
+                        point(frame.left() + bar_height * 1.5, frame.bottom() - bar_height / 2.),
                         MouseButton::Left,
                         window,
                         cx,
@@ -264,34 +497,37 @@ fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
 
 #[test]
 #[ignore = "requires a native display server"]
-fn the_close_prompt_can_cancel_and_keep_unsaved_drafts_with_the_keyboard()
+fn closing_the_window_keeps_drafts_after_canceling_a_tab_close()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("session.toml");
+    let file = directory.path().join("note.md");
+    fs::write(&file, "File on disk\r\n")?;
     let themes = Themes::load()?;
     let escape = Keystroke::parse("escape")?;
-    let tab = Keystroke::parse("tab")?;
-    let enter = Keystroke::parse("enter")?;
-    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
     let finished = outcome.clone();
     application().run(move |cx| {
         let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
             cx.new(move |cx| {
-                let draft = Document::from_draft("Draft from the close prompt", "", None);
+                let draft = Document::from_draft("Untitled draft", "", None);
                 Workspace::new(Some(draft), None, themes, None, window, cx)
             })
         }) else {
-            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
             cx.quit();
             return;
         };
         let _ = handle.update(cx, move |workspace, window, cx| {
             workspace.enable_session(path.clone(), None, window, cx);
-            workspace.request_close(Close::Window, window, cx);
+            workspace.auto_save = false;
+            workspace.request_close_tab(workspace.active().id(), window, cx);
             let root = cx.entity();
             after_draw(window, move |window, cx| {
                 if !window.has_active_prompt() {
-                    *finished.borrow_mut() = Err("closing with an unsaved draft did not show a modal");
+                    *finished.borrow_mut() = Err("closing an edited tab did not show a modal".into());
                     cx.quit();
                     return;
                 }
@@ -303,23 +539,50 @@ fn the_close_prompt_can_cancel_and_keep_unsaved_drafts_with_the_keyboard()
                         || !workspace.focus.is_focused(window)
                         || !workspace.active().editor.read(cx).document().is_dirty()
                     {
-                        *finished.borrow_mut() = Err("Escape did not dismiss the modal and restore focus to the unsaved document");
+                        *finished.borrow_mut() = Err("Escape did not dismiss the modal and restore focus to the unsaved document".into());
                         cx.quit();
                         return;
                     }
+                    let restored = finished.clone();
+                    let saved_file = file.clone();
                     cx.on_window_closed(move |cx, _| {
-                        *finished.borrow_mut() = match fs::read_to_string(&path) {
-                            Ok(session) if session.contains("Draft from the close prompt") => Ok(()),
-                            _ => Err("the retained draft was not written to the session"),
+                        let mut verify = || -> Result<(), Box<dyn std::error::Error>> {
+                            let session = Session::load(&path)?.ok_or("the session was not saved")?;
+                            let path = path.clone();
+                            let themes = Themes::load()?;
+                            let window = cx.open_window(WindowOptions::default(), move |window, cx| {
+                                cx.new(move |cx| {
+                                    let mut workspace = Workspace::new(None, None, themes, None, window, cx);
+                                    workspace.enable_session(path, Some(session), window, cx);
+                                    workspace
+                                })
+                            })?;
+                            window.update(cx, |workspace, _, cx| {
+                                if workspace.auto_save || workspace.tabs.len() != 2 || workspace.selected != 1 {
+                                    return Err("the saved preference or tabs were not restored".into());
+                                }
+                                let untitled = workspace.tabs[0].editor.read(cx).document();
+                                let named = workspace.tabs[1].editor.read(cx).document();
+                                if untitled.rope() != "Untitled draft" || untitled.path().is_some()
+                                    || named.rope() != "Named draft\r\n" || !named.is_dirty()
+                                    || !untitled.is_dirty() || fs::read(&saved_file)? != b"File on disk\r\n"
+                                {
+                                    return Err("the unsaved drafts or the file on disk were changed".into());
+                                }
+                                Ok(())
+                            })?
                         };
+                        *restored.borrow_mut() = verify().map_err(|error| error.to_string());
                         cx.quit();
                     }).detach();
-                    root.update(cx, |workspace, cx| workspace.request_close(Close::Window, window, cx));
-                    after_draw(window, move |window, cx| {
-                        window.dispatch_keystroke(tab, cx);
-                        window.dispatch_keystroke(enter.clone(), cx);
-                        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }), cx);
+                    root.update(cx, |workspace, cx| {
+                        workspace.add_tab(Document::from_draft("Named draft\r\n", "File on disk\r\n", Some(file)), Mode::Source, window, cx);
+                        workspace.close_window(window, cx);
                     });
+                    if window.has_active_prompt() {
+                        *finished.borrow_mut() = Err("closing the application opened a prompt".into());
+                        cx.quit();
+                    }
                 });
             });
         });
@@ -345,6 +608,8 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
             })
     }
 
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().to_owned();
     let themes = Themes::load()?;
     let choose_right = ["shift-tab", "enter", "down", "down", "enter"]
         .map(Keystroke::parse)
@@ -364,7 +629,7 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
                 ..Default::default()
             },
             move |window, cx| {
-                cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+                cx.new(move |cx| Workspace::new(None, Some(folder), themes, None, window, cx))
             },
         ) else {
             *finished.borrow_mut() = Err("GPUI could not open the test window");
@@ -385,6 +650,20 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
             workspace.open_settings(window, cx);
             window.on_next_frame(move |window, _| {
                 window.on_next_frame(move |window, cx| {
+                    let workspace = root.read(cx);
+                    let folder_bounds = workspace.files_scroll.bounds();
+                    let tab_bounds = workspace.tab_scroll.bounds();
+                    let frame = WindowFrame::new(window).content_bounds(window);
+                    let bar_height = BAR_HEIGHT.to_pixels(window.rem_size());
+                    let status_top = frame.bottom() - bar_height;
+                    if tab_bounds.left() < folder_bounds.right() - px(1.)
+                        || (tab_bounds.top() - frame.top() - bar_height).abs() > px(1.)
+                        || (folder_bounds.bottom() - status_top).abs() > px(1.)
+                    {
+                        *finished.borrow_mut() = Err("the top tabs or folder panel were misplaced");
+                        cx.quit();
+                        return;
+                    }
                     for key in choose_right {
                         window.dispatch_keystroke(key, cx);
                     }
@@ -425,17 +704,15 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
                                     let workspace = root.read(cx);
                                     let scroll = &workspace.tab_scroll;
                                     let offset = scroll.offset();
-                                    let content_bottom =
-                                        WindowFrame::new(window).content_bounds(window).bottom();
-                                    let bar_height = BAR_HEIGHT.to_pixels(window.rem_size());
                                     *finished.borrow_mut() = if workspace.tab_position
                                         != TabPosition::Bottom
                                         || workspace.settings_open
                                         || !workspace.focus.is_focused(window)
-                                        || (scroll.bounds().bottom() - content_bottom).abs()
-                                            >= bar_height / 2.
+                                        || (scroll.bounds().bottom() - status_top).abs() > px(1.)
+                                        || scroll.bounds().left() < folder_bounds.right() - px(1.)
+                                        || workspace.files_scroll.bounds() != folder_bounds
                                     {
-                                        Err("the tabs were not placed below the status bar")
+                                        Err("the bottom tabs or folder panel were misplaced")
                                     } else if workspace.active().id() == selected
                                         && offset.x < px(0.)
                                         && offset.y == px(0.)
@@ -527,6 +804,8 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                             workspace.show_word_count = true;
                             workspace.sidebar_open = true;
                             workspace.outline_open = true;
+                            workspace.folder_width = 16.25;
+                            workspace.outline_width = 18.5;
                             workspace.follow_source(27.5, cx);
                             workspace.active().editor.update(cx, |editor, cx| {
                                 let rope = editor.document().rope();
@@ -538,7 +817,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                                 Ok::<_, mden_core::EditError>(())
                             })?;
                             workspace.enable_session(session_file.clone(), None, window, cx);
-                            workspace.persist_session(true, window, cx)?;
+                            workspace.persist_session(window, cx)?;
                             fs::write(&second, "Changed on disk\n")?;
                             let restored =
                                 Session::load(&session_file)?.ok_or("the session was not saved")?;
@@ -562,6 +841,8 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                                 || !workspace.show_word_count
                                 || !workspace.sidebar_open
                                 || !workspace.outline_open
+                                || workspace.folder_width != 16.25
+                                || workspace.outline_width != 18.5
                             {
                                 return Err(
                                     "the appearance and layout settings were not restored".into()
@@ -966,10 +1247,212 @@ fn split_scroll_and_dirty_tabs_in_a_native_window() -> Result<(), Box<dyn std::e
 
 #[test]
 #[ignore = "requires a native display server"]
+fn auto_save_handles_inactive_tabs_and_external_changes() -> Result<(), Box<dyn std::error::Error>>
+{
+    fn edit(tab: &Tab, text: &str, cx: &mut App) -> Result<(), mden_core::EditError> {
+        tab.editor.update(cx, |editor, cx| {
+            let document = editor.document_mut();
+            document.apply_edit(0..document.rope().len_bytes(), text)?;
+            cx.notify();
+            Ok(())
+        })
+    }
+
+    let directory = tempfile::tempdir()?;
+    let path = dunce::canonicalize(directory.path())?.join("note.md");
+    fs::write(&path, "Original\r\n")?;
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(
+        Err("the window did not finish drawing".into()),
+    ));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let opened = path.clone();
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                let document = Document::new("Original\r\n", Some(opened));
+                let mut workspace = Workspace::new(Some(document), None, themes, None, window, cx);
+                workspace.open_new_tab(window, cx);
+                workspace
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let result = async {
+                handle.update(cx, |workspace, _, cx| {
+                    edit(&workspace.tabs[0], "Edited\n", cx)
+                })??;
+                if fs::read(&path)? != b"Original\r\n" {
+                    return Err("auto-save wrote before the edit delay".into());
+                }
+                let delay = AUTO_SAVE_DELAY + Duration::from_millis(250);
+                cx.background_executor().timer(delay).await;
+                handle.update(
+                    cx,
+                    |workspace, _, cx| -> Result<(), Box<dyn std::error::Error>> {
+                        if workspace.selected != 1
+                            || workspace.tabs[0].editor.read(cx).document().is_dirty()
+                            || fs::read(&path)? != b"Edited\r\n"
+                        {
+                            return Err(
+                                "auto-save did not preserve the inactive tab and its line endings"
+                                    .into(),
+                            );
+                        }
+                        edit(&workspace.tabs[0], "Local draft\n", cx)?;
+                        fs::write(&path, "External change\r\n")?;
+                        Ok(())
+                    },
+                )??;
+                cx.background_executor().timer(delay).await;
+                handle.update(cx, |workspace, _, cx| {
+                    let tab = &workspace.tabs[0];
+                    if !tab.editor.read(cx).document().is_dirty()
+                        || tab.disk.as_ref().is_none_or(|change| !change.visible)
+                        || fs::read(&path)? != b"External change\r\n"
+                    {
+                        return Err(
+                            "auto-save did not preserve the local draft and external change".into(),
+                        );
+                    }
+                    Ok(())
+                })?
+            }
+            .await;
+            let _ = cx.update(|cx| {
+                *finished.borrow_mut() =
+                    result.map_err(|error: Box<dyn std::error::Error>| error.to_string());
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_title_bar_opens_home_and_saves_with_auto_save_off() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("note.md");
+    fs::write(&path, "Original\r\n")?;
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let opened = path.clone();
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                let mut workspace = Workspace::new(None, None, themes, None, window, cx);
+                let document = Document::from_draft("Edited\r\n", "Original\r\n", Some(opened));
+                workspace.add_tab(document, Mode::Source, window, cx);
+                workspace
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                let origin = WindowFrame::new(window).content_bounds(window).origin;
+                let title_button = |offset| {
+                    point(
+                        origin.x + rems(offset).to_pixels(window.rem_size()),
+                        origin.y + BAR_HEIGHT.to_pixels(window.rem_size()) / 2.,
+                    )
+                };
+                let home = title_button(6.5);
+                let save = title_button(8.75);
+                let workspace = root.read(cx);
+                let id = workspace.active().id();
+                click_at(save, MouseButton::Left, window, cx);
+                if fs::read(&path).is_ok_and(|text| text == b"Original\r\n") {
+                    root.update(cx, |workspace, cx| {
+                        workspace.auto_save = false;
+                        cx.notify();
+                    });
+                    after_draw(window, move |window, cx| {
+                        click_at(save, MouseButton::Left, window, cx);
+                        let document = root.read(cx).active().editor.read(cx).document();
+                        if document.is_dirty()
+                            || !fs::read(&path).is_ok_and(|text| text == b"Edited\r\n")
+                        {
+                            *finished.borrow_mut() =
+                                Err("the title bar button did not save the active document");
+                            cx.quit();
+                            return;
+                        }
+                        click_at(home, MouseButton::Left, window, cx);
+                        let workspace = root.read(cx);
+                        if !workspace.showing_welcome()
+                            || workspace.tabs.len() != 1
+                            || workspace.active().id() != id
+                        {
+                            *finished.borrow_mut() =
+                                Err("Home did not show the welcome page without adding a tab");
+                            cx.quit();
+                            return;
+                        }
+                        after_draw(window, move |window, cx| {
+                            let tab = root
+                                .read(cx)
+                                .tab_scroll
+                                .bounds_for_item(0)
+                                .unwrap()
+                                .center();
+                            click_at(tab, MouseButton::Left, window, cx);
+                            if root.read(cx).showing_welcome() {
+                                *finished.borrow_mut() =
+                                    Err("selecting the original tab did not leave Home");
+                                cx.quit();
+                                return;
+                            }
+                            click_at(home, MouseButton::Left, window, cx);
+                            after_draw(window, move |window, cx| {
+                                activate_welcome_item(3, window, cx);
+                                let workspace = root.read(cx);
+                                *finished.borrow_mut() = if workspace.tabs.len() == 2
+                                    && workspace.tabs[0].id() == id
+                                    && !workspace.showing_welcome()
+                                    && workspace
+                                        .active()
+                                        .editor
+                                        .read(cx)
+                                        .document()
+                                        .path()
+                                        .is_none()
+                                {
+                                    Ok(())
+                                } else {
+                                    Err("New document did not open an untitled document from Home")
+                                };
+                                cx.quit();
+                            });
+                        });
+                    });
+                } else {
+                    *finished.borrow_mut() = Err("the title bar saved while auto-save was on");
+                    cx.quit();
+                }
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn the_title_bar_settings_switch_accepts_mouse_and_keyboard()
 -> Result<(), Box<dyn std::error::Error>> {
     let themes = Themes::load()?;
     let space = Keystroke::parse("space")?;
+    let tab = Keystroke::parse("tab")?;
     let escape = Keystroke::parse("escape")?;
     let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
     let finished = outcome.clone();
@@ -1003,10 +1486,19 @@ fn the_title_bar_settings_switch_accepts_mouse_and_keyboard()
                     let result = if root.read(cx).markdown_completion || !root.read(cx).settings_open {
                         Err("the settings row did not disable completion")
                     } else {
+                        window.dispatch_keystroke(space.clone(), cx);
+                        window.dispatch_keystroke(tab, cx);
                         window.dispatch_keystroke(space, cx);
+                        if root.read(cx).auto_save {
+                            *finished.borrow_mut() = Err("keyboard activation did not disable auto-save");
+                            cx.quit();
+                            return;
+                        }
+                        let auto_save_row = gpui::point(trigger.x, row.y + rems(2.).to_pixels(window.rem_size()));
+                        click_at(auto_save_row, MouseButton::Left, window, cx);
                         window.dispatch_keystroke(escape, cx);
                         let workspace = root.read(cx);
-                        if !workspace.markdown_completion || workspace.settings_open || !workspace.focus.is_focused(window) {
+                        if !workspace.markdown_completion || !workspace.auto_save || workspace.settings_open || !workspace.focus.is_focused(window) {
                             Err("keyboard activation or dismissal did not restore the expected state")
                         } else {
                             Ok(())
@@ -1140,8 +1632,8 @@ fn the_language_dropdown_switches_and_restores_the_interface_language()
                         menu_top + rems(offset).to_pixels(window.rem_size()),
                     )
                 };
-                let option = row(6.5);
-                click_at(row(4.375), MouseButton::Left, window, cx);
+                let option = row(8.5);
+                click_at(row(6.375), MouseButton::Left, window, cx);
                 if root.read(cx).settings_selection
                     != Some(settings::SettingsChoice::Language(Language::English))
                 {
@@ -1189,7 +1681,7 @@ fn the_language_dropdown_switches_and_restores_the_interface_language()
                                 );
                             }
                             workspace.picker = None;
-                            workspace.persist_session(false, window, cx)?;
+                            workspace.persist_session(window, cx)?;
                             let path = workspace
                                 .session_path
                                 .clone()
@@ -1847,13 +2339,14 @@ fn swapping_split_panes_also_reorders_the_status_bar_modes()
                             cx.quit();
                             return;
                         }
-                        let status_button = move |index: f32| {
+                        let separator = (RULE_WIDTH + rems(0.375)).to_pixels(rem_size);
+                        let status_button = move |index: f32, separators: f32| {
                             gpui::point(
-                                source.left() + bar_height * (index + 0.5),
+                                source.left() + bar_height * (index + 0.5) + separator * separators,
                                 source.bottom() + px(3.),
                             )
                         };
-                        click_at(status_button(5.), MouseButton::Left, window, cx);
+                        click_at(status_button(6., 2.), MouseButton::Left, window, cx);
                         window.on_next_frame(move |window, _| {
                             window.on_next_frame(move |window, cx| {
                                 let active = root.read(cx).active();
@@ -1868,7 +2361,7 @@ fn swapping_split_panes_also_reorders_the_status_bar_modes()
                                     cx.quit();
                                     return;
                                 }
-                                click_at(status_button(1.), MouseButton::Left, window, cx);
+                                click_at(status_button(2., 1.), MouseButton::Left, window, cx);
                                 *finished.borrow_mut() = if root.read(cx).mode == Mode::Reader {
                                     Ok(())
                                 } else {
@@ -1887,37 +2380,228 @@ fn swapping_split_panes_also_reorders_the_status_bar_modes()
 
 #[test]
 #[ignore = "requires a native display server"]
-fn tabs_can_be_reordered_and_the_vertical_sidebar_fits_its_labels()
--> Result<(), Box<dyn std::error::Error>> {
-    fn drag(from: Point<Pixels>, to: Point<Pixels>, window: &mut Window, cx: &mut App) {
+fn the_folder_and_outline_dividers_resize_independently() -> Result<(), Box<dyn std::error::Error>>
+{
+    fn fit_at(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
         window.dispatch_event(
             PlatformInput::MouseDown(MouseDownEvent {
-                position: from,
+                position,
                 button: MouseButton::Left,
-                click_count: 1,
-                ..Default::default()
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position: to,
-                pressed_button: Some(MouseButton::Left),
+                click_count: 2,
                 ..Default::default()
             }),
             cx,
         );
         window.dispatch_event(
             PlatformInput::MouseUp(MouseUpEvent {
-                position: to,
+                position,
                 button: MouseButton::Left,
-                click_count: 1,
+                click_count: 2,
                 ..Default::default()
             }),
             cx,
         );
     }
 
+    let directory = tempfile::tempdir()?;
+    let folder_path = directory.path().to_owned();
+    let subfolder = folder_path.join("a-directory-with-a-long-name");
+    fs::create_dir(&subfolder)?;
+    fs::write(subfolder.join("very descriptive note.md"), "# Note")?;
+    let index = Rc::new(FileIndex::scan(&folder_path)?);
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let bounds = WindowBounds::centered(None, size(px(1000.), px(500.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| {
+                    let mut workspace = Workspace::new(
+                        Some(Document::new("###### A short heading", None)),
+                        Some(folder_path),
+                        themes,
+                        None,
+                        window,
+                        cx,
+                    );
+                    workspace.sidebar_open = false;
+                    workspace.index = index;
+                    workspace
+                })
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                let frame = WindowFrame::new(window).content_bounds(window);
+                let bar = BAR_HEIGHT.to_pixels(window.rem_size());
+                let folder = point(frame.left() + bar / 2., frame.bottom() - bar / 2.);
+                click_at(folder, MouseButton::Left, window, cx);
+                click_at(
+                    folder + point(bar, Pixels::ZERO),
+                    MouseButton::Left,
+                    window,
+                    cx,
+                );
+                after_draw(window, move |window, cx| {
+                    let workspace = root.read(cx);
+                    let before = workspace.active().reader.viewport_bounds();
+                    let outline = workspace.outline_scroll.bounds();
+                    if !workspace.sidebar_open
+                        || !workspace.outline_open
+                        || (outline.left() - before.right()).abs() > px(1.)
+                    {
+                        *finished.borrow_mut() =
+                            Err("the status buttons did not open the two docked panels");
+                        cx.quit();
+                        return;
+                    }
+                    let folder_edge = point(before.left(), before.center().y);
+                    let outline_edge = point(outline.left(), before.center().y);
+                    let delta = point(px(32.), Pixels::ZERO);
+                    drag(folder_edge, folder_edge + delta, window, cx);
+                    drag(outline_edge, outline_edge - delta, window, cx);
+                    after_draw(window, move |window, cx| {
+                        let workspace = root.read(cx);
+                        let resized = workspace.active().reader.viewport_bounds();
+                        if (resized.left() - before.left() - delta.x).abs() > px(1.)
+                            || (before.right() - resized.right() - delta.x).abs() > px(1.)
+                        {
+                            *finished.borrow_mut() =
+                                Err("dragging a divider did not resize its panel");
+                            cx.quit();
+                            return;
+                        }
+                        let folder_width = workspace.folder_width;
+                        let outline_width = workspace.outline_width;
+                        fit_at(point(resized.left(), resized.center().y), window, cx);
+                        let fitted_folder = root.read(cx).folder_width;
+                        if fitted_folder <= folder_width {
+                            *finished.borrow_mut() = Err("the folder divider did not fit the relative path");
+                            cx.quit();
+                            return;
+                        }
+                        fit_at(point(resized.right(), resized.center().y), window, cx);
+                        let workspace = root.read(cx);
+                        if workspace.outline_width >= outline_width
+                            || workspace.outline_width <= split::MIN_NAVIGATION_WIDTH
+                            || workspace.folder_width != fitted_folder
+                        {
+                            *finished.borrow_mut() = Err("the outline divider did not fit the indented heading independently");
+                            cx.quit();
+                            return;
+                        }
+                        root.update(cx, |workspace, cx| {
+                            workspace.tab_sidebar_width = 22.;
+                            workspace.set_tab_position(TabPosition::Right, cx);
+                        });
+                        after_draw(window, move |window, cx| {
+                            let workspace = root.read(cx);
+                            let document = workspace.active().reader.viewport_bounds();
+                            let overlay = workspace.outline_scroll.bounds();
+                            let previous = workspace.outline_width;
+                            if overlay.left() >= document.right() - px(16.) {
+                                *finished.borrow_mut() =
+                                    Err("the outline did not overlay the narrowed document");
+                                cx.quit();
+                                return;
+                            }
+                            let edge = point(overlay.left(), document.center().y);
+                            drag(edge, edge + delta, window, cx);
+                            *finished.borrow_mut() = if root.read(cx).outline_width < previous {
+                                Ok(())
+                            } else {
+                                Err("the outline divider did not resize the overlay")
+                            };
+                            cx.quit();
+                        });
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn clipped_folder_and_outline_labels_show_tooltips() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().to_owned();
+    fs::write(
+        folder.join("A long file name that cannot fit in a narrow folder panel.md"),
+        "# Note",
+    )?;
+    let index = Rc::new(FileIndex::scan(&folder)?);
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                let document = Document::new(
+                    "###### A long heading that cannot fit in a narrow outline",
+                    None,
+                );
+                let mut workspace =
+                    Workspace::new(Some(document), Some(folder), themes, None, window, cx);
+                workspace.index = index;
+                workspace.outline_open = true;
+                workspace.folder_width = split::MIN_NAVIGATION_WIDTH;
+                workspace.outline_width = split::MIN_NAVIGATION_WIDTH;
+                workspace
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                let workspace = root.read(cx);
+                let (Some(file), Some(heading)) = (
+                    workspace.files_scroll.bounds_for_item(0),
+                    workspace.outline_scroll.bounds_for_item(0),
+                ) else {
+                    *finished.borrow_mut() = Err("the navigation rows were not drawn".into());
+                    cx.quit();
+                    return;
+                };
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = async {
+                            for row in [file, heading] {
+                                crate::icons::tests::wait_for_tooltip(row.center(), cx).await?;
+                            }
+                            Ok(())
+                        }
+                        .await;
+                        *finished.borrow_mut() = result;
+                        let _ = cx.update(|_, cx| cx.quit());
+                    })
+                    .detach();
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn tabs_can_be_reordered_and_the_vertical_sidebar_fits_its_labels()
+-> Result<(), Box<dyn std::error::Error>> {
     fn tab_point(workspace: &Workspace, index: usize) -> Point<Pixels> {
         workspace
             .tab_scroll
@@ -1962,19 +2646,6 @@ fn tabs_can_be_reordered_and_the_vertical_sidebar_fits_its_labels()
             window.on_next_frame(move |window, _| {
                 window.on_next_frame(move |window, cx| {
                     let workspace = root.read(cx);
-                    let Some(add) = workspace.tab_scroll.bounds_for_item(2) else {
-                        *finished.borrow_mut() =
-                            Err("the New tab button was outside the tab strip");
-                        cx.quit();
-                        return;
-                    };
-                    let prior = workspace.tab_scroll.bounds_for_item(1).unwrap();
-                    if (add.left() - prior.right()).abs() > px(1.) {
-                        *finished.borrow_mut() =
-                            Err("the New tab button did not follow the last tab");
-                        cx.quit();
-                        return;
-                    }
                     let from = tab_point(workspace, 0);
                     let to = tab_point(workspace, 1) + gpui::point(px(10.), Pixels::ZERO);
                     drag(from, to, window, cx);

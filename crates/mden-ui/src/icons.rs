@@ -92,11 +92,11 @@ lucide_icons! {
     Minus => "minus",
     Moon => "moon",
     MoveHorizontal => "move-horizontal",
-    PanelLeft => "panel-left",
     PanelsTopLeft => "panels-top-left",
     Pilcrow => "pilcrow",
     Plus => "plus",
     Quote => "quote",
+    Save => "save",
     Square => "square",
     SquareCode => "square-code",
     Strikethrough => "strikethrough",
@@ -198,11 +198,22 @@ pub(crate) struct ControlLabel {
     title: SharedString,
     shortcut: Option<&'static str>,
     description: Option<SharedString>,
+    tooltip_visible: Option<Rc<TooltipVisibility>>,
 }
+
+type TooltipVisibility = dyn Fn(Bounds<Pixels>, &Window) -> bool;
 
 impl ControlLabel {
     pub(crate) fn with_description(mut self, description: SharedString) -> Self {
         self.description = Some(description);
+        self
+    }
+
+    pub(crate) fn with_tooltip_visibility(
+        mut self,
+        visible: impl Fn(Bounds<Pixels>, &Window) -> bool + 'static,
+    ) -> Self {
+        self.tooltip_visible = Some(Rc::new(visible));
         self
     }
 }
@@ -219,6 +230,7 @@ impl From<SharedString> for ControlLabel {
             title,
             shortcut: None,
             description: None,
+            tooltip_visible: None,
         }
     }
 }
@@ -235,6 +247,7 @@ impl<T: Into<SharedString>> From<(T, Option<&'static str>)> for ControlLabel {
             title: title.into(),
             shortcut,
             description: None,
+            tooltip_visible: None,
         }
     }
 }
@@ -340,7 +353,16 @@ impl Render for IconTooltip {
                         .child(description),
                 )
             });
-        let target = self.anchor.get().map(|anchor| anchor.get());
+        let target = self
+            .anchor
+            .get()
+            .map(|anchor| anchor.get())
+            .filter(|bounds| {
+                self.label
+                    .tooltip_visible
+                    .as_ref()
+                    .is_none_or(|visible| visible(*bounds, window))
+            });
         #[cfg(test)]
         let content = div().relative().child(content).child(
             canvas(
@@ -365,7 +387,7 @@ impl Render for IconTooltip {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         cell::RefCell,
         time::{Duration, Instant},
@@ -430,7 +452,7 @@ mod tests {
         );
     }
 
-    async fn wait_for_tooltip(
+    pub(crate) async fn wait_for_tooltip(
         position: Point<Pixels>,
         cx: &mut AsyncWindowContext,
     ) -> Result<TooltipBounds, String> {

@@ -19,6 +19,7 @@ use crate::{
 
 use super::{
     Mode, Notice, NoticeDetail, Tab, TabPosition, Workspace,
+    split::{DEFAULT_NAVIGATION_WIDTH, MIN_NAVIGATION_WIDTH},
     tabs::{DEFAULT_TAB_SIDEBAR_WIDTH, MIN_TAB_SIDEBAR_WIDTH},
     welcome::{RECENT_PATH_LIMIT, remember_path},
 };
@@ -40,6 +41,7 @@ pub struct Session {
     tab_sidebar_width: f32,
     markdown_toolbar: bool,
     markdown_completion: bool,
+    auto_save: bool,
     language: Option<Language>,
     split_ratio: f32,
     split_reversed: bool,
@@ -48,7 +50,9 @@ pub struct Session {
     #[serde(rename = "sidebar", skip_serializing)]
     legacy_sidebar: Option<LegacySidebar>,
     sidebar_open: bool,
+    folder_width: f32,
     outline_open: bool,
+    outline_width: f32,
     recent_files: Option<Vec<SavedPath>>,
     recent_folders: Vec<SavedPath>,
     selected: usize,
@@ -67,6 +71,7 @@ impl Default for Session {
             tab_sidebar_width: DEFAULT_TAB_SIDEBAR_WIDTH,
             markdown_toolbar: true,
             markdown_completion: true,
+            auto_save: true,
             language: None,
             split_ratio: 0.5,
             split_reversed: false,
@@ -74,7 +79,9 @@ impl Default for Session {
             folder: None,
             legacy_sidebar: None,
             sidebar_open: false,
+            folder_width: DEFAULT_NAVIGATION_WIDTH,
             outline_open: false,
+            outline_width: DEFAULT_NAVIGATION_WIDTH,
             recent_files: None,
             recent_folders: Vec::new(),
             selected: 0,
@@ -283,6 +290,7 @@ impl Workspace {
     ) {
         self.session_path = Some(path);
         let Some(session) = session else { return };
+        self.home_open = false;
         if let Some(language) = session.language {
             I18n::set_language(language, cx);
         }
@@ -296,6 +304,7 @@ impl Workspace {
         };
         self.markdown_toolbar = session.markdown_toolbar;
         self.markdown_completion = session.markdown_completion;
+        self.auto_save = session.auto_save;
         self.tab_scroll = ScrollHandle::new();
         self.split_ratio = if session.split_ratio.is_finite() {
             session.split_ratio.clamp(0.01, 0.99)
@@ -304,10 +313,14 @@ impl Workspace {
         };
         self.split_reversed = session.split_reversed;
         (self.sidebar_open, self.outline_open) = session.panel_visibility();
+        self.folder_width = navigation_width(session.folder_width);
+        self.outline_width = navigation_width(session.outline_width);
         self.show_word_count = session.show_word_count;
         let recover_recent_files = session.recent_files.is_none();
         self.recent_files = load_recent_paths(session.recent_files.unwrap_or_default());
         self.recent_folders = load_recent_paths(session.recent_folders);
+        self.recent_check = None;
+        self.recent_errors.clear();
         if self.dark != session.dark {
             self.toggle_theme(cx);
         }
@@ -398,26 +411,14 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn persist_session(
-        &self,
-        keep_drafts: bool,
-        window: &Window,
-        cx: &App,
-    ) -> Result<(), Box<dyn Error>> {
+    pub(super) fn persist_session(&self, window: &Window, cx: &App) -> Result<(), Box<dyn Error>> {
         let Some(path) = &self.session_path else {
             return Ok(());
         };
-        let mut selected = 0;
         let mut tabs = Vec::with_capacity(self.tabs.len());
-        for (index, tab) in self.tabs.iter().enumerate() {
+        for tab in &self.tabs {
             let editor = tab.editor.read(cx);
             let document = editor.document();
-            if !keep_drafts && document.path().is_none() && document.is_dirty() {
-                continue;
-            }
-            if index <= self.selected {
-                selected = tabs.len();
-            }
             let (caret, source_line, preview) = editor.session_position();
             let reader_line = scroll::for_block(
                 document,
@@ -431,7 +432,7 @@ impl Workspace {
                 source_line,
                 reader_line,
                 preview,
-                draft: (keep_drafts && document.is_dirty()).then(|| Draft {
+                draft: document.is_dirty().then(|| Draft {
                     text: document.rope().to_string(),
                     saved: document.saved_text(),
                 }),
@@ -447,6 +448,7 @@ impl Workspace {
             tab_sidebar_width: self.tab_sidebar_width,
             markdown_toolbar: self.markdown_toolbar,
             markdown_completion: self.markdown_completion,
+            auto_save: self.auto_save,
             language: Some(I18n::get(cx).language()),
             split_ratio: self.split_ratio,
             split_reversed: self.split_reversed,
@@ -454,7 +456,9 @@ impl Workspace {
             folder: self.folder.as_deref().map(SavedPath::from),
             legacy_sidebar: None,
             sidebar_open: self.sidebar_open,
+            folder_width: self.folder_width,
             outline_open: self.outline_open,
+            outline_width: self.outline_width,
             recent_files: Some(
                 self.recent_files
                     .iter()
@@ -466,10 +470,18 @@ impl Workspace {
                 .iter()
                 .map(|path| SavedPath::from(path.as_path()))
                 .collect(),
-            selected,
+            selected: self.selected,
             tabs,
         }
         .write(path)
+    }
+}
+
+fn navigation_width(width: f32) -> f32 {
+    if width.is_finite() {
+        width.max(MIN_NAVIGATION_WIDTH)
+    } else {
+        DEFAULT_NAVIGATION_WIDTH
     }
 }
 
@@ -565,6 +577,7 @@ mod tests {
         assert_eq!(session.tab_sidebar_width, DEFAULT_TAB_SIDEBAR_WIDTH);
         assert!(session.markdown_toolbar);
         assert!(session.markdown_completion);
+        assert!(session.auto_save);
         assert_eq!(session.language, None);
         assert!(!session.split_reversed);
         assert_eq!(session.panel_visibility(), (false, false));

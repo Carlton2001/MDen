@@ -131,6 +131,10 @@ impl SourceEditor {
         &mut self.document
     }
 
+    pub(crate) fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     pub fn with_assets(mut self, directory: PathBuf) -> Self {
         self.assets_dir = directory;
         self

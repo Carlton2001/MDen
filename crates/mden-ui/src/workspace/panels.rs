@@ -1,9 +1,9 @@
-use std::rc::Rc;
+use std::{path::Path, rc::Rc};
 
 use gpui::{
     AnyElement, Context, Decorations, Div, EntityId, ExternalPaths, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, Point, Rems, ScrollHandle, SharedString, Stateful, Window, canvas,
-    div, prelude::*, rems, rgb,
+    KeyDownEvent, MouseButton, Pixels, Point, Rems, ScrollHandle, SharedString, Stateful, TextRun,
+    Window, canvas, div, prelude::*, rems, rgb,
 };
 use mden_core::{Document, LineEnding};
 use unicode_segmentation::UnicodeSegmentation;
@@ -20,17 +20,21 @@ use crate::{
 };
 
 use super::{
-    Close, CloseDocument, CommandPalette, LivePreviewMode, Mode, NewTab, NextTab, OpenDocument,
+    CloseDocument, CommandPalette, LivePreviewMode, Mode, NewTab, NextTab, OpenDocument,
     OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument, SaveDocumentAs,
     SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace, button,
     export::{COMMANDS, Command},
     frame::WindowFrame,
-    split::{Divider, DividerPosition},
+    split::{Divider, DividerPosition, NavigationPanel},
     tabs::{MAX_TAB_SIDEBAR_FRACTION, tab_title},
 };
 
-const NAVIGATION_WIDTH: Rems = rems(14.875);
-const FOLDER_FRACTION: f32 = 0.35;
+const MAX_FOLDER_FRACTION: f32 = 0.45;
+const MAX_OUTLINE_FRACTION: f32 = 0.4;
+const MAX_OVERLAY_FRACTION: f32 = 0.85;
+const NAV_NAME_PADDING: Rems = rems(1.5);
+const FILE_ROW_PADDING: Rems = rems(1.5 + 0.5 + 0.9375);
+const OUTLINE_RIGHT_PADDING: Rems = rems(0.5);
 
 fn navigation_list(
     list: Stateful<Div>,
@@ -71,26 +75,147 @@ fn navigation_header(title: SharedString, theme: Palette) -> Div {
 fn navigation_name() -> Div {
     div()
         .w_full()
-        .px_3()
+        .px(NAV_NAME_PADDING * 0.5)
         .pb_2()
         .truncate()
         .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
 }
 
+fn navigation_path_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .replace(['\r', '\n'], " ")
+}
+
+fn outline_indent(level: u8) -> Rems {
+    rems(0.75 + level.saturating_sub(1) as f32 * 0.625)
+}
+
+fn navigation_text_width(
+    text: SharedString,
+    size: Rems,
+    weight: FontWeight,
+    window: &Window,
+) -> Pixels {
+    let text = if text.contains('\n') {
+        text.replace('\n', " ").into()
+    } else {
+        text
+    };
+    let run = TextRun {
+        len: text.len(),
+        font: gpui::Font {
+            weight,
+            ..gpui::font(INTERFACE_FONT)
+        },
+        color: Default::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, size.to_pixels(window.rem_size()), &[run], None)
+        .width
+}
+
+fn file_labels_width(name: SharedString, path: SharedString, window: &Window) -> Pixels {
+    navigation_text_width(name, rems(0.875), FontWeight::NORMAL, window).max(navigation_text_width(
+        path,
+        rems(0.75),
+        FontWeight::NORMAL,
+        window,
+    )) + FILE_ROW_PADDING.to_pixels(window.rem_size())
+}
+
+fn outline_label_width(title: SharedString, indent: Rems, window: &Window) -> Pixels {
+    navigation_text_width(title, rems(0.875), FontWeight::NORMAL, window)
+        + (indent + OUTLINE_RIGHT_PADDING).to_pixels(window.rem_size())
+}
+
 impl Workspace {
-    fn folder_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn navigation_content_width(
+        &self,
+        panel: NavigationPanel,
+        maximum: Pixels,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Pixels {
+        let i18n = I18n::get(cx);
+        let rem = window.rem_size();
+        let small = |text| navigation_text_width(text, rems(0.75), FontWeight::NORMAL, window);
+        let name = |text| {
+            navigation_text_width(text, rems(0.875), FontWeight::SEMIBOLD, window)
+                + NAV_NAME_PADDING.to_pixels(rem)
+        };
+        let header = |message| small(i18n.text(message)) + (rems(0.75) + BAR_HEIGHT).to_pixels(rem);
+        let empty_row =
+            |message| small(i18n.text(message)) + (rems(1.5) + TRACK_WIDTH).to_pixels(rem);
+        match panel {
+            NavigationPanel::Folder => {
+                let Some(folder) = &self.folder else {
+                    return (small(i18n.text(Message::Folder)) + rems(0.75).to_pixels(rem))
+                        .max(small(i18n.text(Message::OpenFolder)) + BAR_HEIGHT.to_pixels(rem));
+                };
+                let mut width =
+                    header(Message::OpenFolderTitle).max(name(navigation_path_name(folder).into()));
+                let mut paths = self.index.md_paths().peekable();
+                if paths.peek().is_none() {
+                    let message = if self.scanning {
+                        Message::Scanning
+                    } else {
+                        Message::NoMdFiles
+                    };
+                    return width.max(empty_row(message));
+                }
+                for path in paths {
+                    if width >= maximum {
+                        break;
+                    }
+                    let relative = path.to_string_lossy().replace(['\r', '\n'], " ");
+                    let row = file_labels_width(
+                        navigation_path_name(path).into(),
+                        relative.into(),
+                        window,
+                    );
+                    width = width.max(row + TRACK_WIDTH.to_pixels(rem));
+                }
+                width
+            }
+            NavigationPanel::Outline => {
+                let document = self.active().editor.read(cx).document();
+                let mut width =
+                    header(Message::Outline).max(name(tab_title(document, false, &i18n)));
+                if document.ast().outline.is_empty() {
+                    return width.max(empty_row(Message::NoHeadings));
+                }
+                for heading in &document.ast().outline {
+                    if width >= maximum {
+                        break;
+                    }
+                    let row = outline_label_width(
+                        heading.title.clone().into(),
+                        outline_indent(heading.level),
+                        window,
+                    );
+                    width = width.max(row + TRACK_WIDTH.to_pixels(rem));
+                }
+                width
+            }
+        }
+    }
+
+    fn folder_panel(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
         let panel = div()
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .w(gpui::relative(FOLDER_FRACTION))
-            .max_w(NAVIGATION_WIDTH)
+            .w(width)
             .h_full()
-            .border_r(RULE_WIDTH)
-            .border_color(rgb(theme.border))
             .bg(rgb(theme.surface));
 
         let Some(folder) = &self.folder else {
@@ -114,11 +239,7 @@ impl Workspace {
                     ),
                 );
         };
-        let name = folder
-            .file_name()
-            .unwrap_or(folder.as_os_str())
-            .to_string_lossy()
-            .replace(['\r', '\n'], " ");
+        let name = SharedString::from(navigation_path_name(folder));
         let path = folder.to_string_lossy().replace(['\r', '\n'], " ");
         panel
             .child(
@@ -137,8 +258,8 @@ impl Workspace {
                 ),
             )
             .child(attach_tooltip(
-                navigation_name().id("folder-name").child(name),
-                SharedString::from(path),
+                navigation_name().id("folder-name").child(name.clone()),
+                ControlLabel::from(name).with_description(path.into()),
                 theme,
             ))
             .child(navigation_list(
@@ -149,7 +270,7 @@ impl Workspace {
             ))
     }
 
-    fn folder_files(&self, folder: &std::path::Path, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn folder_files(&self, folder: &Path, cx: &mut Context<Self>) -> Stateful<Div> {
         let panel = div().id("folder-files").flex().flex_col().pb_2().text_sm();
         let theme = self.palette();
         let i18n = I18n::get(cx);
@@ -172,11 +293,7 @@ impl Workspace {
 
         panel.children(paths.enumerate().map(|(index, relative)| {
             let path = folder.join(relative);
-            let name = relative
-                .file_name()
-                .unwrap_or(relative.as_os_str())
-                .to_string_lossy()
-                .replace(['\r', '\n'], " ");
+            let name = SharedString::from(navigation_path_name(relative));
             let relative =
                 SharedString::from(relative.to_string_lossy().replace(['\r', '\n'], " "));
             let selected = active == Some(path.as_path());
@@ -203,7 +320,7 @@ impl Workspace {
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().child(name))
+                        .child(div().truncate().child(name.clone()))
                         .child(
                             div()
                                 .truncate()
@@ -212,7 +329,18 @@ impl Workspace {
                                 .child(relative.clone()),
                         ),
                 );
-            attach_tooltip(row, relative, theme)
+            let label = if name == relative {
+                ControlLabel::from(name.clone())
+            } else {
+                ControlLabel::from(name.clone()).with_description(relative.clone())
+            };
+            attach_tooltip(
+                row,
+                label.with_tooltip_visibility(move |bounds, window| {
+                    file_labels_width(name.clone(), relative.clone(), window) > bounds.size.width
+                }),
+                theme,
+            )
         }))
     }
 
@@ -256,23 +384,33 @@ impl Workspace {
             .checked_sub(1)
     }
 
-    fn outline_panel(&self, overlay: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn outline_panel(
+        &self,
+        width: Pixels,
+        overlay: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
         let document = self.active().editor.read(cx).document();
         let name = tab_title(document, false, &i18n);
+        let label = ControlLabel::from(name.clone()).with_tooltip_visibility({
+            let name = name.clone();
+            move |bounds, window| {
+                navigation_text_width(name.clone(), rems(0.875), FontWeight::SEMIBOLD, window)
+                    + NAV_NAME_PADDING.to_pixels(window.rem_size())
+                    > bounds.size.width
+            }
+        });
         div()
             .flex()
             .flex_col()
             .flex_shrink_0()
             .h_full()
-            .w(gpui::relative(0.4))
-            .max_w(NAVIGATION_WIDTH)
-            .border_l(RULE_WIDTH)
-            .border_color(rgb(theme.border))
+            .w(width)
             .bg(rgb(theme.surface))
             .when(overlay, |panel| {
-                panel.absolute().top_0().right_0().w_full().occlude()
+                panel.absolute().top_0().right_0().occlude()
             })
             .child(
                 navigation_header(i18n.text(Message::Outline), theme).child(
@@ -288,8 +426,8 @@ impl Workspace {
                 ),
             )
             .child(attach_tooltip(
-                navigation_name().id("outline-document").child(name.clone()),
-                name,
+                navigation_name().id("outline-document").child(name),
+                label,
                 theme,
             ))
             .child(navigation_list(
@@ -314,25 +452,29 @@ impl Workspace {
             .text_sm();
         for (index, heading) in document.ast().outline.iter().enumerate() {
             let line = heading.line;
-            panel =
-                panel.child(
-                    div()
-                        .id(("outline-heading", index))
-                        .flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .h(rems(1.625))
-                        .pl(rems(0.75 + heading.level.saturating_sub(1) as f32 * 0.625))
-                        .pr_2()
-                        .when(active == Some(index), |row| {
-                            row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
-                        })
-                        .hover(move |row| row.bg(rgb(theme.raised)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.go_to_heading(line, window, cx)
-                        }))
-                        .child(div().min_w_0().truncate().child(heading.title.clone())),
-                );
+            let title = SharedString::from(heading.title.clone());
+            let indent = outline_indent(heading.level);
+            let row = div()
+                .id(("outline-heading", index))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .h(rems(1.625))
+                .pl(indent)
+                .pr(OUTLINE_RIGHT_PADDING)
+                .when(active == Some(index), |row| {
+                    row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
+                })
+                .hover(move |row| row.bg(rgb(theme.raised)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.go_to_heading(line, window, cx)),
+                )
+                .child(div().min_w_0().truncate().child(title.clone()));
+            let label =
+                ControlLabel::from(title.clone()).with_tooltip_visibility(move |bounds, window| {
+                    outline_label_width(title.clone(), indent, window) > bounds.size.width
+                });
+            panel = panel.child(attach_tooltip(row, label, theme));
         }
         if document.ast().outline.is_empty() {
             panel = panel.child(
@@ -395,8 +537,10 @@ impl Workspace {
                 let mut matches: Vec<_> = COMMANDS
                     .iter()
                     .enumerate()
-                    .filter(|(_, (_, command))| {
-                        self.markdown_completion || !matches!(command, Command::Template(_))
+                    .filter(|(_, (_, command))| match command {
+                        Command::Template(_) => self.markdown_completion,
+                        Command::Export(_) => !self.home_open,
+                        _ => true,
                     })
                     .filter_map(|(index, (name, _))| {
                         if query.is_empty() {
@@ -642,7 +786,7 @@ impl Workspace {
     }
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.active().welcome {
+        if self.showing_welcome() {
             return self.welcome_page(cx).into_any_element();
         }
         let theme = self.palette();
@@ -697,7 +841,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
-        let current_mode = (!self.active().welcome).then_some(self.mode);
+        let current_mode = (!self.showing_welcome()).then_some(self.mode);
         let item = |icon: Icon, id, label: ControlLabel, mode, cx: &mut Context<Self>| {
             icon.bar_button(id, label, show_label, current_mode == Some(mode), theme)
                 .on_click(
@@ -723,6 +867,14 @@ impl Workspace {
         } else {
             [source, reader]
         };
+        let separator = || {
+            div()
+                .w(RULE_WIDTH)
+                .h(rems(1.125))
+                .mx(rems(0.1875))
+                .flex_shrink_0()
+                .bg(rgb(theme.border))
+        };
         div()
             .flex()
             .flex_shrink_0()
@@ -734,7 +886,7 @@ impl Workspace {
             .border_t(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .child(
-                Icon::PanelLeft
+                Icon::Folder
                     .bar_button(
                         "sidebar",
                         (i18n.text(Message::ToggleSidebar), "Ctrl+Shift+B"),
@@ -747,6 +899,20 @@ impl Workspace {
                         cx.notify();
                     })),
             )
+            .when(current_mode.is_some(), |bar| {
+                bar.child(
+                    Icon::ListTree
+                        .bar_button(
+                            "toggle-outline",
+                            i18n.text(Message::Outline),
+                            false,
+                            self.outline_open,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx))),
+                )
+            })
+            .child(separator())
             .children(modes)
             .child(item(
                 Icon::Columns,
@@ -763,6 +929,7 @@ impl Workspace {
                 Mode::LivePreview,
                 cx,
             ))
+            .when(current_mode.is_some(), |bar| bar.child(separator()))
             .when(current_mode == Some(Mode::Split), |bar| {
                 bar.child(
                     Icon::ArrowLeftRight
@@ -825,6 +992,7 @@ impl Workspace {
                         .child(status),
                 )
             }))
+            .child(separator())
             .child(
                 if self.dark { Icon::Sun } else { Icon::Moon }
                     .bar_button(
@@ -858,7 +1026,7 @@ impl Render for Workspace {
         let i18n = I18n::get(cx);
         let editor = self.active().editor.read(cx);
         let document = editor.document();
-        let welcome = self.active().welcome;
+        let welcome = self.showing_welcome();
         let mut status = (!welcome && self.mode != Mode::Reader).then(|| {
             let (line, col) = editor.position();
             let ending = match document.line_ending() {
@@ -893,17 +1061,140 @@ impl Render for Workspace {
         frame.configure(window);
         let content_width = frame.content_bounds(window).size.width;
         let show_status_labels = content_width >= rems(45.).to_pixels(self.rem_size);
-        let mut document_width = content_width;
-        if self.sidebar_open {
-            document_width -=
-                (content_width * FOLDER_FRACTION).min(NAVIGATION_WIDTH.to_pixels(self.rem_size));
-        }
+        let folder_maximum = content_width * MAX_FOLDER_FRACTION;
+        let folder_width = self.sidebar_open.then(|| {
+            rems(self.folder_width)
+                .to_pixels(self.rem_size)
+                .min(folder_maximum)
+        });
+        let mut document_width = content_width - folder_width.unwrap_or_default();
         if self.tab_position.is_vertical() {
             document_width -= rems(self.tab_sidebar_width)
                 .to_pixels(self.rem_size)
                 .min(document_width * MAX_TAB_SIDEBAR_FRACTION);
         }
         let overlay_outline = document_width < rems(30.).to_pixels(self.rem_size);
+        let outline_maximum = document_width
+            * if overlay_outline {
+                MAX_OVERLAY_FRACTION
+            } else {
+                MAX_OUTLINE_FRACTION
+            };
+        let outline_width = (self.outline_open && !welcome).then(|| {
+            rems(self.outline_width)
+                .to_pixels(self.rem_size)
+                .min(outline_maximum)
+        });
+        let document_area = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .when(self.tab_position == TabPosition::Left, |pane| {
+                pane.child(self.tab_bar(cx))
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(self.body(cx)),
+                    )
+                    .when_some(outline_width, |pane, width| {
+                        pane.child(self.outline_panel(width, overlay_outline, cx))
+                            .child(Divider {
+                                owner: cx.weak_entity(),
+                                position: DividerPosition::Navigation {
+                                    panel: NavigationPanel::Outline,
+                                    width,
+                                    maximum: outline_maximum,
+                                },
+                                theme,
+                            })
+                    }),
+            )
+            .when(self.tab_position == TabPosition::Right, |pane| {
+                pane.child(self.tab_bar(cx))
+            })
+            .when(self.tab_position.is_vertical(), |pane| {
+                pane.child(Divider {
+                    owner: cx.weak_entity(),
+                    position: DividerPosition::Tabs {
+                        width: self.tab_sidebar_width,
+                        right: self.tab_position == TabPosition::Right,
+                    },
+                    theme,
+                })
+            });
+        let document_column = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .when(self.tab_position == TabPosition::Top, |column| {
+                column.child(self.tab_bar(cx))
+            })
+            .when_some(
+                self.error.as_ref().map(|error| error.text(&i18n)),
+                |column, message| {
+                    column.child(
+                        div()
+                            .bg(rgb(theme.surface))
+                            .px_4()
+                            .py_2()
+                            .text_sm()
+                            .text_color(rgb(theme.danger))
+                            .child(message),
+                    )
+                },
+            )
+            .when_some(
+                self.active()
+                    .disk
+                    .as_ref()
+                    .filter(|change| change.visible && !welcome)
+                    .map(|change| i18n.text(change.message())),
+                |column, message| {
+                    column.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_1()
+                            .text_sm()
+                            .bg(rgb(theme.surface))
+                            .child(div().flex_1().min_w_0().truncate().child(message))
+                            .child(
+                                button("reload", i18n.text(Message::Reload), true, theme).on_click(
+                                    cx.listener(|this, _, _, cx| this.discard_and_reload(cx)),
+                                ),
+                            )
+                            .child(
+                                button("ignore", i18n.text(Message::Ignore), false, theme)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.ignore_external_change(cx)
+                                    })),
+                            ),
+                    )
+                },
+            )
+            .child(document_area)
+            .when(self.tab_position == TabPosition::Bottom, |column| {
+                column.child(self.tab_bar(cx))
+            });
         let content = div()
             .relative()
             .size_full()
@@ -926,7 +1217,7 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     return;
                 }
-                if this.active().welcome
+                if this.showing_welcome()
                     && !this.settings_open
                     && this.picker.is_none()
                     && key.key == "tab"
@@ -943,7 +1234,8 @@ impl Render for Workspace {
                     window.prevent_default();
                     return;
                 }
-                if this.mode == Mode::Reader
+                if !this.home_open
+                    && this.mode == Mode::Reader
                     && this.picker.is_none()
                     && key.modifiers.control
                     && !key.modifiers.alt
@@ -964,7 +1256,11 @@ impl Render for Workspace {
                 this.choose_paths(true, false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &CloseDocument, window, cx| {
-                this.request_close(Close::Tab(this.active().id()), window, cx)
+                if this.home_open {
+                    this.toggle_home(window, cx);
+                } else {
+                    this.request_close_tab(this.active().id(), window, cx);
+                }
             }))
             .on_action(
                 cx.listener(|this, _: &SaveDocument, window, cx| this.save(false, window, cx)),
@@ -1008,111 +1304,31 @@ impl Render for Workspace {
                 window,
                 cx,
             ))
-            .when(self.tab_position == TabPosition::Top, |root| {
-                root.child(self.tab_bar(cx))
-            })
-            .when_some(
-                self.error.as_ref().map(|error| error.text(&i18n)),
-                |root, message| {
-                    root.child(
-                        div()
-                            .bg(rgb(theme.surface))
-                            .px_4()
-                            .py_2()
-                            .text_sm()
-                            .text_color(rgb(theme.danger))
-                            .child(message),
-                    )
-                },
-            )
-            .when_some(
-                self.active()
-                    .disk
-                    .as_ref()
-                    .filter(|change| change.visible)
-                    .map(|change| i18n.text(change.message())),
-                |root, message| {
-                    root.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_1()
-                            .text_sm()
-                            .bg(rgb(theme.surface))
-                            .child(div().flex_1().min_w_0().truncate().child(message))
-                            .child(
-                                button("reload", i18n.text(Message::Reload), true, theme).on_click(
-                                    cx.listener(|this, _, _, cx| this.discard_and_reload(cx)),
-                                ),
-                            )
-                            .child(
-                                button("ignore", i18n.text(Message::Ignore), false, theme)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ignore_external_change(cx)
-                                    })),
-                            ),
-                    )
-                },
-            )
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .when(self.sidebar_open, |pane| pane.child(self.folder_panel(cx)))
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .when(self.tab_position == TabPosition::Left, |pane| {
-                                pane.child(self.tab_bar(cx))
-                            })
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .h_full()
-                                            .overflow_hidden()
-                                            .child(self.body(cx)),
-                                    )
-                                    .when(self.outline_open && !welcome, |pane| {
-                                        pane.child(self.outline_panel(overlay_outline, cx))
-                                    }),
-                            )
-                            .when(self.tab_position == TabPosition::Right, |pane| {
-                                pane.child(self.tab_bar(cx))
-                            })
-                            .when(self.tab_position.is_vertical(), |pane| {
-                                pane.child(Divider {
-                                    owner: cx.weak_entity(),
-                                    position: DividerPosition::Tabs {
-                                        width: self.tab_sidebar_width,
-                                        right: self.tab_position == TabPosition::Right,
-                                    },
-                                    theme,
-                                })
-                            }),
-                    ),
+                    .when_some(folder_width, |pane, width| {
+                        pane.child(self.folder_panel(width, cx))
+                    })
+                    .child(document_column)
+                    .when_some(folder_width, |pane, width| {
+                        pane.child(Divider {
+                            owner: cx.weak_entity(),
+                            position: DividerPosition::Navigation {
+                                panel: NavigationPanel::Folder,
+                                width,
+                                maximum: folder_maximum,
+                            },
+                            theme,
+                        })
+                    }),
             )
             .child(self.status_bar(status, show_status_labels, cx))
-            .when(self.tab_position == TabPosition::Bottom, |root| {
-                root.child(self.tab_bar(cx))
-            })
             .children(self.tab_context_menu(cx))
             .when(self.picker.is_some(), |root| {
                 root.child(self.quick_open(cx))

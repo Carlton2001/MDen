@@ -1,4 +1,4 @@
-use std::{cell::RefCell, env, error::Error, fs, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, env, error::Error, fs, path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{AppContext, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions};
 use mden_core::Document;
@@ -11,6 +11,8 @@ use mden_ui::{
 mod activation;
 mod ipc;
 mod watch;
+
+use watch::FileEvent;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
@@ -140,10 +142,34 @@ fn launch(
             ..Default::default()
         };
         let (sender, events) = async_channel::unbounded();
-        let (watch, watch_error): (Option<WatchPaths>, _) = match watch::FileWatch::new(sender) {
-            Ok(mut watch) => (Some(Box::new(move |paths| watch.set_paths(paths))), None),
-            Err(error) => (None, Some(error.to_string())),
-        };
+        let (watch, watch_error): (Option<WatchPaths>, _) =
+            match watch::FileWatch::new(sender.clone()) {
+                Ok(mut watcher) => {
+                    let (requests, pending) = async_channel::unbounded();
+                    cx.background_spawn(async move {
+                        while let Ok(request) = pending.recv().await {
+                            let event = match watcher.set_paths(request) {
+                                Ok(true) => FileEvent::Recheck,
+                                Ok(false) => continue,
+                                Err(error) => FileEvent::Error(error),
+                            };
+                            if sender.send(event).await.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                    (
+                        Some(Box::new(move |request| {
+                            requests
+                                .try_send(request)
+                                .map_err(|error| error.to_string())
+                        })),
+                        None,
+                    )
+                }
+                Err(error) => (None, Some(error.to_string())),
+            };
         match cx.open_window(options, move |window, cx| {
             cx.new(move |cx| {
                 let mut workspace = Workspace::new(None, None, themes, watch, window, cx);
@@ -181,11 +207,34 @@ fn launch(
                 })
                 .detach();
                 cx.spawn(async move |cx| {
-                    while let Ok(event) = events.recv().await {
+                    while let Ok(first) = events.recv().await {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(300))
+                            .await;
+                        let mut paths = Vec::new();
+                        let mut recheck = false;
+                        let mut error = None;
+                        let queued = events.len();
+                        for event in std::iter::once(first)
+                            .chain(std::iter::from_fn(|| events.try_recv().ok()).take(queued))
+                        {
+                            match event {
+                                FileEvent::Changed(changed) => paths.extend(changed),
+                                FileEvent::Recheck => recheck = true,
+                                FileEvent::Error(message) => error = Some(message),
+                            }
+                        }
                         if window
-                            .update(cx, |workspace, _, cx| match event {
-                                Ok(paths) => workspace.files_changed(paths, cx),
-                                Err(error) => workspace.watch_failed(error, cx),
+                            .update(cx, |workspace, _, cx| {
+                                if !paths.is_empty() {
+                                    workspace.files_changed(paths, cx);
+                                }
+                                if recheck {
+                                    workspace.recheck_disk(cx);
+                                }
+                                if let Some(error) = error {
+                                    workspace.watch_failed(error, cx);
+                                }
                             })
                             .is_err()
                         {

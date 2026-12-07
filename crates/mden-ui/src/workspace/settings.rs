@@ -15,6 +15,12 @@ use crate::{
 
 use super::{TabPosition, Workspace};
 
+#[derive(Clone, Copy)]
+enum SettingsSwitch {
+    MarkdownCompletion,
+    AutoSave,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SettingsChoice {
     Language(Language),
@@ -125,9 +131,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.palette();
-        let enabled = self.markdown_completion;
         let i18n = I18n::get(cx);
-        let completion = i18n.text(Message::MarkdownCompletion);
         div()
             .id("mden-settings-menu")
             .occlude()
@@ -154,34 +158,8 @@ impl Workspace {
                     .text_color(rgb(theme.muted))
                     .child(i18n.text(Message::Settings)),
             )
-            .child(
-                div()
-                    .id("markdown-completion-setting")
-                    .role(Role::Switch)
-                    .aria_label(completion.clone())
-                    .aria_toggled(if enabled {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .track_focus(&self.settings_focus)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(rems(2.))
-                    .px_2()
-                    .rounded(rems(0.3125))
-                    .text_sm()
-                    .hover(move |row| row.bg(rgb(theme.raised)))
-                    .child(Icon::CodeXml.sized(theme.foreground, rems(0.875)))
-                    .child(div().flex_1().child(completion))
-                    .child(setting_switch(enabled, theme))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.settings_selection = None;
-                        window.focus(&this.settings_focus, cx);
-                        this.toggle_markdown_completion(cx);
-                    })),
-            )
+            .child(self.settings_switch(SettingsSwitch::MarkdownCompletion, cx))
+            .child(self.settings_switch(SettingsSwitch::AutoSave, cx))
             .child(self.settings_dropdown(
                 SettingsChoice::Language(i18n.language()),
                 &self.language_focus,
@@ -196,6 +174,67 @@ impl Workspace {
                 theme,
                 cx,
             ))
+    }
+
+    fn settings_switch(&self, setting: SettingsSwitch, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, label, icon, enabled, focus) = match setting {
+            SettingsSwitch::MarkdownCompletion => (
+                "markdown-completion-setting",
+                Message::MarkdownCompletion,
+                Icon::CodeXml,
+                self.markdown_completion,
+                &self.settings_focus,
+            ),
+            SettingsSwitch::AutoSave => (
+                "auto-save-setting",
+                Message::AutoSave,
+                Icon::FileText,
+                self.auto_save,
+                &self.auto_save_focus,
+            ),
+        };
+        let theme = self.palette();
+        let label = I18n::get(cx).text(label);
+        let focus = focus.clone();
+        div()
+            .id(id)
+            .role(Role::Switch)
+            .aria_label(label.clone())
+            .aria_toggled(if enabled {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .track_focus(&focus)
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(rems(2.))
+            .px_2()
+            .rounded(rems(0.3125))
+            .text_sm()
+            .hover(move |row| row.bg(rgb(theme.raised)))
+            .child(icon.sized(theme.foreground, rems(0.875)))
+            .child(div().flex_1().child(label))
+            .child(setting_switch(enabled, theme))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.settings_selection = None;
+                window.focus(&focus, cx);
+                this.toggle_setting(setting, cx);
+            }))
+    }
+
+    fn toggle_setting(&mut self, setting: SettingsSwitch, cx: &mut Context<Self>) {
+        match setting {
+            SettingsSwitch::MarkdownCompletion => self.toggle_markdown_completion(cx),
+            SettingsSwitch::AutoSave => {
+                self.auto_save = !self.auto_save;
+                for index in 0..self.tabs.len() {
+                    self.queue_auto_save(index, cx);
+                }
+                cx.notify();
+            }
+        }
     }
 
     fn settings_dropdown(
@@ -284,9 +323,10 @@ impl Workspace {
             })
     }
 
-    fn settings_controls(&self) -> [&FocusHandle; 3] {
+    fn settings_controls(&self) -> [&FocusHandle; 4] {
         [
             &self.settings_focus,
+            &self.auto_save_focus,
             &self.language_focus,
             &self.tab_position_focus,
         ]
@@ -331,8 +371,10 @@ impl Workspace {
                     self.select_settings_choice(selection, cx);
                 } else if let Some(choice) = choice {
                     self.settings_selection = Some(choice);
+                } else if self.auto_save_focus.is_focused(window) {
+                    self.toggle_setting(SettingsSwitch::AutoSave, cx);
                 } else {
-                    self.toggle_markdown_completion(cx);
+                    self.toggle_setting(SettingsSwitch::MarkdownCompletion, cx);
                 }
             }
             "up" | "down" => {
@@ -420,7 +462,7 @@ fn setting_switch(enabled: bool, theme: Palette) -> impl IntoElement {
         .p(rems(0.0625))
         .rounded(rems(0.25))
         .with_spring(
-            "completion-switch-thumb",
+            "switch-thumb",
             SpringAnimation::new(spring)
                 .to(if enabled { 1. } else { 0. })
                 .with_epsilon(0.01),

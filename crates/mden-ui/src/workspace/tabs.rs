@@ -15,7 +15,7 @@ use crate::{
     theme::{INTERFACE_FONT, Palette},
 };
 
-use super::{Close, TabPosition, Workspace};
+use super::{TabPosition, Workspace};
 
 const TAB_WIDTH: Rems = rems(9.75);
 const LABEL_SIZE: Rems = rems(0.875);
@@ -23,7 +23,6 @@ const LABEL_LEFT: Rems = rems(0.75);
 const LABEL_RIGHT: Rems = rems(0.25);
 const DIRTY_SIZE: Rems = rems(0.375);
 const DIRTY_GAP: Rems = rems(0.5);
-const OUTLINE_BUTTON_WIDTH: Rems = rems(10.);
 pub(super) const DEFAULT_TAB_SIDEBAR_WIDTH: f32 = 12.5;
 pub(super) const MIN_TAB_SIDEBAR_WIDTH: f32 = 5.;
 pub(super) const MAX_TAB_SIDEBAR_FRACTION: f32 = 0.65;
@@ -164,7 +163,7 @@ impl Workspace {
             let id = self.tabs[index].id();
             let document = self.tabs[index].editor.read(cx).document();
             let dirty = document.is_dirty();
-            let active = index == self.selected;
+            let active = index == self.selected && !self.home_open;
             let title = tab_title(document, self.tabs[index].welcome, &i18n);
             let tooltip = document.path().map_or_else(
                 || title.clone(),
@@ -244,7 +243,7 @@ impl Workspace {
                 .on_aux_click(
                     cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                         if event.is_middle_click() {
-                            this.request_close(Close::Tab(id), window, cx);
+                            this.request_close_tab(id, window, cx);
                             cx.stop_propagation();
                         } else if event.is_right_click() {
                             this.tab_menu = Some(TabMenu {
@@ -267,7 +266,7 @@ impl Workspace {
                             theme,
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.request_close(Close::Tab(id), window, cx);
+                            this.request_close_tab(id, window, cx);
                         })),
                 );
             let shift = match gap {
@@ -296,21 +295,6 @@ impl Workspace {
                     )),
             );
         }
-        let new_tab = Icon::Plus
-            .bar_button(
-                "new-tab",
-                (i18n.text(Message::NewTab), "Ctrl+N"),
-                false,
-                false,
-                theme,
-            )
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(super::NewTab), cx));
-        let new_tab = if vertical {
-            Some(new_tab)
-        } else {
-            tabs = tabs.child(new_tab);
-            None
-        };
         let viewport = div()
             .relative()
             .flex_1()
@@ -340,48 +324,19 @@ impl Workspace {
             .text_size(LABEL_SIZE)
             .border_color(rgb(theme.border))
             .bg(rgb(theme.surface));
-        let outline = (!self.active().welcome).then(|| {
-            Icon::ListTree
-                .bar_button(
-                    "toggle-outline",
-                    i18n.text(Message::Outline),
-                    !vertical,
-                    self.outline_open,
-                    theme,
-                )
-                .when(!vertical, |button| button.w(OUTLINE_BUTTON_WIDTH))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx)))
-        });
         if vertical {
             return bar
                 .flex_col()
                 .w(rems(self.tab_sidebar_width))
                 .max_w(gpui::relative(MAX_TAB_SIDEBAR_FRACTION))
                 .h_full()
-                .child(
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .h(BAR_HEIGHT)
-                        .items_center()
-                        .justify_end()
-                        .border_b(RULE_WIDTH)
-                        .border_color(rgb(theme.border))
-                        .children(outline)
-                        .children(new_tab),
-                )
                 .child(viewport);
         }
         let arrows = self.tab_arrows.clone();
         let controls = arrows.get();
         let scroll = self.tab_scroll.clone();
         let count = self.tabs.len();
-        let reveal = self.selected_tab_scroll_item();
-        let outline_width = if outline.is_some() {
-            OUTLINE_BUTTON_WIDTH
-        } else {
-            rems(0.)
-        };
+        let reveal = self.selected;
         bar.relative()
             .h(BAR_HEIGHT)
             .items_center()
@@ -433,15 +388,13 @@ impl Workspace {
                     },
                 ))
             })
-            .children(outline)
             .child(
                 canvas(
                     move |bounds, window, _| {
                         let rem = window.rem_size();
                         // Compare against the bar without arrow slots, to keep the threshold stable.
-                        let overflow = (TAB_WIDTH * count as f32 + BAR_HEIGHT + outline_width)
-                            .to_pixels(rem)
-                            > bounds.size.width;
+                        let overflow =
+                            (TAB_WIDTH * count as f32).to_pixels(rem) > bounds.size.width;
                         let offset = -scroll.offset().x;
                         let controls = TabArrows {
                             overflow,
@@ -613,15 +566,8 @@ impl Workspace {
         .inset_0()
     }
 
-    fn selected_tab_scroll_item(&self) -> usize {
-        let is_last_horizontal =
-            !self.tab_position.is_vertical() && self.selected + 1 == self.tabs.len();
-        self.selected + usize::from(is_last_horizontal)
-    }
-
     pub(super) fn reveal_selected_tab(&self) {
-        self.tab_scroll
-            .scroll_to_item(self.selected_tab_scroll_item());
+        self.tab_scroll.scroll_to_item(self.selected);
     }
 
     fn scroll_tabs(&self, direction: f32, window: &Window, cx: &mut Context<Self>) {

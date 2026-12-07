@@ -1,14 +1,17 @@
 use std::{
     cell::Cell,
+    collections::HashMap,
+    io,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use gpui::{
     App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, KeyBinding, ListAlignment,
     ListOffset, ListState, MouseButton, PathPromptOptions, Pixels, PromptButton, ScrollHandle,
-    SharedString, Stateful, Subscription, Window, WindowControlArea, actions, div, prelude::*,
-    rems, rgb,
+    SharedString, Stateful, Subscription, Task, Window, WindowControlArea, actions, div,
+    prelude::*, rems, rgb,
 };
 use mden_core::Document;
 
@@ -62,7 +65,13 @@ actions!(
     ]
 );
 
-pub type WatchPaths = Box<dyn FnMut(Vec<PathBuf>) -> Result<(), String>>;
+pub type WatchPaths = Box<dyn FnMut(WatchRequest) -> Result<(), String>>;
+
+pub struct WatchRequest {
+    pub folder: Option<PathBuf>,
+    pub files: Vec<PathBuf>,
+    pub changed_ancestors: Vec<PathBuf>,
+}
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -115,11 +124,7 @@ enum Picker {
     Commands,
 }
 
-#[derive(Clone, Copy)]
-enum Close {
-    Tab(EntityId),
-    Window,
-}
+const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
 
 struct Tab {
     editor: Entity<SourceEditor>,
@@ -128,6 +133,7 @@ struct Tab {
     revision: u64,
     pending_reader: Option<BlockAnchor>,
     disk: Option<disk::ExternalChange>,
+    auto_save_task: Option<Task<()>>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -152,10 +158,11 @@ impl Tab {
         let id = editor.entity_id();
         let observer = cx.observe(&editor, move |workspace, editor, cx| {
             let document = editor.read(cx).document();
-            if let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id() == id)
-                && tab.revision != document.revision()
+            if let Some(index) = workspace.tabs.iter().position(|tab| tab.id() == id)
+                && workspace.tabs[index].revision != document.revision()
             {
-                tab.reset_reader(document, workspace.rem_size);
+                workspace.tabs[index].reset_reader(document, workspace.rem_size);
+                workspace.queue_auto_save(index, cx);
             }
             if workspace.active().id() == id {
                 cx.notify();
@@ -214,6 +221,7 @@ impl Tab {
             revision,
             pending_reader: None,
             disk: None,
+            auto_save_task: None,
             _subscriptions: [observer, source_scroll, images, files],
         }
     }
@@ -316,6 +324,7 @@ impl Notice {
 pub struct Workspace {
     tabs: Vec<Tab>,
     selected: usize,
+    home_open: bool,
     tab_scroll: ScrollHandle,
     tab_position: TabPosition,
     tab_sidebar_width: f32,
@@ -329,8 +338,10 @@ pub struct Workspace {
     full_width: bool,
     markdown_toolbar: bool,
     markdown_completion: bool,
+    auto_save: bool,
     settings_open: bool,
     settings_focus: FocusHandle,
+    auto_save_focus: FocusHandle,
     language_focus: FocusHandle,
     tab_position_focus: FocusHandle,
     settings_selection: Option<settings::SettingsChoice>,
@@ -341,6 +352,8 @@ pub struct Workspace {
     session_path: Option<PathBuf>,
     recent_files: Vec<PathBuf>,
     recent_folders: Vec<PathBuf>,
+    recent_errors: HashMap<(bool, PathBuf), io::ErrorKind>,
+    recent_check: Option<Task<()>>,
     syntax: Rc<Syntax>,
     assets_dir: PathBuf,
     themes: Themes,
@@ -351,12 +364,15 @@ pub struct Workspace {
     error: Option<Notice>,
     watch: Option<WatchPaths>,
     sidebar_open: bool,
+    folder_width: f32,
     files_scroll: ScrollHandle,
     outline_open: bool,
+    outline_width: f32,
     outline_scroll: ScrollHandle,
     folder: Option<PathBuf>,
     scan_ticket: u64,
     scanning: bool,
+    scan_again: bool,
     index: Rc<FileIndex>,
     picker: Option<Picker>,
     query: Entity<SourceEditor>,
@@ -366,6 +382,7 @@ pub struct Workspace {
     show_word_count: bool,
     word_count: Option<(mden_core::DocumentId, u64, usize)>,
     _query_observer: Subscription,
+    _activation_observer: Subscription,
 }
 
 impl Workspace {
@@ -405,27 +422,26 @@ impl Workspace {
                 workspace.update_matches(cx);
             }
         });
+        let activation_observer = cx.observe_window_activation(window, |workspace, window, cx| {
+            if window.is_window_active() {
+                workspace.update_watch(cx);
+                workspace.recheck_disk(cx);
+                if workspace.showing_welcome() {
+                    workspace.refresh_recent_paths(cx);
+                }
+            }
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            weak.update(cx, |this, cx| {
-                if this
-                    .tabs
-                    .iter()
-                    .any(|tab| tab.editor.read(cx).document().is_dirty())
-                {
-                    this.request_close(Close::Window, window, cx);
-                    false
-                } else {
-                    this.can_close_window(false, window, cx)
-                }
-            })
-            .unwrap_or(true)
+            weak.update(cx, |this, cx| this.can_close_window(window, cx))
+                .unwrap_or(true)
         });
         let mut workspace = Self {
             tabs: vec![tab],
             selected: 0,
+            home_open: false,
             tab_scroll: ScrollHandle::new(),
             tab_position: TabPosition::default(),
             tab_sidebar_width: tabs::DEFAULT_TAB_SIDEBAR_WIDTH,
@@ -439,8 +455,10 @@ impl Workspace {
             full_width: false,
             markdown_toolbar: true,
             markdown_completion: true,
+            auto_save: true,
             settings_open: false,
             settings_focus: cx.focus_handle(),
+            auto_save_focus: cx.focus_handle(),
             language_focus: cx.focus_handle(),
             tab_position_focus: cx.focus_handle(),
             settings_selection: None,
@@ -451,6 +469,8 @@ impl Workspace {
             session_path: None,
             recent_files: Vec::new(),
             recent_folders: Vec::new(),
+            recent_errors: HashMap::new(),
+            recent_check: None,
             syntax: Rc::new(Syntax::default()),
             assets_dir,
             themes,
@@ -461,12 +481,15 @@ impl Workspace {
             error,
             watch,
             sidebar_open: show_folder,
+            folder_width: split::DEFAULT_NAVIGATION_WIDTH,
             files_scroll: ScrollHandle::new(),
             outline_open: false,
+            outline_width: split::DEFAULT_NAVIGATION_WIDTH,
             outline_scroll: ScrollHandle::new(),
             folder: None,
             scan_ticket: 0,
             scanning: false,
+            scan_again: false,
             index: Rc::default(),
             picker: None,
             query,
@@ -476,16 +499,30 @@ impl Workspace {
             show_word_count: false,
             word_count: None,
             _query_observer: query_observer,
+            _activation_observer: activation_observer,
         };
-        if let Some(folder) = folder {
-            workspace.set_folder(folder, cx);
+        match folder {
+            Some(folder) => workspace.set_folder(folder, cx),
+            None => workspace.update_watch(cx),
         }
-        workspace.update_watch(cx);
         workspace
     }
 
     fn active(&self) -> &Tab {
         &self.tabs[self.selected]
+    }
+
+    fn showing_welcome(&self) -> bool {
+        self.home_open || self.active().welcome
+    }
+
+    fn toggle_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.home_open = !self.home_open && !self.active().welcome;
+        self.table_grid = None;
+        self.tab_menu = None;
+        self.picker = None;
+        self.focus_panel(window, cx);
+        cx.notify();
     }
 
     fn palette(&self) -> Palette {
@@ -506,8 +543,9 @@ impl Workspace {
     fn focus_panel_at(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
         self.settings_selection = None;
-        if self.active().welcome {
+        if self.showing_welcome() {
             window.focus(&self.focus, cx);
+            self.refresh_recent_paths(cx);
             return;
         }
         let syntax = (self.mode == Mode::LivePreview).then(|| self.syntax.clone());
@@ -543,6 +581,7 @@ impl Workspace {
     }
 
     fn change_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.home_open = false;
         self.table_grid = None;
         if mode != Mode::Reader {
             self.tabs[self.selected].welcome = false;
@@ -624,6 +663,7 @@ impl Workspace {
     }
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.home_open = false;
         self.table_grid = None;
         self.tab_menu = None;
         self.selected = index;
@@ -655,6 +695,15 @@ impl Workspace {
             Mode::LivePreview
         } else {
             Mode::Source
+        }
+    }
+
+    fn create_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.new_document_mode();
+        if self.active().welcome {
+            self.change_mode(mode, window, cx);
+        } else {
+            self.add_tab(Document::new("", None), mode, window, cx);
         }
     }
 
@@ -701,36 +750,28 @@ impl Workspace {
         self.update_watch(cx);
     }
 
-    fn request_close(&mut self, close: Close, window: &mut Window, cx: &mut Context<Self>) {
+    fn request_close_tab(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog_open {
             return;
         }
-        let dirty = self.tabs.iter().any(|tab| {
-            (matches!(close, Close::Window) || matches!(close, Close::Tab(id) if id == tab.id()))
-                && tab.editor.read(cx).document().is_dirty()
-        });
-        if !dirty {
-            self.close(close, window, cx);
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == id) else {
+            return;
+        };
+        if !tab.editor.read(cx).document().is_dirty() {
+            self.close_tab(id, window, cx);
             return;
         }
+        let resume_auto_save = tab.auto_save_task.take().is_some();
         self.dialog_open = true;
-        let keep_session = matches!(close, Close::Window) && self.session_path.is_some();
         let i18n = I18n::get(cx);
-        let detail = i18n.text(match close {
-            Close::Tab(_) => Message::DiscardDocumentEdits,
-            Close::Window if keep_session => Message::KeepDrafts,
-            Close::Window => Message::DiscardAllEdits,
-        });
-        let mut options = vec![PromptButton::cancel(i18n.text(Message::Cancel))];
-        if keep_session {
-            options.push(PromptButton::ok(i18n.text(Message::KeepForNextSession)));
-        }
-        options.push(PromptButton::new(i18n.text(Message::Discard)));
         let answer = prompt::show(
             self.palette(),
             &i18n.text(Message::UnsavedChanges),
-            Some(&detail),
-            &options,
+            Some(&i18n.text(Message::DiscardDocumentEdits)),
+            &[
+                PromptButton::cancel(i18n.text(Message::Cancel)),
+                PromptButton::new(i18n.text(Message::Discard)),
+            ],
             window,
             cx,
         );
@@ -741,14 +782,12 @@ impl Workspace {
                 let _ = cx.update(|window, cx| {
                     weak.update(cx, |this, cx| {
                         this.dialog_open = false;
-                        match (keep_session, answer) {
-                            (true, Some(1)) => {
-                                if this.can_close_window(true, window, cx) {
-                                    window.remove_window();
-                                }
-                            }
-                            (true, Some(2)) | (false, Some(1)) => this.close(close, window, cx),
-                            _ => {}
+                        if answer == Some(1) {
+                            this.close_tab(id, window, cx);
+                        } else if resume_auto_save
+                            && let Some(index) = this.tabs.iter().position(|tab| tab.id() == id)
+                        {
+                            this.queue_auto_save(index, cx);
                         }
                     })
                 });
@@ -756,13 +795,7 @@ impl Workspace {
             .detach();
     }
 
-    fn close(&mut self, close: Close, window: &mut Window, cx: &mut Context<Self>) {
-        let Close::Tab(id) = close else {
-            if self.can_close_window(false, window, cx) {
-                window.remove_window();
-            }
-            return;
-        };
+    fn close_tab(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|tab| tab.id() == id) else {
             return;
         };
@@ -786,48 +819,35 @@ impl Workspace {
         self.update_watch(cx);
     }
 
-    fn can_close_window(
-        &mut self,
-        keep_drafts: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_close_window(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    fn can_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.dialog_open {
             return false;
         }
-        let Err(error) = self.persist_session(keep_drafts, window, cx) else {
+        if self.session_path.is_none()
+            && self
+                .tabs
+                .iter()
+                .any(|tab| tab.editor.read(cx).document().is_dirty())
+        {
+            self.show_notice(
+                Notice {
+                    title: Message::SaveSessionFailed,
+                    detail: NoticeDetail::Message(Message::SessionDirectoryUnavailable),
+                },
+                cx,
+            );
+            return false;
+        }
+        let Err(error) = self.persist_session(window, cx) else {
             return true;
         };
         self.show_error(Message::SaveSessionFailed, &error, cx);
-        if !keep_drafts {
-            self.dialog_open = true;
-            let i18n = I18n::get(cx);
-            let answer = prompt::show(
-                self.palette(),
-                &i18n.text(Message::SaveSessionFailed),
-                Some(&error.to_string()),
-                &[
-                    PromptButton::cancel(i18n.text(Message::Cancel)),
-                    PromptButton::new(i18n.text(Message::CloseWithoutSavingSession)),
-                ],
-                window,
-                cx,
-            );
-            let weak = cx.weak_entity();
-            window
-                .spawn(cx, async move |cx| {
-                    let close = answer.await == Some(1);
-                    let _ = cx.update(|window, cx| {
-                        let _ = weak.update(cx, |workspace, _| {
-                            workspace.dialog_open = false;
-                            if close {
-                                window.remove_window();
-                            }
-                        });
-                    });
-                })
-                .detach();
-        }
         false
     }
 
@@ -891,12 +911,7 @@ impl Workspace {
         let mut failed = None;
         for path in paths {
             if path.is_dir() {
-                self.set_folder(path.clone(), cx);
-                if let Some(folder) = &self.folder {
-                    welcome::remember_path(&mut self.recent_folders, folder.clone());
-                }
-                self.sidebar_open = true;
-                cx.notify();
+                self.open_folder_path(path.clone(), cx);
             } else if let Err(error) = self.open_file(path.clone(), window, cx) {
                 failed = Some((path, error));
             }
@@ -912,6 +927,19 @@ impl Workspace {
 
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.open_paths(std::slice::from_ref(&path), window, cx);
+    }
+
+    fn open_folder_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.set_folder(path, cx);
+        if let Some(folder) = &self.folder {
+            self.recent_errors.remove(&(true, folder.clone()));
+            welcome::remember_path(&mut self.recent_folders, folder.clone());
+        }
+        self.sidebar_open = true;
+        if self.showing_welcome() {
+            self.refresh_recent_paths(cx);
+        }
+        cx.notify();
     }
 
     fn open_file(
@@ -950,16 +978,40 @@ impl Workspace {
         if self.folder.as_ref() != Some(&path) {
             self.index = Rc::default();
             self.files_scroll = ScrollHandle::new();
-            self.folder = Some(path.clone());
+            self.folder = Some(path);
+            self.scan_ticket += 1;
+            self.scanning = false;
+            self.scan_again = false;
             self.configure_editor_completion(cx);
+            if self.picker == Some(Picker::Files) {
+                self.update_matches(cx);
+            }
+            self.update_watch(cx);
         }
-        self.scan_ticket += 1;
+        self.refresh_folder(cx);
+    }
+
+    fn refresh_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.folder.clone() else {
+            return;
+        };
+        if self.scanning {
+            self.scan_again = true;
+            return;
+        }
         let ticket = self.scan_ticket;
         self.scanning = true;
         cx.notify();
         cx.spawn(async move |weak, cx| {
             let scanned = cx
-                .background_spawn(async move { FileIndex::scan(&path) })
+                .background_spawn(async move {
+                    match FileIndex::scan(&path) {
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            Ok(FileIndex::default())
+                        }
+                        result => result,
+                    }
+                })
                 .await;
             let _ = weak.update(cx, |workspace, cx| {
                 if workspace.scan_ticket != ticket {
@@ -967,16 +1019,20 @@ impl Workspace {
                 }
                 workspace.scanning = false;
                 match scanned {
-                    Ok(index) => {
+                    Ok(index) if workspace.index.paths != index.paths => {
                         workspace.index = Rc::new(index);
                         workspace.configure_editor_completion(cx);
                         if workspace.picker == Some(Picker::Files) {
                             workspace.update_matches(cx);
                         }
                     }
+                    Ok(_) => {}
                     Err(error) => workspace.show_error(Message::ReadFolderFailed, error, cx),
                 }
                 cx.notify();
+                if std::mem::take(&mut workspace.scan_again) {
+                    workspace.refresh_folder(cx);
+                }
             });
         })
         .detach();
@@ -987,7 +1043,7 @@ impl Workspace {
         if menu.is_some() {
             cx.notify();
         }
-        if self.dialog_open {
+        if self.dialog_open || (menu.is_none() && self.home_open) {
             return;
         }
         let tab = if let Some(menu) = menu {
@@ -1060,41 +1116,96 @@ impl Workspace {
             );
             return;
         }
-        if !self.check_before_save(index, &path, cx) {
+        if !self.check_before_save(index, &path, true, cx) {
             return;
         }
+        self.error = None;
+        self.write_tab(index, path, cx);
+    }
+
+    fn queue_auto_save(&mut self, index: usize, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[index];
+        let document = tab.editor.read(cx).document();
+        tab.auto_save_task = (self.auto_save && document.is_dirty() && document.path().is_some())
+            .then(|| {
+                let id = tab.id();
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(AUTO_SAVE_DELAY).await;
+                    let _ = weak.update(cx, |workspace, cx| workspace.auto_save_tab(id, cx));
+                })
+            });
+    }
+
+    fn auto_save_tab(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id() == id) else {
+            return;
+        };
+        let tab = &mut self.tabs[index];
+        tab.auto_save_task = None;
+        let editor = tab.editor.read(cx);
+        let document = editor.document();
+        let Some(path) = document
+            .path()
+            .filter(|_| self.auto_save && document.is_dirty())
+        else {
+            return;
+        };
+        let path = path.to_owned();
+        if editor.is_composing() {
+            self.queue_auto_save(index, cx);
+        } else if self.check_before_save(index, &path, false, cx) {
+            self.write_tab(index, path, cx);
+        }
+    }
+
+    fn write_tab(&mut self, index: usize, path: PathBuf, cx: &mut Context<Self>) {
         let editor = self.tabs[index].editor.clone();
         let previous_path = editor.read(cx).document().path().map(Path::to_owned);
         if let Err(error) = write_document(editor.read(cx).document(), &path) {
-            self.show_error(Message::SaveFailed, error, cx);
+            self.show_error(
+                Message::SaveFailed,
+                format!("{}: {error}", path.display()),
+                cx,
+            );
             return;
         }
         let path = dunce::canonicalize(&path).unwrap_or(path);
-        self.error = None;
         self.tabs[index].welcome = false;
         self.tabs[index].disk = None;
+        self.tabs[index].auto_save_task = None;
         editor.update(cx, |editor, cx| {
             editor.document_mut().mark_saved(path.clone());
             cx.notify();
         });
-        self.update_watch(cx);
-        if let Some(folder) = self.folder.clone()
-            && previous_path.as_ref() != Some(&path)
-            && path.starts_with(&folder)
-        {
-            self.set_folder(folder, cx);
+        if previous_path.as_ref() != Some(&path) {
+            self.update_watch(cx);
+            if self
+                .folder
+                .as_ref()
+                .is_some_and(|folder| path.starts_with(folder))
+            {
+                self.refresh_folder(cx);
+            }
         }
         cx.notify();
     }
 
     fn update_watch(&mut self, cx: &mut Context<Self>) {
-        let paths = self
+        self.request_watch(Vec::new(), cx);
+    }
+
+    fn request_watch(&mut self, changed_ancestors: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let files = self
             .tabs
             .iter()
             .filter_map(|tab| tab.editor.read(cx).document().path().map(Path::to_owned))
             .collect();
         if let Some(watch) = &mut self.watch
-            && let Err(error) = watch(paths)
+            && let Err(error) = watch(WatchRequest {
+                folder: self.folder.clone(),
+                files,
+                changed_ancestors,
+            })
         {
             self.show_error(Message::FileWatcherUnavailable, error, cx);
         }
@@ -1201,31 +1312,54 @@ impl Workspace {
             .border_color(rgb(theme.border))
             .child(self.settings_button(cx))
             .child(
-                Icon::FileText
+                Icon::Plus
                     .bar_button(
-                        "title-open-file",
-                        (i18n.text(Message::OpenMarkdown), "Ctrl+O"),
+                        "open-or-create",
+                        i18n.text(Message::OpenOrCreate),
                         false,
-                        false,
+                        self.showing_welcome(),
                         theme,
                     )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.choose_paths(false, false, window, cx)
-                    })),
+                    .aria_toggled(if self.showing_welcome() {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_home(window, cx))),
             )
-            .child(
-                Icon::FolderOpen
-                    .bar_button(
-                        "title-open-folder",
-                        (i18n.text(Message::OpenFolder), "Ctrl+Shift+O"),
-                        false,
-                        false,
-                        theme,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.choose_paths(true, false, window, cx)
-                    })),
-            )
+            .when(!self.auto_save, |row| {
+                let tab = self.active();
+                let document = tab.editor.read(cx).document();
+                let can_save =
+                    !self.showing_welcome() && (document.path().is_none() || document.is_dirty());
+                let button_theme = Palette {
+                    raised: if can_save {
+                        theme.raised
+                    } else {
+                        theme.surface
+                    },
+                    ..theme
+                };
+                row.child(
+                    Icon::Save
+                        .bar_button(
+                            "title-save-file",
+                            (i18n.text(Message::Save), "Ctrl+S"),
+                            false,
+                            false,
+                            button_theme,
+                        )
+                        .when(!can_save, |button| button.opacity(0.55))
+                        .when(can_save, |button| {
+                            button.on_click(cx.listener(|this, _, window, cx| {
+                                if this.tab_menu.take().is_some() {
+                                    cx.notify();
+                                }
+                                this.save(false, window, cx);
+                            }))
+                        }),
+                )
+            })
             .child(drag);
         chrome
             .when(
@@ -1278,7 +1412,7 @@ impl Workspace {
                     )
                     .when(cfg!(target_os = "linux"), |button| {
                         button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.request_close(Close::Window, window, cx)
+                            this.close_window(window, cx);
                         }))
                     }),
                 )

@@ -41,6 +41,35 @@ impl FileIndex {
         })
     }
 
+    pub fn may_change(&self, root: &Path, path: &Path, scanning: bool) -> bool {
+        if root.starts_with(path) {
+            return true;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            return false;
+        };
+        if relative.components().any(|part| part.as_os_str() == ".git") {
+            return false;
+        }
+        let kind = fs::symlink_metadata(path)
+            .ok()
+            .map(|metadata| metadata.file_type());
+        if kind.is_some_and(|kind| kind.is_dir()) {
+            return true;
+        }
+        // The current scan may have seen a file or subtree that just disappeared.
+        if scanning && (kind.is_none() || is_markdown(path)) {
+            return true;
+        }
+        let first = self
+            .paths
+            .partition_point(|entry| entry.as_path() < relative);
+        let indexed = self.paths.get(first).map(PathBuf::as_path);
+        indexed.is_some_and(|entry| entry != relative && entry.starts_with(relative))
+            || (is_markdown(path)
+                && ((indexed == Some(relative)) != kind.is_some_and(|kind| kind.is_file())))
+    }
+
     pub fn search(&self, query: &str) -> Vec<usize> {
         let query = query.trim().to_lowercase().replace('\\', "/");
         if query.is_empty() {
@@ -120,6 +149,26 @@ mod tests {
             index.md_paths().collect::<Vec<_>>(),
             [Path::new("guide.md"), Path::new("manual/setup.MD")]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn invalidates_the_index_for_directory_moves_and_changes_during_scans() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let original = root.join("original");
+        let moved = root.join("moved");
+        fs::create_dir(&original)?;
+        fs::write(original.join("guide.md"), "intro")?;
+        fs::create_dir(root.join(".git"))?;
+        let index = FileIndex::scan(root)?;
+        assert!(!index.may_change(root, &original.join("guide.md"), false));
+        assert!(!index.may_change(root, &root.join(".git/note.md"), true));
+
+        fs::rename(&original, &moved)?;
+        assert!(index.may_change(root, &original, false));
+        assert!(index.may_change(root, &moved, false));
+        assert!(index.may_change(root, &root.join("deleted-during-scan"), true));
         Ok(())
     }
 }

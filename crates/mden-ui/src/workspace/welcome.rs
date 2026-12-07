@@ -1,6 +1,10 @@
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
-use gpui::{Context, FontWeight, Role, SharedString, div, prelude::*, rems, rgb};
+use gpui::{Context, FontWeight, Role, SharedString, Window, div, prelude::*, rems, rgb};
 
 use super::{Workspace, button};
 use crate::{
@@ -16,7 +20,78 @@ pub(super) fn remember_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
     paths.truncate(RECENT_PATH_LIMIT);
 }
 
+fn check_recent_path(path: &Path, folder: bool) -> io::Result<()> {
+    let metadata = fs::metadata(path)?;
+    if folder {
+        fs::read_dir(path)?;
+    } else if metadata.is_file() {
+        fs::File::open(path)?;
+    } else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    Ok(())
+}
+
 impl Workspace {
+    pub(super) fn refresh_recent_paths(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<_> = self
+            .recent_files
+            .iter()
+            .cloned()
+            .map(|path| (false, path))
+            .chain(self.recent_folders.iter().cloned().map(|path| (true, path)))
+            .collect();
+        self.recent_check = (!paths.is_empty()).then(|| {
+            cx.spawn(async move |weak, cx| {
+                let errors = cx
+                    .background_spawn(async move {
+                        paths
+                            .into_iter()
+                            .filter_map(|(folder, path)| {
+                                let error = check_recent_path(&path, folder).err()?;
+                                Some(((folder, path), error.kind()))
+                            })
+                            .collect::<HashMap<_, _>>()
+                    })
+                    .await;
+                let _ = weak.update(cx, |workspace, cx| {
+                    if workspace.recent_errors != errors {
+                        workspace.recent_errors = errors;
+                        cx.notify();
+                    }
+                });
+            })
+        });
+    }
+
+    fn open_recent_path(
+        &mut self,
+        folder: bool,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.recent_check = None;
+        let result = check_recent_path(path, folder).and_then(|()| {
+            if folder {
+                self.open_folder_path(path.to_owned(), cx);
+                Ok(())
+            } else {
+                self.open_file(path.to_owned(), window, cx)
+            }
+        });
+        let key = (folder, path.to_owned());
+        match result {
+            Ok(()) => {
+                self.recent_errors.remove(&key);
+            }
+            Err(error) => {
+                self.recent_errors.insert(key, error.kind());
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn welcome_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
@@ -40,7 +115,9 @@ impl Workspace {
                     div()
                         .text_xl()
                         .font_weight(FontWeight::MEDIUM)
-                        .child(i18n.text(if self.tabs.len() == 1 {
+                        .child(i18n.text(if self.home_open {
+                            Message::OpenOrCreate
+                        } else if self.tabs.len() == 1 {
                             Message::NoDocument
                         } else {
                             Message::NewTab
@@ -74,7 +151,7 @@ impl Workspace {
                         )
                         .child(action("create-file", Message::NewDocument, false).on_click(
                             cx.listener(|this, _, window, cx| {
-                                this.change_mode(this.new_document_mode(), window, cx);
+                                this.create_document(window, cx);
                             }),
                         )),
                 )
@@ -95,7 +172,19 @@ impl Workspace {
                                 })
                                 .when(!self.recent_folders.is_empty(), |lists| {
                                     lists.child(self.recent_paths(true, cx))
-                                }),
+                                })
+                                .child(div().flex().justify_end().text_xs().child(
+                                    action("clear-recent", Message::ClearRecent, false).on_click(
+                                        cx.listener(|this, _, window, cx| {
+                                            this.recent_files.clear();
+                                            this.recent_folders.clear();
+                                            this.recent_errors.clear();
+                                            this.recent_check = None;
+                                            window.focus(&this.focus, cx);
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )),
                         )
                     },
                 ),
@@ -104,6 +193,7 @@ impl Workspace {
 
     fn recent_paths(&self, folders: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
+        let i18n = I18n::get(cx);
         let (id, heading, icon, paths) = if folders {
             (
                 "recent-folders",
@@ -129,7 +219,7 @@ impl Workspace {
                     .px_2()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(I18n::get(cx).text(heading)),
+                    .child(i18n.text(heading)),
             )
             .children(paths.iter().enumerate().map(|(index, path)| {
                 let path = path.clone();
@@ -139,11 +229,25 @@ impl Workspace {
                     .to_string_lossy();
                 let name = name.replace(['\r', '\n'], " ");
                 let display = path.to_string_lossy().replace(['\r', '\n'], " ");
-                let row = div()
-                    .id(("recent-path", index))
+                let status = self
+                    .recent_errors
+                    .get(&(folders, path.clone()))
+                    .map(|&kind| {
+                        i18n.text(if kind == io::ErrorKind::NotFound {
+                            Message::RecentMissing
+                        } else {
+                            Message::RecentInaccessible
+                        })
+                    });
+                let open_path = path.clone();
+                let open = div()
+                    .id("open")
                     .role(Role::Button)
                     .aria_label(display.clone())
+                    .when_some(status.clone(), |row, status| row.aria_description(status))
                     .tab_index(0)
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -153,7 +257,7 @@ impl Workspace {
                     .hover(move |row| row.bg(rgb(theme.raised)))
                     .focus_visible(move |row| row.bg(rgb(theme.raised)))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_path(path.clone(), window, cx);
+                        this.open_recent_path(folders, &open_path, window, cx);
                     }))
                     .child(div().flex_shrink_0().child(icon.render(theme.muted)))
                     .child(div().min_w_0().flex_1().truncate().text_sm().child(name))
@@ -164,9 +268,42 @@ impl Workspace {
                             .truncate()
                             .text_xs()
                             .text_color(rgb(theme.muted))
-                            .child(display.clone()),
+                            .child(status.unwrap_or_else(|| display.clone().into())),
                     );
-                attach_tooltip(row, SharedString::from(display), theme)
+                div()
+                    .id(("recent-path", index))
+                    .flex()
+                    .items_center()
+                    .child(attach_tooltip(
+                        open,
+                        SharedString::from(display.clone()),
+                        theme,
+                    ))
+                    .child(
+                        Icon::X
+                            .button(
+                                "remove",
+                                i18n.text(Message::RemoveRecent),
+                                false,
+                                false,
+                                theme,
+                            )
+                            .aria_description(display)
+                            .tab_index(0)
+                            .focus_visible(move |style| style.bg(rgb(theme.raised)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let list = if folders {
+                                    &mut this.recent_folders
+                                } else {
+                                    &mut this.recent_files
+                                };
+                                list.retain(|entry| entry != &path);
+                                this.recent_errors.remove(&(folders, path.clone()));
+                                this.refresh_recent_paths(cx);
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            })),
+                    )
             }))
     }
 }
