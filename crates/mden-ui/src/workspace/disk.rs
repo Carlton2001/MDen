@@ -206,7 +206,7 @@ impl Workspace {
         tab.auto_save_task = None;
         tab.reset_reader(&next, self.rem_size);
         if let Some(anchor) = reader_anchor {
-            tab.scroll_reader(anchor);
+            tab.scroll_reader(anchor, cx);
         }
         tab.editor.update(cx, |editor, cx| {
             editor.set_document(next, cx);

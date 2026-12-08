@@ -1,4 +1,4 @@
-use std::{cell::RefCell, env, error::Error, fs, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::RefCell, env, error::Error, fs, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{AppContext, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions};
 use mden_core::Document;
@@ -110,7 +110,14 @@ fn launch(
     };
     let result = Rc::new(RefCell::new(Ok(())));
     let launch_result = result.clone();
-    let app = gpui_platform::application().with_assets(IconAssets);
+    let http = reqwest_client::ReqwestClient::proxy_user_agent_and_read_timeout(
+        None,
+        concat!("MDen/", env!("CARGO_PKG_VERSION")),
+        Some(Duration::from_secs(10)),
+    )?;
+    let app = gpui_platform::application()
+        .with_assets(IconAssets)
+        .with_http_client(Arc::new(http));
     app.run(move |cx| {
         bind_keys(cx);
         cx.on_window_closed(|cx, _| {

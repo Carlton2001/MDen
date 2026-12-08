@@ -466,9 +466,9 @@ impl Workspace {
                     row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
                 })
                 .hover(move |row| row.bg(rgb(theme.raised)))
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.go_to_heading(line, window, cx)),
-                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.go_to_document_line(line, window, cx)
+                }))
                 .child(div().min_w_0().truncate().child(title.clone()));
             let label =
                 ControlLabel::from(title.clone()).with_tooltip_visibility(move |bounds, window| {
@@ -489,9 +489,18 @@ impl Workspace {
         panel
     }
 
-    fn go_to_heading(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_document_line(
+        &mut self,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let editor = self.active().editor.clone();
-        editor.update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+        editor.update(cx, |editor, cx| {
+            editor.reveal_disclosures_at(line);
+            editor.go_to_line(line, window, cx);
+            cx.notify();
+        });
         self.follow_source(line as f32, cx);
         self.focus_panel(window, cx);
     }

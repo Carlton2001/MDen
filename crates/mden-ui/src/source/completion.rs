@@ -386,6 +386,18 @@ fn document_suggestions(document: &Document, request: &Request) -> Vec<Suggestio
             .outline
             .iter()
             .map(|heading| Suggestion::text(&heading.title, format!("#{}", heading.anchor)))
+            .chain(ast.named_anchors.keys().map(|name| {
+                const FRAGMENT: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
+                    .add(b'#')
+                    .add(b'%')
+                    .add(b'(')
+                    .add(b')')
+                    .add(b'\\')
+                    .add(b'<')
+                    .add(b'>');
+                let fragment = percent_encoding::utf8_percent_encode(name, FRAGMENT);
+                Suggestion::text(name, format!("#{fragment}"))
+            }))
             .collect(),
         Kind::Footnote => ast
             .blocks

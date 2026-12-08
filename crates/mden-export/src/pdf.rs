@@ -1,6 +1,9 @@
 use std::{collections::HashMap, fmt::Write, io, sync::LazyLock};
 
-use mden_core::{BlockKind, Document, SpannedEvent};
+use mden_core::{
+    BlockKind, Document, SpannedEvent,
+    html::{ColorScheme, HtmlImage, InlineHtml, InlineStyle},
+};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
 use typst::{
     Library, World,
@@ -38,11 +41,37 @@ pub fn render(document: &Document) -> io::Result<Vec<u8>> {
     conversion.output.push_str(
         "#set page(margin: 25mm)\n#set par(justify: false)\n#show link: set text(fill: rgb(\"245a96\"))\n",
     );
-    for block in &document.ast().blocks {
+    let ast = document.ast();
+    for (index, block) in ast.blocks.iter().enumerate() {
+        if let Some(section) = ast.disclosures.at(index).next() {
+            if section.start == index {
+                if let Some((_, label)) = &section.summary {
+                    conversion.text(label);
+                    conversion.output.push_str("\n\n");
+                }
+                continue;
+            }
+            if section.is_marker(index) {
+                continue;
+            }
+        }
         match block.kind {
             BlockKind::PageBreak => conversion.output.push_str("#pagebreak()\n"),
             BlockKind::Footnote => continue,
-            _ => conversion.events(&mut block.events.iter(), None, false),
+            _ => {
+                if block.kind == BlockKind::HtmlBlock
+                    && let Some(picture) = HtmlImage::from_block(block)
+                {
+                    let rendered = picture
+                        .variants(ColorScheme::Light)
+                        .any(|path| conversion.embed_image(path, &picture.alt));
+                    if !rendered && !conversion.embed_image(&picture.src, &picture.alt) {
+                        conversion.text(&picture.alt);
+                    }
+                } else {
+                    conversion.events(&mut block.events.iter(), None, false);
+                }
+            }
         }
         conversion.output.push_str("\n\n");
     }
@@ -111,6 +140,10 @@ struct Conversion<'a> {
 impl<'a> Conversion<'a> {
     fn events(&mut self, events: &mut Events<'a>, until: Option<TagEnd>, in_note: bool) {
         while let Some(span) = events.next() {
+            if let Some(html) = &span.html {
+                self.inline_html(html);
+                continue;
+            }
             match &span.event {
                 Event::End(end) if Some(*end) == until => return,
                 Event::Start(tag) => self.tag(tag, events, in_note),
@@ -129,6 +162,33 @@ impl<'a> Conversion<'a> {
                 Event::TaskListMarker(checked) => self.text(if *checked { "[x] " } else { "[ ] " }),
                 _ => {}
             }
+        }
+    }
+
+    fn inline_html(&mut self, html: &InlineHtml) {
+        match html {
+            InlineHtml::Break => self.output.push_str("#linebreak()"),
+            InlineHtml::Rule => self.output.push_str("#line(length: 100%, stroke: .5pt)"),
+            InlineHtml::Start(style) => self.output.push_str(match style {
+                InlineStyle::Strong => "#strong[",
+                InlineStyle::Emphasis => "#emph[",
+                InlineStyle::Strike => "#strike[",
+                InlineStyle::Underline => "#underline[",
+                InlineStyle::Subscript => "#sub[",
+                InlineStyle::Superscript => "#super[",
+                InlineStyle::Code | InlineStyle::Keyboard => "#text(font: \"DejaVu Sans Mono\")[",
+                InlineStyle::Mark => "#highlight[",
+            }),
+            InlineHtml::End(_) => self.output.push(']'),
+            InlineHtml::Anchor(name) => {
+                write!(
+                    self.output,
+                    "#box(width: 0pt)#label({})",
+                    quoted(&format!("mden-anchor-{name}"))
+                )
+                .ok();
+            }
+            InlineHtml::Omit => {}
         }
     }
 
@@ -154,7 +214,16 @@ impl<'a> Conversion<'a> {
                 )
             }
             Tag::Link { dest_url, .. } => {
-                if let Some(url) = safe_link(dest_url).filter(|url| url.contains(':')) {
+                if let Some(name) = dest_url.strip_prefix('#')
+                    && let Ok(name) = percent_encoding::percent_decode_str(name).decode_utf8()
+                    && self
+                        .document
+                        .ast()
+                        .named_anchors
+                        .contains_key(name.as_ref())
+                {
+                    format!("#link(label({}))[", quoted(&format!("mden-anchor-{name}")))
+                } else if let Some(url) = safe_link(dest_url).filter(|url| url.contains(':')) {
                     format!("#link({})[", quoted(url))
                 } else {
                     self.events(events, Some(close), in_note);
@@ -273,6 +342,12 @@ impl<'a> Conversion<'a> {
                 _ => {}
             }
         }
+        if !self.embed_image(destination, &alt) {
+            self.text(&alt);
+        }
+    }
+
+    fn embed_image(&mut self, destination: &str, alt: &str) -> bool {
         let Some((asset, extension)) = image(self.document, destination).and_then(|asset| {
             let extension = match asset.mime {
                 "image/png" => "png",
@@ -283,8 +358,7 @@ impl<'a> Conversion<'a> {
             };
             Some((asset, extension))
         }) else {
-            self.text(&alt);
-            return;
+            return false;
         };
         let path = format!("image-{}.{extension}", self.images.len());
         self.images
@@ -293,9 +367,10 @@ impl<'a> Conversion<'a> {
             self.output,
             "#figure(image({}, width: 85%, alt: {}))",
             quoted(&path),
-            quoted(&alt)
+            quoted(alt)
         )
         .ok();
+        true
     }
 
     fn note(&mut self, label: &'a str) {

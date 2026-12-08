@@ -5,7 +5,10 @@ use mden_export::Format;
 
 const MARKDOWN: &str = r#"# Export & example
 
-Read **this** [reference][mden] and <b>literal HTML</b>.
+Read **this** [reference][mden] and <b>inline HTML</b>.
+
+H<sub>2</sub>O, x<sup>2</sup><br><ins>Added</ins> and [a custom link](#point).
+<a name="point"></a>
 
 - [x] Finished
 - [ ] Pending
@@ -18,6 +21,13 @@ Read **this** [reference][mden] and <b>literal HTML</b>.
 > A note with a footnote.[^note]
 
 ![Diagram](diagram%201.svg)
+
+<details>
+<summary>Additional terms</summary>
+
+**Examples** may include `#literal[]`.
+
+</details>
 
 <!-- pagebreak -->
 
@@ -43,7 +53,7 @@ fn fixture() -> io::Result<(tempfile::TempDir, Document)> {
 }
 
 #[test]
-fn html_embeds_assets_and_print_breaks_and_renders_html_as_text() -> io::Result<()> {
+fn html_embeds_assets_and_print_breaks_and_renders_inline_html() -> io::Result<()> {
     let (temp, document) = fixture()?;
     let output = temp.path().join("export.html");
     Format::Html.write(&document, &output)?;
@@ -52,7 +62,7 @@ fn html_embeds_assets_and_print_breaks_and_renders_html_as_text() -> io::Result<
     assert!(html.contains("href=\"https://example.com\""));
     assert!(html.contains("id=\"export--example\""));
     assert!(html.contains("href=\"#export--example\""));
-    assert!(html.contains("&lt;b&gt;literal HTML&lt;/b&gt;"));
+    assert!(html.contains("<strong>inline HTML</strong>"));
     assert!(html.contains("<table>"));
     assert!(html.contains("type=\"checkbox\""));
     assert!(html.contains("class=\"footnote-definition\""));
@@ -60,6 +70,56 @@ fn html_embeds_assets_and_print_breaks_and_renders_html_as_text() -> io::Result<
     assert!(html.contains("page-break-after: always"));
     assert!(html.contains("<div class=\"page-break\""));
     assert!(!html.contains("href=\"javascript:"));
+    Ok(())
+}
+
+#[test]
+fn html_exports_disclosures_and_escapes_summary_markup() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("details.html");
+    let document = Document::new(
+        "<details open>\n\n<summary>License <b>label</b></summary>\n\n**Terms**\n\n</details>\n",
+        None,
+    );
+    Format::Html.write(&document, &output)?;
+    let html = fs::read_to_string(output)?;
+    assert!(html.contains(concat!(
+        "<details open=\"\">\n<summary>License &lt;b&gt;label&lt;/b&gt;</summary>\n",
+        "<p><strong>Terms</strong></p>\n</details>\n",
+    )));
+    Ok(())
+}
+
+#[test]
+fn html_exports_gfm_links_and_sanitizes_raw_html() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("gfm.html");
+    let document = Document::new(
+        concat!(
+            "[Jump](#sample)\n\n<a name=\"sample\"></a>\n\n",
+            "H<sub>2</sub>O<br/>x<sup>2</sup> and <ins>added</ins>.\n\n",
+            "<picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"https://example.com/dark.png\">\n",
+            "<img src=\"https://example.com/light.png\" alt=\"Example\">\n</picture>\n\n",
+            "ftp://files.example.org and user@example.com.\n\n",
+            "<script>blocked</script>\n\n",
+            "<table><tr><td onclick=\"blocked\">Allowed</td></tr></table>\n",
+        ),
+        None,
+    );
+    Format::Html.write(&document, &output)?;
+    let html = fs::read_to_string(output)?;
+    assert!(html.contains("<a href=\"#sample\">Jump</a>"), "{html}");
+    assert!(html.contains("<a id=\"sample\"></a>"), "{html}");
+    assert!(
+        html.contains("H<sub>2</sub>O<br>x<sup>2</sup> and <ins>added</ins>"),
+        "{html}"
+    );
+    assert!(html.contains("<source media=\"(prefers-color-scheme: dark)\" srcset=\"https://example.com/dark.png\">"), "{html}");
+    assert!(html.contains("href=\"ftp://files.example.org\""));
+    assert!(html.contains("href=\"mailto:user@example.com\""));
+    assert!(html.contains("&lt;script&gt;blocked&lt;/script&gt;"));
+    assert!(html.contains("<td>Allowed</td>"));
+    assert!(!html.contains("onclick="));
     Ok(())
 }
 

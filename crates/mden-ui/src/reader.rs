@@ -5,20 +5,24 @@ use std::{
 
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, CursorStyle, Div, Entity, ExternalPaths,
-    FontStyle, FontWeight, HighlightStyle, ListState, ObjectFit, Pixels, Rems, SharedString,
-    StyledText, TextLayout, Window, canvas, div, img, list, point, prelude::*, quad, rems, rgb,
-    size,
+    FontStyle, FontWeight, HighlightStyle, ListState, ObjectFit, Pixels, Rems, Resource,
+    SharedString, StyledText, TextAlign, TextLayout, Window, canvas, div, img, list, point,
+    prelude::*, quad, rems, rgb, rgba, size,
 };
 
-use mden_core::{BlockKind, BlockNode};
+use mden_core::{
+    BlockKind, BlockNode, Disclosure, SpannedEvent,
+    html::{ColorScheme, InlineHtml, InlineStyle},
+};
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, Tag, TagEnd};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     dimensions::RULE_WIDTH,
     i18n::{I18n, Message},
     icons::Icon,
     live::{Content, FIRST_ROW_TOP_PADDING, ROW_PADDING},
-    source::{LINE_HEIGHT, SourceEditor},
+    source::{LINE_HEIGHT, NavigateToLine, SourceEditor},
     syntax::Syntax,
     theme::{MONOSPACE, Palette},
 };
@@ -37,7 +41,8 @@ pub(crate) fn reader(
     width_limit: Option<Rems>,
 ) -> impl IntoElement {
     list(state, move |index, window, cx: &mut App| {
-        let document = editor.read(cx).document();
+        let source = editor.read(cx);
+        let document = source.document();
         let ast = document.ast();
         if let Some(frontmatter) = &ast.frontmatter
             && index == 0
@@ -47,12 +52,16 @@ pub(crate) fn reader(
             );
         }
         let offset = usize::from(ast.frontmatter.is_some());
-        let Some(block) = ast.blocks.get(index.saturating_sub(offset)) else {
+        let block_index = index.saturating_sub(offset);
+        let Some(block) = ast.blocks.get(block_index) else {
             return div().into_any_element();
         };
-        let row = column(width_limit)
-            .when(index == 0, |row| row.pt_8())
-            .child(render_block(
+        let body = match disclosure_row(source, block_index) {
+            DisclosureRow::Hidden => return div().into_any_element(),
+            DisclosureRow::Header(section) => {
+                disclosure_header(source, section, &editor, theme, cx)
+            }
+            DisclosureRow::Content => render_block(
                 index,
                 block,
                 document.path(),
@@ -65,7 +74,11 @@ pub(crate) fn reader(
                     rem_size: window.rem_size(),
                     i18n: I18n::get(cx),
                 },
-            ));
+            ),
+        };
+        let row = column(width_limit)
+            .when(index == 0, |row| row.pt_8())
+            .child(body);
         #[cfg(test)]
         let row = paint_probe::observe(row, index);
         center_column(row)
@@ -92,6 +105,40 @@ pub(crate) fn preview(
         let document = source.document();
         let rem_size = window.rem_size();
         let active = focused && live.editing && index == live.active;
+        let ast = document.ast();
+        let disclosure = match row.content {
+            Content::Block(block) => disclosure_row(source, block),
+            Content::Source => {
+                let preceding = ast
+                    .blocks
+                    .partition_point(|block| block.line_range.end <= row.lines.start);
+                if preceding.checked_sub(1).is_some_and(|block| {
+                    ast.disclosures
+                        .at(block)
+                        .any(|section| section.end > block && !source.disclosure_open(section))
+                }) {
+                    DisclosureRow::Hidden
+                } else {
+                    DisclosureRow::Content
+                }
+            }
+            Content::Frontmatter => DisclosureRow::Content,
+        };
+        if !active {
+            match disclosure {
+                DisclosureRow::Hidden => return div().into_any_element(),
+                DisclosureRow::Header(section) => {
+                    let row = column(width_limit)
+                        .py(ROW_PADDING)
+                        .when(index == 0, |row| row.pt(FIRST_ROW_TOP_PADDING))
+                        .child(disclosure_header(source, section, &editor, theme, cx));
+                    #[cfg(test)]
+                    let row = paint_probe::observe(row, index);
+                    return center_column(row);
+                }
+                DisclosureRow::Content => {}
+            }
+        }
         let render = || match row.content {
             Content::Frontmatter => document
                 .ast()
@@ -165,6 +212,68 @@ pub(crate) fn preview(
     .size_full()
 }
 
+enum DisclosureRow<'a> {
+    Header(&'a Disclosure),
+    Hidden,
+    Content,
+}
+
+fn disclosure_row(source: &SourceEditor, block: usize) -> DisclosureRow<'_> {
+    let mut row = DisclosureRow::Content;
+    for section in source.document().ast().disclosures.at(block) {
+        if section.start == block {
+            row = DisclosureRow::Header(section);
+        } else if !source.disclosure_open(section) || section.is_marker(block) {
+            return DisclosureRow::Hidden;
+        }
+    }
+    row
+}
+
+fn disclosure_header(
+    source: &SourceEditor,
+    section: &Disclosure,
+    editor: &Entity<SourceEditor>,
+    theme: Palette,
+    cx: &App,
+) -> AnyElement {
+    let start = section.start;
+    let revision = source.document().revision();
+    let label = section.summary.as_ref().map_or_else(
+        || I18n::get(cx).text(Message::Details),
+        |(_, summary)| summary.clone().into(),
+    );
+    let icon = if source.disclosure_open(section) {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let editor = editor.clone();
+    div()
+        .id(("disclosure", start))
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded_sm()
+        .text_size(READING_FONT_SIZE)
+        .line_height(rems(1.625))
+        .hover(|style| style.bg(rgb(theme.surface)))
+        .child(
+            div()
+                .flex_shrink_0()
+                .child(icon.sized(theme.muted, rems(1.))),
+        )
+        .child(label)
+        .on_click(move |_, _, cx| {
+            editor.update(cx, |source, cx| {
+                if source.document().revision() == revision {
+                    source.toggle_disclosure(start, cx);
+                }
+            });
+        })
+        .into_any_element()
+}
+
 fn metadata(contents: &str, theme: Palette) -> Div {
     div()
         .rounded_md()
@@ -210,12 +319,23 @@ fn render_block(
     syntax: &Syntax,
     interaction: &Interaction,
 ) -> AnyElement {
+    let scheme = if gpui::Hsla::from(rgb(theme.background)).l < 0.5 {
+        ColorScheme::Dark
+    } else {
+        ColorScheme::Light
+    };
     if block.kind == BlockKind::HtmlBlock
-        && let Some(image) = html_image::HtmlImage::from_block(block, path)
+        && let Some(image) = html_image::HtmlImage::from_block(block, path, scheme)
     {
         return image.into_any_element();
     }
-    if matches!(block.kind, BlockKind::ThematicBreak | BlockKind::PageBreak) {
+    if matches!(block.kind, BlockKind::ThematicBreak | BlockKind::PageBreak)
+        || block.kind == BlockKind::HtmlBlock
+            && block
+                .events
+                .iter()
+                .any(|span| span.html == Some(InlineHtml::Rule))
+    {
         return div()
             .w_full()
             .h(RULE_WIDTH)
@@ -321,11 +441,12 @@ fn render_block(
                     text: start..inline.text.len(),
                     source: span.byte_range.clone(),
                     task: Some(*checked),
+                    link: None,
                 });
                 inline.push("\u{00a0}", false);
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
-                image = Some((local_image(path, dest_url), String::new()));
+                image = Some((image_resource(path, dest_url), String::new()));
             }
             Event::End(TagEnd::Image) => {
                 if let Some((location, alt)) = image.take() {
@@ -339,7 +460,7 @@ fn render_block(
             Event::Text(text) | Event::Code(text) if let Some((_, alt)) = &mut image => {
                 alt.push_str(text)
             }
-            event => inline.mapped_event(event, &span.byte_range, interaction.live),
+            _ => inline.mapped_event(span, interaction.live),
         }
     }
 
@@ -392,25 +513,41 @@ fn render_block(
                 .child(label),
         );
     }
-    if !inline.text.trim().is_empty() || !inline.targets.is_empty() {
+    if !inline.text.trim().is_empty() || !inline.targets.is_empty() || inline.has_explicit_break {
         body = body.child(inline.interactive(("block-text", index), interaction));
     }
     for (location, alt) in images {
+        let image = match location {
+            Resource::Path(path) => img(path),
+            Resource::Uri(address) => img(address),
+            Resource::Embedded(_) => unreachable!("document images only use paths or URLs"),
+        };
         body = body.child(
             div()
                 .py_2()
-                .child(
-                    img(location)
-                        .w_full()
-                        .h(rems(18.75))
-                        .object_fit(ObjectFit::Contain),
-                )
+                .child(image.w_full().h(rems(18.75)).object_fit(ObjectFit::Contain))
                 .when(!alt.is_empty(), |row| {
                     row.child(div().text_sm().text_color(rgb(theme.muted)).child(alt))
                 }),
         );
     }
     body.into_any_element()
+}
+
+fn image_resource(path: Option<&Path>, destination: &str) -> Option<Resource> {
+    if let Some((scheme, rest)) = destination.split_once("://") {
+        let allowed = ["http", "https"]
+            .iter()
+            .any(|allowed| scheme.eq_ignore_ascii_case(allowed));
+        return (allowed
+            && !rest.is_empty()
+            && !destination
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+            && !destination.contains('\\'))
+        .then(|| Resource::Uri(destination.to_owned().into()));
+    }
+    local_image(path, destination).map(Resource::from)
 }
 
 fn local_image(path: Option<&Path>, destination: &str) -> Option<PathBuf> {
@@ -485,7 +622,7 @@ fn render_table(
                 );
                 column += 1;
             }
-            event => cell.mapped_event(event, &span.byte_range, interaction.live),
+            _ => cell.mapped_event(span, interaction.live),
         }
     }
     table
@@ -495,6 +632,14 @@ struct Target {
     text: Range<usize>,
     source: Range<usize>,
     task: Option<bool>,
+    link: Option<String>,
+}
+
+struct ScriptRun {
+    range: Range<usize>,
+    style: HighlightStyle,
+    superscript: bool,
+    code: bool,
 }
 
 struct Inline {
@@ -506,6 +651,14 @@ struct Inline {
     strong: usize,
     link: usize,
     strike: usize,
+    underline: usize,
+    html_code: usize,
+    mark: usize,
+    script: Vec<InlineStyle>,
+    scripts: Vec<ScriptRun>,
+    destination: Option<String>,
+    trailing_separator: bool,
+    has_explicit_break: bool,
     targets: Vec<Target>,
     strikethrough_thickness: Pixels,
 }
@@ -521,6 +674,14 @@ impl Inline {
             strong: 0,
             link: 0,
             strike: 0,
+            underline: 0,
+            html_code: 0,
+            mark: 0,
+            script: Vec::new(),
+            scripts: Vec::new(),
+            destination: None,
+            trailing_separator: false,
+            has_explicit_break: false,
             targets: Vec::new(),
             strikethrough_thickness: RULE_WIDTH.to_pixels(rem_size),
         }
@@ -529,30 +690,55 @@ impl Inline {
     fn line_break(&mut self) {
         if !self.text.is_empty() && !self.text.ends_with('\n') {
             self.text.push('\n');
+            self.trailing_separator = true;
         }
     }
 
     fn push(&mut self, text: &str, code: bool) {
         let start = self.text.len();
+        self.trailing_separator = false;
         self.text.push_str(text);
+        let code = code || self.html_code > 0;
         if code {
             self.code_ranges.push(start..self.text.len());
         }
-        if self.strong > 0 || self.emphasis > 0 || self.link > 0 || self.strike > 0 || code {
-            self.highlights.push((
-                start..self.text.len(),
-                HighlightStyle {
-                    font_weight: (self.strong > 0).then_some(FontWeight::SEMIBOLD),
-                    font_style: (self.emphasis > 0).then_some(FontStyle::Italic),
-                    color: (self.link > 0 || code).then(|| rgb(self.theme.accent).into()),
-                    background_color: code.then(|| rgb(self.theme.raised).into()),
-                    strikethrough: (self.strike > 0).then_some(gpui::StrikethroughStyle {
-                        thickness: self.strikethrough_thickness,
-                        color: None,
-                    }),
+        if self.strong > 0
+            || self.emphasis > 0
+            || self.link > 0
+            || self.strike > 0
+            || self.underline > 0
+            || self.mark > 0
+            || code
+            || !self.script.is_empty()
+        {
+            let range = start..self.text.len();
+            let mut style = HighlightStyle {
+                font_weight: (self.strong > 0).then_some(FontWeight::SEMIBOLD),
+                font_style: (self.emphasis > 0).then_some(FontStyle::Italic),
+                color: (self.link > 0 || code).then(|| rgb(self.theme.accent).into()),
+                background_color: (code || self.mark > 0).then(|| rgb(self.theme.raised).into()),
+                underline: (self.underline > 0).then_some(gpui::UnderlineStyle {
+                    thickness: self.strikethrough_thickness,
                     ..Default::default()
-                },
-            ));
+                }),
+                strikethrough: (self.strike > 0).then_some(gpui::StrikethroughStyle {
+                    thickness: self.strikethrough_thickness,
+                    color: None,
+                }),
+                ..Default::default()
+            };
+            if let Some(script) = self.script.last() {
+                self.scripts.push(ScriptRun {
+                    range: range.clone(),
+                    style,
+                    superscript: *script == InlineStyle::Superscript,
+                    code,
+                });
+                style.color = Some(rgba(0).into());
+                style.underline = None;
+                style.strikethrough = None;
+            }
+            self.highlights.push((range, style));
         }
     }
 
@@ -563,28 +749,83 @@ impl Inline {
             }
             Event::Code(text) => self.push(text, true),
             Event::FootnoteReference(label) => self.push(&format!("[{label}]"), false),
-            Event::SoftBreak => self.push(" ", false),
-            Event::HardBreak => self.line_break(),
+            Event::SoftBreak if !self.text.ends_with('\n') => self.push(" ", false),
+            Event::HardBreak => self.explicit_break(),
             Event::Start(Tag::Strong) => self.strong += 1,
             Event::End(TagEnd::Strong) => self.strong = self.strong.saturating_sub(1),
             Event::Start(Tag::Emphasis) => self.emphasis += 1,
             Event::End(TagEnd::Emphasis) => self.emphasis = self.emphasis.saturating_sub(1),
-            Event::Start(Tag::Link { .. }) => self.link += 1,
-            Event::End(TagEnd::Link) => self.link = self.link.saturating_sub(1),
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                self.link += 1;
+                self.destination = Some(dest_url.to_string());
+            }
+            Event::End(TagEnd::Link) => {
+                self.link = self.link.saturating_sub(1);
+                self.destination = None;
+            }
             Event::Start(Tag::Strikethrough) => self.strike += 1,
             Event::End(TagEnd::Strikethrough) => self.strike = self.strike.saturating_sub(1),
             _ => {}
         }
     }
 
-    fn mapped_event(&mut self, event: &Event<'_>, source: &Range<usize>, live: bool) {
+    fn explicit_break(&mut self) {
+        self.text.push('\n');
+        self.trailing_separator = false;
+        self.has_explicit_break = true;
+    }
+
+    fn html_style(&mut self, style: InlineStyle, open: bool) {
+        let count = match style {
+            InlineStyle::Strong => &mut self.strong,
+            InlineStyle::Emphasis => &mut self.emphasis,
+            InlineStyle::Strike => &mut self.strike,
+            InlineStyle::Underline => &mut self.underline,
+            InlineStyle::Code | InlineStyle::Keyboard => &mut self.html_code,
+            InlineStyle::Mark => &mut self.mark,
+            InlineStyle::Subscript | InlineStyle::Superscript => {
+                if open {
+                    self.script.push(style);
+                } else {
+                    self.script.pop();
+                }
+                return;
+            }
+        };
+        if open {
+            *count += 1;
+        } else {
+            *count = count.saturating_sub(1);
+        }
+    }
+
+    fn mapped_event(&mut self, span: &SpannedEvent, live: bool) {
         let start = self.text.len();
-        self.event(event);
-        if live && start < self.text.len() {
+        match &span.html {
+            Some(InlineHtml::Break) => self.explicit_break(),
+            Some(InlineHtml::Rule) => self.line_break(),
+            Some(InlineHtml::Start(style)) => self.html_style(*style, true),
+            Some(InlineHtml::End(style)) => self.html_style(*style, false),
+            Some(InlineHtml::Anchor(_) | InlineHtml::Omit) => {}
+            None => self.event(&span.event),
+        }
+        let link = self.destination.as_deref().filter(|url| {
+            url.starts_with('#')
+                || !live
+                    && url.split_once(':').is_some_and(|(scheme, _)| {
+                        ["http", "https", "ftp", "mailto", "xmpp"]
+                            .iter()
+                            .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+                    })
+                    && !url.chars().any(char::is_control)
+                    && !url.contains('\\')
+        });
+        if (live || link.is_some()) && start < self.text.len() {
             self.targets.push(Target {
                 text: start..self.text.len(),
-                source: source.clone(),
+                source: span.byte_range.clone(),
                 task: None,
+                link: link.map(str::to_owned),
             });
         }
     }
@@ -594,7 +835,7 @@ impl Inline {
         id: impl Into<gpui::ElementId>,
         interaction: &Interaction,
     ) -> AnyElement {
-        while self.text.ends_with('\n') {
+        if self.trailing_separator {
             self.text.pop();
         }
         self.highlights.retain_mut(|(range, _)| {
@@ -602,13 +843,14 @@ impl Inline {
             range.start < range.end
         });
         let len = self.text.len();
-        let text = StyledText::new(self.text)
+        let content: SharedString = self.text.into();
+        let text = StyledText::new(content.clone())
             .with_highlights(self.highlights)
             .with_font_family_overrides(self.code_ranges.into_iter().filter_map(|range| {
                 let end = range.end.min(len);
                 (range.start < end).then(|| (range.start..end, MONOSPACE.into()))
             }));
-        if self.targets.is_empty() {
+        if self.targets.is_empty() && self.scripts.is_empty() {
             return text.into_any_element();
         }
         let layout = text.layout().clone();
@@ -624,6 +866,9 @@ impl Inline {
             .id(id)
             .relative()
             .child(text)
+            .when(!self.scripts.is_empty(), |text| {
+                text.child(script_overlay(layout.clone(), content, self.scripts))
+            })
             .when(!tasks.is_empty(), |text| {
                 let layout = layout.clone();
                 let theme = self.theme;
@@ -663,6 +908,17 @@ impl Inline {
                 }
                 if target.task.is_some() {
                     source.toggle_task(interaction.revision, target.source.clone(), window, cx);
+                } else if let Some(link) = &target.link {
+                    if let Some(fragment) = link.strip_prefix('#') {
+                        if let Ok(name) =
+                            percent_encoding::percent_decode_str(fragment).decode_utf8()
+                            && let Some(line) = source.document().ast().anchor_line(&name)
+                        {
+                            cx.emit(NavigateToLine(line));
+                        }
+                    } else {
+                        cx.open_url(link);
+                    }
                 } else {
                     let relative = if target.text.len() == target.source.len() {
                         index.unwrap_or(target.text.start) - target.text.start
@@ -676,6 +932,42 @@ impl Inline {
         })
         .into_any_element()
     }
+}
+
+fn script_overlay(layout: TextLayout, text: SharedString, runs: Vec<ScriptRun>) -> AnyElement {
+    canvas(
+        |_, window: &mut Window, _| window.text_style(),
+        move |_, base, window, cx| {
+            let line_height = layout.line_height();
+            let font_size = base.font_size.to_pixels(window.rem_size());
+            for run in &runs {
+                let mut style = base.clone().highlight(run.style);
+                if run.code {
+                    style.font_family = MONOSPACE.into();
+                }
+                for (offset, cluster) in text[run.range.clone()].grapheme_indices(true) {
+                    if cluster.contains('\n') {
+                        continue;
+                    }
+                    let Some(mut position) = layout.position_for_index(run.range.start + offset)
+                    else {
+                        continue;
+                    };
+                    position.y += font_size * if run.superscript { -0.22 } else { 0.23 };
+                    let line = window.text_system().shape_line(
+                        cluster.to_owned().into(),
+                        font_size * 0.7,
+                        &[style.to_run(cluster.len())],
+                        None,
+                    );
+                    let _ = line.paint(position, line_height, TextAlign::Left, None, window, cx);
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 fn checkbox_bounds(layout: &TextLayout, index: usize, window: &Window) -> Option<Bounds<Pixels>> {

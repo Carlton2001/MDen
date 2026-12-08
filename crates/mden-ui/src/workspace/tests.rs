@@ -1111,6 +1111,140 @@ fn check_split_scroll_end(workspace: &Workspace, cx: &App) -> Result<(), String>
 
 #[test]
 #[ignore = "requires a native display server"]
+fn disclosure_summaries_toggle_markdown_blocks_in_the_reader()
+-> Result<(), Box<dyn std::error::Error>> {
+    let document = Document::new(
+        "# Notices\n\n<details>\n<summary>Licence Rust</summary>\n\n```text\nTerms\n```\n</details>\n\nAfter the licence.\n",
+        None,
+    );
+    let code = document
+        .ast()
+        .blocks
+        .iter()
+        .position(|block| block.kind == BlockKind::CodeBlock)
+        .ok_or("test fixture has no code block")?;
+    let header = document
+        .ast()
+        .disclosures
+        .at(code)
+        .next()
+        .ok_or("test fixture has no disclosure")?
+        .start;
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let window = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(Some(document), None, themes, None, window, cx))
+        });
+        let Ok(handle) = window else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            use crate::reader::paint_probe;
+
+            workspace.change_mode(Mode::Reader, window, cx);
+            paint_probe::take();
+            after_draw(window, move |window, cx| {
+                let painted = paint_probe::take();
+                let summary = painted.iter().find(|(row, _)| *row == header);
+                let Some((_, bounds)) =
+                    summary.filter(|_| !painted.iter().any(|(row, _)| *row == code))
+                else {
+                    *finished.borrow_mut() =
+                        Err("the initial view should show only the summary of the section");
+                    cx.quit();
+                    return;
+                };
+                let hit = bounds.center();
+                click_at(hit, MouseButton::Left, window, cx);
+                after_draw(window, move |window, cx| {
+                    if !paint_probe::take().iter().any(|(row, _)| *row == code) {
+                        *finished.borrow_mut() =
+                            Err("clicking the summary did not show the code block");
+                        cx.quit();
+                        return;
+                    }
+                    click_at(hit, MouseButton::Left, window, cx);
+                    after_draw(window, move |_, cx| {
+                        *finished.borrow_mut() =
+                            if paint_probe::take().iter().any(|(row, _)| *row == code) {
+                                Err("clicking the summary again did not hide the code block")
+                            } else {
+                                Ok(())
+                            };
+                        cx.quit();
+                    });
+                });
+            });
+        });
+    });
+    (*outcome.borrow()).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn raw_html_styles_render_and_links_jump_to_custom_anchors()
+-> Result<(), Box<dyn std::error::Error>> {
+    let text = format!(
+        "[Jump](#destination) from H<sub>2</sub>O and x<sup>2</sup>.<br><ins>Next line</ins>.\n\n{}<a name=\"destination\"></a>\n\nDestination.\n",
+        "A paragraph before the destination.\n\n".repeat(45)
+    );
+    let document = Document::new(&text, None);
+    let line = document
+        .ast()
+        .anchor_line("destination")
+        .ok_or("missing named anchor")?;
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let window = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(Some(document), None, themes, None, window, cx))
+        });
+        let Ok(handle) = window else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            use crate::reader::paint_probe;
+
+            workspace.change_mode(Mode::Reader, window, cx);
+            paint_probe::clear_hits();
+            let weak = cx.weak_entity();
+            after_draw(window, move |window, cx| {
+                let Some(hit) = paint_probe::hit(1) else {
+                    *finished.borrow_mut() = Err("the reader did not paint the link");
+                    cx.quit();
+                    return;
+                };
+                click_at(hit, MouseButton::Left, window, cx);
+                after_draw(window, move |_, cx| {
+                    *finished.borrow_mut() = weak
+                        .update(cx, |workspace, cx| {
+                            let tab = workspace.active();
+                            let editor = tab.editor.read(cx);
+                            let top = scroll::for_block(editor.document(), tab.reader_anchor());
+                            if editor.position().0 == line && top.is_some_and(|top| top > 40.) {
+                                Ok(())
+                            } else {
+                                Err("the reader did not navigate to the custom anchor")
+                            }
+                        })
+                        .unwrap_or(Err("the workspace closed before navigation"));
+                    cx.quit();
+                });
+            });
+        });
+    });
+    (*outcome.borrow()).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn split_scroll_and_dirty_tabs_in_a_native_window() -> Result<(), Box<dyn std::error::Error>> {
     let files = tempfile::tempdir()?;
     let original = dunce::canonicalize(files.path())?.join("original.md");
@@ -1187,7 +1321,7 @@ fn split_scroll_and_dirty_tabs_in_a_native_window() -> Result<(), Box<dyn std::e
                             let id = tab.id();
                             let anchor =
                                 scroll::for_line(document, line + 19.).ok_or("no Reader anchor")?;
-                            workspace.tabs[workspace.selected].scroll_reader(anchor);
+                            workspace.tabs[workspace.selected].scroll_reader(anchor, cx);
                             workspace.reader_scrolled(id, cx);
                             let source = workspace.active().editor.read(cx).top_line();
                             if (source - line - 19.).abs() > 0.1 {

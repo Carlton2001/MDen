@@ -89,6 +89,7 @@ insert-code-template = Insérer un bloc de code Markdown avec langage
 insert-note-template = Insérer un encadré de note Markdown
 toggle-word-count = Afficher ou masquer le nombre de mots
 plain-text = Texte brut
+details = Détails
 copy-code = Copier le code
 note = Note
 tip = Astuce

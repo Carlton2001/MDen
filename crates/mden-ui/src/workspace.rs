@@ -23,7 +23,7 @@ use crate::{
     icons::Icon,
     scroll::{self, BlockAnchor},
     scrollbar::LIST_ROW_HINT,
-    source::{FilesDropped, ImageError, SourceEditor, SourceScrolled},
+    source::{FilesDropped, ImageError, NavigateToLine, SourceEditor, SourceScrolled},
     syntax::Syntax,
     theme::{Palette, Themes},
 };
@@ -131,10 +131,11 @@ struct Tab {
     welcome: bool,
     reader: ListState,
     revision: u64,
+    disclosure_revision: u64,
     pending_reader: Option<BlockAnchor>,
     disk: Option<disk::ExternalChange>,
     auto_save_task: Option<Task<()>>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl Tab {
@@ -157,12 +158,18 @@ impl Tab {
         let editor = cx.new(|cx| SourceEditor::new(document, theme, cx).with_assets(assets_dir));
         let id = editor.entity_id();
         let observer = cx.observe(&editor, move |workspace, editor, cx| {
-            let document = editor.read(cx).document();
-            if let Some(index) = workspace.tabs.iter().position(|tab| tab.id() == id)
-                && workspace.tabs[index].revision != document.revision()
-            {
-                workspace.tabs[index].reset_reader(document, workspace.rem_size);
-                workspace.queue_auto_save(index, cx);
+            let source = editor.read(cx);
+            if let Some(index) = workspace.tabs.iter().position(|tab| tab.id() == id) {
+                let tab = &mut workspace.tabs[index];
+                let document = source.document();
+                if tab.disclosure_revision != source.disclosure_revision() {
+                    tab.disclosure_revision = source.disclosure_revision();
+                    tab.reader.remeasure();
+                }
+                if tab.revision != document.revision() {
+                    tab.reset_reader(document, workspace.rem_size);
+                    workspace.queue_auto_save(index, cx);
+                }
             }
             if workspace.active().id() == id {
                 cx.notify();
@@ -214,15 +221,25 @@ impl Tab {
                 workspace.drop_paths(&event.0, window, cx);
             },
         );
+        let navigation = cx.subscribe_in(
+            &editor,
+            window,
+            |workspace, editor, event: &NavigateToLine, window, cx| {
+                if workspace.active().id() == editor.entity_id() {
+                    workspace.go_to_document_line(event.0, window, cx);
+                }
+            },
+        );
         Self {
             editor,
             welcome,
             reader,
             revision,
+            disclosure_revision: 0,
             pending_reader: None,
             disk: None,
             auto_save_task: None,
-            _subscriptions: [observer, source_scroll, images, files],
+            _subscriptions: [observer, source_scroll, images, files, navigation],
         }
     }
 
@@ -255,7 +272,25 @@ impl Tab {
         }
     }
 
-    fn scroll_reader(&mut self, anchor: BlockAnchor) {
+    fn scroll_reader(&mut self, mut anchor: BlockAnchor, cx: &App) {
+        let source = self.editor.read(cx);
+        let ast = source.document().ast();
+        let offset = usize::from(ast.frontmatter.is_some());
+        if let Some(index) = anchor.item.checked_sub(offset)
+            && let Some(section) = ast
+                .disclosures
+                .at(index)
+                .filter(|section| {
+                    section.start != index
+                        && (!source.disclosure_open(section) || section.is_marker(index))
+                })
+                .last()
+        {
+            anchor = BlockAnchor {
+                item: section.start + offset,
+                fraction: 0.,
+            };
+        }
         let height = self
             .reader
             .bounds_for_item(anchor.item)
@@ -619,7 +654,7 @@ impl Workspace {
             let line = anchor.and_then(|anchor| scroll::for_block(document, anchor));
             tab.reset_reader(document, self.rem_size);
             if let Some(anchor) = anchor {
-                tab.scroll_reader(anchor);
+                tab.scroll_reader(anchor, cx);
             }
             if mode == Mode::Split
                 && let Some(line) = line
@@ -632,7 +667,7 @@ impl Workspace {
 
     fn follow_source(&mut self, line: f32, cx: &mut Context<Self>) {
         if let Some(anchor) = scroll::for_line(self.active().editor.read(cx).document(), line) {
-            self.tabs[self.selected].scroll_reader(anchor);
+            self.tabs[self.selected].scroll_reader(anchor, cx);
             cx.notify();
         }
     }

@@ -8,7 +8,7 @@ use pulldown_cmark::{
     BlockQuoteKind, Event, HeadingLevel, MetadataBlockKind, Options, Parser, Tag, TagEnd,
 };
 
-use crate::autolinks::SpannedEvents;
+use crate::{autolinks::SpannedEvents, disclosure::Disclosures, html::InlineHtml};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct BlockId(u64);
@@ -46,6 +46,7 @@ pub struct SpannedEvent {
     /// HTML events carry literal source text for display or escaping by consumers.
     pub event: Event<'static>,
     pub byte_range: Range<usize>,
+    pub html: Option<InlineHtml>,
 }
 
 #[derive(Debug)]
@@ -82,9 +83,11 @@ pub struct OutlineItem {
 #[derive(Debug, Default)]
 pub struct DocumentAst {
     pub blocks: Vec<BlockNode>,
+    pub disclosures: Disclosures,
     pub outline: Vec<OutlineItem>,
     pub frontmatter: Option<Frontmatter>,
     pub link_references: Vec<String>,
+    pub named_anchors: HashMap<String, usize>,
     next_id: u64,
 }
 
@@ -125,6 +128,14 @@ impl DocumentAst {
             .get(index)
             .filter(|block| block.byte_range.contains(&byte))
     }
+
+    pub fn anchor_line(&self, anchor: &str) -> Option<usize> {
+        self.outline
+            .iter()
+            .find(|heading| heading.anchor == anchor)
+            .map(|heading| heading.line)
+            .or_else(|| self.named_anchors.get(anchor).copied())
+    }
 }
 
 fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> DocumentAst {
@@ -156,10 +167,12 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
 
     let mut ast = DocumentAst {
         blocks: Vec::with_capacity(previous.blocks.len()),
+        disclosures: Disclosures::default(),
         outline: Vec::with_capacity(previous.outline.len()),
         next_id: previous.next_id,
         frontmatter: None,
         link_references: Vec::new(),
+        named_anchors: HashMap::new(),
     };
     let mut unchanged = previous
         .blocks
@@ -170,15 +183,16 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
                 .map(|range| (range, block))
         })
         .peekable();
-    let mut parser = Parser::new_ext(source, options).into_offset_iter();
+    let parser = Parser::new_ext(source, options).into_offset_iter();
     ast.link_references = parser
         .reference_definitions()
         .iter()
         .map(|(label, _)| label.to_owned())
         .collect();
     ast.link_references.sort_unstable();
+    let mut next_event = crate::disclosure::split_marker_blocks(source, parser);
     let mut anchors = HashMap::new();
-    while let Some((event, range)) = parser.next() {
+    while let Some((event, range)) = next_event(true) {
         let mut depth = usize::from(matches!(event, Event::Start(_)));
         let metadata_kind = match event {
             Event::Start(Tag::MetadataBlock(kind)) => Some(kind),
@@ -238,7 +252,7 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
             events.push(source, event, range.clone());
         }
         while depth > 0 {
-            let Some((event, span)) = parser.next() else {
+            let Some((event, span)) = next_event(false) else {
                 break;
             };
             match event {
@@ -250,7 +264,7 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
                 events.push(source, event, span);
             }
         }
-        let events = events.finish();
+        let mut events = events.finish(source);
 
         if let Some(metadata_kind) = metadata_kind {
             let kind = match metadata_kind {
@@ -272,6 +286,16 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
             continue;
         }
 
+        if !keep_events {
+            crate::html::annotate_inline(&mut events);
+        }
+        for span in &events {
+            if let Some(InlineHtml::Anchor(name)) = &span.html {
+                ast.named_anchors
+                    .entry(name.clone())
+                    .or_insert_with(|| line_at(span.byte_range.start));
+            }
+        }
         append_outline(&events, &line_at, &mut ast.outline, &mut anchors);
         let line_range = block_line_at(range.start)..block_line_at(range.end.saturating_sub(1)) + 1;
         ast.blocks.push(BlockNode {
@@ -283,6 +307,7 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
             events,
         });
     }
+    ast.disclosures = Disclosures::index(source, &ast.blocks);
     ast
 }
 

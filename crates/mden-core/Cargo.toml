@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 pulldown-cmark.workspace = true
+quick-xml = { version = "0.42", features = ["escape-html"] }
 regex.workspace = true
 ropey.workspace = true
 

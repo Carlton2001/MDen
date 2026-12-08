@@ -147,6 +147,7 @@ messages! {
     InsertNoteTemplate => "insert-note-template",
     ToggleWordCount => "toggle-word-count",
     PlainText => "plain-text",
+    Details => "details",
     CopyCode => "copy-code",
     Note => "note",
     Tip => "tip",

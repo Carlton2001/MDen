@@ -71,6 +71,7 @@ impl LivePreview {
         let top = self.list.logical_scroll_top();
         let top_line = self.top_line();
         rebuild_rows(document, &mut self.rows);
+        self.active = self.active.min(self.rows.len() - 1);
         if self.rows.len() != self.list.item_count() {
             self.list
                 .reset_with_uniform_height(self.rows.len(), LIST_ROW_HINT.to_pixels(self.rem_size));

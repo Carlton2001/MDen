@@ -7,7 +7,7 @@ use crate::SpannedEvent;
 
 static CANDIDATES: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"https?://[^\s<>]+|www\.[^\s<>]+|",
+        r"(?:https?|ftp)://[^\s<>]+|www\.[^\s<>]+|",
         r"xmpp:[\pL\pN._+\-]+@[\pL\pN_\-]+(?:\.[\pL\pN_\-]+)+(?:/[\pL\pN@.]+)?|",
         r"(?:mailto:)?[\pL\pN._+\-]+@[\pL\pN_\-]+(?:\.[\pL\pN_\-]+)+",
     ))
@@ -18,6 +18,7 @@ pub(crate) struct SpannedEvents {
     events: Vec<SpannedEvent>,
     literal_depth: usize,
     written: usize,
+    pending_text: Option<Range<usize>>,
 }
 
 impl SpannedEvents {
@@ -27,10 +28,26 @@ impl SpannedEvents {
             events,
             written,
             literal_depth: 0,
+            pending_text: None,
         }
     }
 
     pub fn push(&mut self, source: &str, event: Event<'_>, range: Range<usize>) {
+        if self.literal_depth == 0
+            && let Event::Text(text) = &event
+            && source.get(range.clone()) == Some(text.as_ref())
+        {
+            if let Some(pending) = &mut self.pending_text
+                && pending.end == range.start
+            {
+                pending.end = range.end;
+                return;
+            }
+            self.flush_text(source);
+            self.pending_text = Some(range);
+            return;
+        }
+        self.flush_text(source);
         match event {
             Event::Start(
                 Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. } | Tag::MetadataBlock(_),
@@ -42,23 +59,28 @@ impl SpannedEvents {
             ) => {
                 self.literal_depth -= 1;
             }
-            Event::Text(ref text)
-                if self.literal_depth == 0
-                    && (text.contains('@') || text.contains("://") || text.contains("www."))
-                    && source.get(range.clone()) == Some(text.as_ref())
-                    && let Ok(regex) = &*CANDIDATES =>
-            {
-                self.push_links(source, text, range.start, regex);
-                return;
-            }
             _ => {}
         }
         self.store(event, range);
     }
 
-    pub fn finish(mut self) -> Vec<SpannedEvent> {
+    pub fn finish(mut self, source: &str) -> Vec<SpannedEvent> {
+        self.flush_text(source);
         self.events.truncate(self.written);
         self.events
+    }
+
+    fn flush_text(&mut self, source: &str) {
+        if let Some(range) = self.pending_text.take() {
+            let text = &source[range.clone()];
+            if (text.contains('@') || text.contains("://") || text.contains("www."))
+                && let Ok(regex) = &*CANDIDATES
+            {
+                self.push_links(source, text, range.start, regex);
+            } else {
+                self.store(Event::Text(text.into()), range);
+            }
+        }
     }
 
     fn store(&mut self, event: Event<'_>, byte_range: Range<usize>) {
@@ -67,10 +89,12 @@ impl SpannedEvents {
                 slot.event = event.into_static();
             }
             slot.byte_range = byte_range;
+            slot.html = None;
         } else {
             self.events.push(SpannedEvent {
                 event: event.into_static(),
                 byte_range,
+                html: None,
             });
         }
         self.written += 1;
@@ -79,12 +103,21 @@ impl SpannedEvents {
     fn push_links(&mut self, source: &str, text: &str, offset: usize, regex: &Regex) {
         let mut end = 0;
         for candidate in regex.find_iter(text) {
-            let start = candidate.start();
+            let mut start = candidate.start();
+            let mut value = candidate.as_str();
             let previous = source[..offset + start].chars().next_back();
-            if previous.is_some_and(|c| !c.is_whitespace() && !"*_~(".contains(c)) {
-                continue;
+            let boundary = previous.is_none_or(|c| c.is_whitespace() || "*_~(\"'".contains(c))
+                || previous == Some('/') && value.starts_with("mailto:");
+            if !boundary {
+                if value.contains("://") || value.starts_with("www.") || previous == Some('@') {
+                    continue;
+                }
+                if let Some((scheme, address)) = value.split_once(':') {
+                    start += scheme.len() + 1;
+                    value = address;
+                }
             }
-            let Some((label, destination, link_type)) = link(candidate.as_str()) else {
+            let Some((label, destination)) = link(value) else {
                 continue;
             };
 
@@ -93,7 +126,7 @@ impl SpannedEvents {
             let range = offset + start..offset + end;
             self.store(
                 Event::Start(Tag::Link {
-                    link_type,
+                    link_type: LinkType::Autolink,
                     dest_url: destination.into(),
                     title: "".into(),
                     id: "".into(),
@@ -113,15 +146,15 @@ impl SpannedEvents {
     }
 }
 
-fn link(candidate: &str) -> Option<(&str, String, LinkType)> {
+fn link(candidate: &str) -> Option<(&str, String)> {
     let url = trim_url(candidate);
     if let Some((_, rest)) = url.split_once("://") {
         let domain = rest.split(['/', '?', '#', ':']).next()?;
-        return is_domain(domain).then(|| (url, url.to_owned(), LinkType::Autolink));
+        return is_domain(domain, false).then(|| (url, url.to_owned()));
     }
     if let Some(rest) = url.strip_prefix("www.") {
         let domain = rest.split(['/', '?', '#', ':']).next()?;
-        return is_domain(domain).then(|| (url, format!("http://{url}"), LinkType::Autolink));
+        return is_domain(domain, true).then(|| (url, format!("http://{url}")));
     }
     let (_, address) = candidate.split_once('@')?;
     let domain = address.split('/').next()?;
@@ -130,25 +163,27 @@ fn link(candidate: &str) -> Option<(&str, String, LinkType)> {
     }
     if candidate.starts_with("xmpp:") || candidate.starts_with("mailto:") {
         let label = candidate.trim_end_matches('.');
-        return Some((label, label.to_owned(), LinkType::Autolink));
+        return Some((label, label.to_owned()));
     }
-    Some((candidate, format!("mailto:{candidate}"), LinkType::Email))
+    Some((candidate, format!("mailto:{candidate}")))
 }
 
-fn is_domain(domain: &str) -> bool {
+fn is_domain(domain: &str, require_dot: bool) -> bool {
     let mut parts = domain.rsplit('.');
     let valid_final_part = |part: &str| !part.is_empty() && !part.contains('_');
     parts.next().is_some_and(valid_final_part)
-        && parts.next().is_some_and(valid_final_part)
-        && domain
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && parts.next().map_or(!require_dot, valid_final_part)
+        && domain.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || !c.is_ascii() && !c.is_whitespace()
+                || matches!(c, '.' | '_' | '-')
+        })
         && !domain.contains("..")
         && !domain.starts_with('.')
 }
 
 fn trim_url(url: &str) -> &str {
-    let punctuation = ['?', '!', '.', ',', ':', '*', '_', '~'];
+    let punctuation = ['?', '!', '.', ',', ':', '*', '_', '~', '"', '\''];
     let mut url = url.trim_end_matches(punctuation);
     if url.ends_with(')') {
         let opened = url.bytes().filter(|&b| b == b'(').count();

@@ -7,7 +7,6 @@ use std::{
 };
 
 use mden_core::Document;
-use pulldown_cmark::Event;
 
 mod html;
 #[cfg(feature = "pdf-export")]
@@ -69,12 +68,15 @@ fn title(document: &Document) -> &str {
 }
 
 fn safe_link(destination: &str) -> Option<&str> {
-    if destination.chars().any(char::is_control) || destination.contains('\\') {
+    if destination.chars().any(char::is_control)
+        || destination.contains('\\')
+        || destination.starts_with("//")
+    {
         return None;
     }
     match destination.split(['/', '?', '#']).next()?.split_once(':') {
         Some((scheme, _))
-            if ["http", "https", "mailto"]
+            if ["http", "https", "ftp", "mailto", "xmpp"]
                 .iter()
                 .any(|allowed| scheme.eq_ignore_ascii_case(allowed)) =>
         {
@@ -126,16 +128,4 @@ fn image(document: &Document, destination: &str) -> Option<Image> {
         _ => return None,
     };
     Some(Image { contents, mime })
-}
-
-fn literal_html(event: Event<'static>) -> Event<'static> {
-    match event {
-        Event::Html(text) | Event::InlineHtml(text) => Event::Text(text),
-        Event::Start(pulldown_cmark::Tag::HtmlBlock)
-        | Event::End(pulldown_cmark::TagEnd::HtmlBlock) => match event {
-            Event::Start(_) => Event::Html("<pre class=\"literal-html\">".into()),
-            _ => Event::Html("</pre>\n".into()),
-        },
-        event => event,
-    }
 }

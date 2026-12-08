@@ -1,4 +1,7 @@
-use mden_core::{BlockKind, Document, DocumentAst, EditError, FrontmatterKind, SearchQuery};
+use mden_core::{
+    BlockKind, Document, DocumentAst, EditError, FrontmatterKind, SearchQuery,
+    html::{InlineHtml, InlineStyle, tagfilter},
+};
 use pulldown_cmark::{Alignment, BlockQuoteKind, Event, Tag};
 
 #[test]
@@ -66,6 +69,31 @@ fn parses_markdown_extensions_with_source_ranges() {
 }
 
 #[test]
+fn indexes_nested_disclosures_without_interpreting_tags_in_code() {
+    let source = concat!(
+        "<details>\r\n<summary>Licences</summary>\r\n\r\n",
+        "<details open>\r\n\r\n",
+        "````text\r\n</details>\r\n````\r\n",
+        "</details>\r\n</details>\r\n\r\n",
+        "<details>\r\n\r\nAn unclosed section.\r\n",
+    );
+    let ast = DocumentAst::parse(source);
+    let code = ast
+        .blocks
+        .iter()
+        .position(|block| block.kind == BlockKind::CodeBlock)
+        .unwrap();
+    let sections = ast.disclosures.at(code).collect::<Vec<_>>();
+    assert_eq!(sections.len(), 2);
+    assert!(sections[0].open);
+    assert!(!sections[1].open);
+    let (summary, label) = sections[1].summary.as_ref().unwrap();
+    assert_eq!(label, "Licences");
+    assert_eq!(ast.blocks[*summary].line_range, 1..2);
+    assert!(ast.disclosures.at(ast.blocks.len() - 1).next().is_none());
+}
+
+#[test]
 fn shifts_duplicate_blocks_without_merging_their_identity() -> Result<(), EditError> {
     let mut document = Document::new("same\n\nsame\n\n# Heading\n", None);
     let ids: Vec<_> = document.ast().blocks.iter().map(|block| block.id).collect();
@@ -127,7 +155,7 @@ fn extended_autolinks_preserve_ranges_and_skip_code_and_link_text() {
 #[test]
 fn extended_autolinks_handle_protocols_and_reject_invalid_domains() {
     let ast = DocumentAst::parse(
-        "www.short mailto:hello@example.org xmpp:hello@example.org/work. bad@example.org-",
+        "www.short mailto:hello@example.org xmpp:hello@example.org/work. bad@example.org- ftp://files.example.org. www.invalidhost.example._bad",
     );
     let links: Vec<_> = ast.blocks[0]
         .events
@@ -139,7 +167,42 @@ fn extended_autolinks_handle_protocols_and_reject_invalid_domains() {
         .collect();
     assert_eq!(
         links,
-        ["mailto:hello@example.org", "xmpp:hello@example.org/work"]
+        [
+            "mailto:hello@example.org",
+            "xmpp:hello@example.org/work",
+            "ftp://files.example.org"
+        ]
+    );
+}
+
+#[test]
+fn raw_html_annotations_keep_the_source_and_index_named_anchors() {
+    let source = "# Heading\n\nH<sub>2</sub>O<br/>x<sup>2</sup>, <ins>added</ins>.\n\n<a name=\"custom\"></a>\n\n`<a name=\"code\"></a>`\n";
+    let ast = DocumentAst::parse(source);
+    assert_eq!(ast.anchor_line("custom"), Some(4));
+    assert_eq!(ast.anchor_line("code"), None);
+    assert_eq!(ast.anchor_line("heading"), Some(0));
+    assert_eq!(ast.outline.len(), 1);
+    let rendered: Vec<_> = ast.blocks[1]
+        .events
+        .iter()
+        .filter_map(|span| Some((span.html.as_ref()?, &source[span.byte_range.clone()])))
+        .collect();
+    assert_eq!(
+        rendered,
+        [
+            (&InlineHtml::Start(InlineStyle::Subscript), "<sub>"),
+            (&InlineHtml::End(InlineStyle::Subscript), "</sub>"),
+            (&InlineHtml::Break, "<br/>"),
+            (&InlineHtml::Start(InlineStyle::Superscript), "<sup>"),
+            (&InlineHtml::End(InlineStyle::Superscript), "</sup>"),
+            (&InlineHtml::Start(InlineStyle::Underline), "<ins>"),
+            (&InlineHtml::End(InlineStyle::Underline), "</ins>"),
+        ]
+    );
+    assert_eq!(
+        tagfilter("<strong><XMP>text</xmp><scripture></strong>"),
+        "<strong>&lt;XMP>text&lt;/xmp><scripture></strong>"
     );
 }
 

@@ -89,6 +89,7 @@ insert-code-template = Insert Markdown code block with language
 insert-note-template = Insert Markdown note callout
 toggle-word-count = Toggle word count
 plain-text = Plain text
+details = Details
 copy-code = Copy code
 note = Note
 tip = Tip

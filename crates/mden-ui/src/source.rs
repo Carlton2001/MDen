@@ -1,4 +1,4 @@
-use std::{fs, ops::Range, path::PathBuf, rc::Rc};
+use std::{collections::HashMap, fs, ops::Range, path::PathBuf, rc::Rc};
 
 use gpui::{
     AnyElement, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementInputHandler,
@@ -6,7 +6,7 @@ use gpui::{
     MouseButton, Pixels, Point, Rems, ShapedLine, TextAlign, TextRun, UTF16Selection, Window,
     canvas, div, fill, point, prelude::*, rems, rgb, size,
 };
-use mden_core::{BlockKind, Document};
+use mden_core::{BlockId, BlockKind, Disclosure, Document};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
@@ -40,6 +40,7 @@ pub(crate) enum ImageError {
     Write(String),
 }
 pub(crate) struct FilesDropped(pub Vec<PathBuf>);
+pub(crate) struct NavigateToLine(pub usize);
 
 pub(crate) struct SourceEditor {
     document: Document,
@@ -60,6 +61,8 @@ pub(crate) struct SourceEditor {
     query: bool,
     live: Option<LivePreview>,
     restored_preview: Option<PreviewPosition>,
+    disclosure_states: HashMap<BlockId, bool>,
+    disclosure_revision: u64,
     assets_dir: PathBuf,
 }
 
@@ -112,6 +115,8 @@ impl SourceEditor {
             query: false,
             live: None,
             restored_preview: None,
+            disclosure_states: HashMap::new(),
+            disclosure_revision: 0,
             assets_dir: assets::default_directory(),
         }
     }
@@ -172,6 +177,7 @@ impl SourceEditor {
                     });
                 });
                 self.live = Some(live);
+                self.reveal_disclosures_at(line);
             }
             (true, None) => self.live = None,
             _ => return,
@@ -184,6 +190,72 @@ impl SourceEditor {
 
     pub fn live(&self) -> Option<&LivePreview> {
         self.live.as_ref()
+    }
+
+    pub fn disclosure_revision(&self) -> u64 {
+        self.disclosure_revision
+    }
+
+    pub fn disclosure_open(&self, section: &Disclosure) -> bool {
+        let id = self.document.ast().blocks[section.start].id;
+        self.disclosure_states
+            .get(&id)
+            .copied()
+            .unwrap_or(section.open)
+    }
+
+    pub fn toggle_disclosure(&mut self, start: usize, cx: &mut Context<Self>) {
+        let ast = self.document.ast();
+        let Some(section) = ast
+            .disclosures
+            .at(start)
+            .find(|section| section.start == start)
+        else {
+            return;
+        };
+        let open = !self.disclosure_open(section);
+        if let Some(live) = &mut self.live
+            && !open
+            && (ast.blocks[start].line_range.start..ast.blocks[section.end].line_range.end)
+                .contains(&live.rows[live.active].lines.start)
+        {
+            live.editing = false;
+            self.layout = None;
+        }
+        self.disclosure_states.insert(ast.blocks[start].id, open);
+        self.disclosures_changed();
+        cx.notify();
+    }
+
+    pub fn reveal_disclosures_at(&mut self, line: usize) {
+        let ast = self.document.ast();
+        let next = ast
+            .blocks
+            .partition_point(|block| block.line_range.start <= line);
+        let Some(index) = next.checked_sub(1) else {
+            return;
+        };
+        let mut changed = false;
+        for section in ast.disclosures.at(index) {
+            if section.start != index
+                && line < ast.blocks[section.end].line_range.end
+                && !self.disclosure_open(section)
+            {
+                self.disclosure_states
+                    .insert(ast.blocks[section.start].id, true);
+                changed = true;
+            }
+        }
+        if changed {
+            self.disclosures_changed();
+        }
+    }
+
+    fn disclosures_changed(&mut self) {
+        self.disclosure_revision += 1;
+        if let Some(live) = &mut self.live {
+            live.list.remeasure();
+        }
     }
 
     pub fn session_position(&self) -> (usize, f32, Option<PreviewPosition>) {
@@ -224,6 +296,8 @@ impl SourceEditor {
 
     pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
         self.document = document;
+        self.disclosure_states.clear();
+        self.disclosures_changed();
         self.anchor = 0;
         self.caret = 0;
         self.marked = None;
@@ -441,6 +515,9 @@ impl SourceEditor {
 
     fn reveal_caret(&mut self) {
         let row = self.position().0;
+        if self.live.is_some() {
+            self.reveal_disclosures_at(row);
+        }
         if let Some(live) = &mut self.live {
             live.show_line(row);
             return;
@@ -1013,6 +1090,7 @@ impl SourceEditor {
 impl EventEmitter<SourceScrolled> for SourceEditor {}
 impl EventEmitter<ImageError> for SourceEditor {}
 impl EventEmitter<FilesDropped> for SourceEditor {}
+impl EventEmitter<NavigateToLine> for SourceEditor {}
 
 impl Focusable for SourceEditor {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {

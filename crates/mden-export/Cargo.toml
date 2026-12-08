@@ -8,6 +8,7 @@ publish.workspace = true
 pdf-export = ["dep:typst", "dep:typst-assets", "dep:typst-pdf"]
 
 [dependencies]
+ammonia = "4.2"
 base64 = "0.22"
 image = { version = "0.25", default-features = false }
 mden-core.workspace = true

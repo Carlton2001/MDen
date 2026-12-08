@@ -379,7 +379,7 @@ impl Workspace {
                 editor.restore_position(saved.caret, source_line, saved.preview, cx);
             });
             if let Some(anchor) = reader_anchor {
-                tab.scroll_reader(anchor);
+                tab.scroll_reader(anchor, cx);
             }
             tabs.push(tab);
         }
