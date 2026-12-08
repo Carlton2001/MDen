@@ -74,9 +74,11 @@ fn navigation_header(title: SharedString, theme: Palette) -> Div {
 
 fn navigation_name() -> Div {
     div()
+        .flex_shrink_0()
         .w_full()
         .px(NAV_NAME_PADDING * 0.5)
-        .pb_2()
+        .pt_2()
+        .pb_3()
         .truncate()
         .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
