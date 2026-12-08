@@ -1,14 +1,15 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, Focusable, KeyDownEvent, Pixels, Window, anchored, canvas, deferred, div,
-    point, prelude::*, rems, rgb,
+    Bounds, Context, DispatchPhase, Focusable, HitboxBehavior, KeyDownEvent, Pixels, ScrollEvent,
+    Window, anchored, canvas, deferred, div, prelude::*, px, rems, rgb,
 };
 
 use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
     i18n::{FluentArgs, I18n, Message},
     icons::Icon,
+    scrollbar::Axis,
     source::markdown::{Inline, Markdown, TABLE_GRID_SIZE},
 };
 
@@ -130,28 +131,33 @@ impl Workspace {
 
     pub(super) fn toggle_markdown_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.markdown_toolbar = !self.markdown_toolbar;
+        self.markdown_toolbar_strip.cancel();
         self.dismiss_table_grid(window, cx);
         cx.notify();
     }
 
     fn markdown_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
-        let overflow = self.markdown_toolbar_overflow.clone();
+        let strip = self.markdown_toolbar_strip.clone();
+        let arrows = strip.arrows();
+        let scroll = self.markdown_toolbar_scroll.clone();
         let i18n = I18n::get(cx);
-        let scroll_button = |icon: Icon, id, label, direction, cx: &mut Context<Self>| {
-            icon.bar_button(id, label, false, false, theme)
+        let scroll_button = |icon: Icon, id, label, direction, enabled| {
+            let strip = strip.clone();
+            let scroll = scroll.clone();
+            icon.bar_button_with_enabled(id, label, false, false, theme, enabled)
                 .max_w(gpui::relative(0.2))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let scroll = &this.markdown_toolbar_scroll;
-                    let step = BAR_HEIGHT
-                        .to_pixels(window.rem_size())
-                        .min(scroll.bounds().size.width);
-                    let offset = (scroll.offset().x + step * direction)
-                        .clamp(-scroll.max_offset().x, Pixels::ZERO);
-                    scroll.set_offset(point(offset, Pixels::ZERO));
-                    cx.notify();
-                }))
+                .when(enabled, |button| {
+                    button.on_click(move |_, window, cx| {
+                        let step = BAR_HEIGHT
+                            .to_pixels(window.rem_size())
+                            .min(scroll.bounds().size.width);
+                        strip.scroll_by(&scroll, Axis::Horizontal, step * direction, window, cx);
+                    })
+                })
         };
+        let wheel_strip = strip.clone();
+        let wheel_scroll = scroll.clone();
         div()
             .id("markdown-toolbar")
             .relative()
@@ -162,13 +168,13 @@ impl Workspace {
             .border_b(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .bg(rgb(theme.surface))
-            .when(overflow.get(), |bar| {
+            .when(arrows.overflow, |bar| {
                 bar.child(scroll_button(
                     Icon::ChevronLeft,
                     "markdown-tools-left",
                     i18n.text(Message::ScrollToolbarLeft),
                     1.,
-                    cx,
+                    arrows.back,
                 ))
             })
             .child(
@@ -195,27 +201,58 @@ impl Workspace {
                     }))
                     .child(self.table_grid_button(cx)),
             )
-            .when(overflow.get(), |bar| {
+            .when(arrows.overflow, |bar| {
                 bar.child(scroll_button(
                     Icon::ChevronRight,
                     "markdown-tools-right",
                     i18n.text(Message::ScrollToolbarRight),
                     -1.,
-                    cx,
+                    arrows.forward,
                 ))
             })
             .child(
                 canvas(
                     move |bounds, window, _| {
-                        let tools_width =
-                            BAR_HEIGHT.to_pixels(window.rem_size()) * (TOOLS.len() + 1);
-                        // Measure the whole bar so adding the arrows cannot change this decision.
-                        let needs_scroll = bounds.size.width < tools_width;
-                        if overflow.replace(needs_scroll) != needs_scroll {
-                            window.request_animation_frame();
+                        if strip.measure(&scroll, Axis::Horizontal, bounds.size.width, window) {
+                            strip.cancel();
                         }
+                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
-                    |_, (), _, _| {},
+                    move |_, hitbox, window, _| {
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble
+                                || !hitbox.should_handle_scroll(window)
+                                || wheel_scroll.max_offset().x <= px(0.5)
+                            {
+                                return;
+                            }
+                            let delta = event.delta.pixel_delta(window.line_height());
+                            let amount = if delta.x.abs() > delta.y.abs() {
+                                delta.x
+                            } else {
+                                delta.y
+                            };
+                            if amount != Pixels::ZERO {
+                                if event.delta.precise() {
+                                    wheel_strip.scroll_directly(
+                                        &wheel_scroll,
+                                        Axis::Horizontal,
+                                        amount,
+                                        window,
+                                    );
+                                } else {
+                                    wheel_strip.scroll_by(
+                                        &wheel_scroll,
+                                        Axis::Horizontal,
+                                        amount,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                cx.stop_propagation();
+                            }
+                        });
+                    },
                 )
                 .absolute()
                 .inset_0(),
@@ -394,7 +431,7 @@ mod tests {
 
     use gpui::{
         AppContext, Keystroke, MouseButton, MouseMoveEvent, PlatformInput, WindowBounds,
-        WindowOptions, px, size,
+        WindowOptions, point, px, size,
     };
     use mden_core::BlockKind;
 

@@ -1,19 +1,26 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use gpui::{
-    App, Bounds, CursorStyle, DispatchPhase, ElementId, Entity, HitboxBehavior, ListState,
-    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rems,
-    ScrollEvent, ScrollHandle, Window, canvas, fill, point, prelude::*, rems, rgb, size,
+    App, Bounds, CursorStyle, DispatchPhase, ElementId, Entity, HitboxBehavior, KeyDownEvent,
+    ListState, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Rems, ScrollEvent, ScrollHandle, ScrollSource, Window, canvas, fill, point, prelude::*,
+    px, rems, rgb, size,
 };
 
-use crate::{source::SourceEditor, theme::Palette};
+use crate::{
+    scroll::ScrollAnimation,
+    source::{LINE_HEIGHT, SourceEditor},
+    theme::Palette,
+};
 
 pub(crate) const TRACK_WIDTH: Rems = rems(0.75);
 pub(crate) const LIST_ROW_HINT: Rems = rems(2.625);
+pub(crate) const LIST_WHEEL_LINE: Pixels = px(20.);
+const WHEEL_DURATION: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Axis {
@@ -60,6 +67,14 @@ pub(crate) enum ScrollTarget {
 }
 
 impl ScrollTarget {
+    fn wheel_line_height(&self, window: &Window) -> Pixels {
+        match self {
+            Self::Handle(_) => window.line_height(),
+            Self::List(..) => LIST_WHEEL_LINE,
+            Self::Source(_) => LINE_HEIGHT.to_pixels(window.rem_size()),
+        }
+    }
+
     fn position(&self, axis: Axis, cx: &App) -> (Pixels, Pixels) {
         match self {
             Self::Handle(handle) => (
@@ -160,9 +175,79 @@ struct State {
     transition: Cell<Option<(Instant, f32)>>,
     list_changed: Cell<bool>,
     list_dimensions: Cell<Option<(Pixels, Pixels)>>,
+    wheel: Cell<Option<WheelMotion>>,
+    wheel_frame_pending: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct WheelMotion {
+    animation: ScrollAnimation,
+    applied: Pixels,
 }
 
 impl State {
+    fn animate_wheel(
+        self: &Rc<Self>,
+        target: &ScrollTarget,
+        distance: Pixels,
+        window: &Window,
+        cx: &App,
+    ) {
+        let (max, current) = target.position(Axis::Vertical, cx);
+        let remaining = self.wheel.get().map_or(Pixels::ZERO, |motion| {
+            let pending = motion.animation.target - motion.applied;
+            if (pending > Pixels::ZERO) == (distance > Pixels::ZERO) {
+                pending
+            } else {
+                Pixels::ZERO
+            }
+        });
+        let destination = (current + remaining + distance).clamp(Pixels::ZERO, max);
+        self.wheel
+            .set((current != destination).then(|| WheelMotion {
+                animation: ScrollAnimation::new(current, destination),
+                applied: current,
+            }));
+        if self.wheel.get().is_some() {
+            self.wheel_frame(target, window);
+        }
+    }
+
+    fn wheel_frame(self: &Rc<Self>, target: &ScrollTarget, window: &Window) {
+        if self.wheel_frame_pending.replace(true) {
+            return;
+        }
+        let state = Rc::downgrade(self);
+        let target = target.clone();
+        window.on_next_frame(move |window, cx| {
+            let Some(state) = state.upgrade() else { return };
+            state.wheel_frame_pending.set(false);
+            let Some(mut motion) = state.wheel.take() else {
+                return;
+            };
+            let (next, running) = if cx.reduce_motion() {
+                (motion.animation.target, false)
+            } else {
+                motion.animation.sample(WHEEL_DURATION)
+            };
+            let (_, current) = target.position(Axis::Vertical, cx);
+            // A virtual list may measure new rows between frames. Apply the animated
+            // delta to its current position so those measurements cannot cause a jump.
+            target.set_position(
+                Axis::Vertical,
+                current + (next - motion.applied),
+                &state,
+                window,
+                cx,
+            );
+            if running {
+                motion.applied = next;
+                state.wheel.set(Some(motion));
+                state.wheel_frame(&target, window);
+            }
+        });
+    }
+
     fn progress(&self) -> f32 {
         let target = if self.hover.get() { 1. } else { 0. };
         self.transition.get().map_or(target, |(start, from)| {
@@ -186,6 +271,7 @@ pub(crate) struct Scrollbar {
     axis: Axis,
     target: ScrollTarget,
     theme: Palette,
+    smooth_wheel: bool,
 }
 
 pub(crate) fn scrollbar(
@@ -199,6 +285,14 @@ pub(crate) fn scrollbar(
         axis,
         target,
         theme,
+        smooth_wheel: false,
+    }
+}
+
+impl Scrollbar {
+    pub(crate) fn smooth_wheel(mut self) -> Self {
+        self.smooth_wheel = true;
+        self
     }
 }
 
@@ -212,12 +306,15 @@ impl RenderOnce for Scrollbar {
             axis,
             target,
             theme,
+            smooth_wheel,
             ..
         } = self;
         let measure = target.clone();
         let prepaint = state.clone();
         canvas(
             move |bounds, window, cx| {
+                let viewport =
+                    smooth_wheel.then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal));
                 let (max, offset) = measure.position(axis, cx);
                 let length = axis.along(point(bounds.size.width, bounds.size.height));
                 let rem_size = window.rem_size();
@@ -225,7 +322,7 @@ impl RenderOnce for Scrollbar {
                     prepaint.drag.borrow_mut().take();
                     prepaint.hover.set(false);
                     prepaint.transition.set(None);
-                    return None;
+                    return (viewport, None);
                 }
                 let rail = axis.bounds(
                     bounds,
@@ -237,9 +334,9 @@ impl RenderOnce for Scrollbar {
                 let thumb = Thumb::new(length, max, rem_size);
                 let start = thumb.start(offset);
                 let rail_hit = window.insert_hitbox(rail, HitboxBehavior::BlockMouse);
-                Some((rail_hit, thumb, start))
+                (viewport, Some((rail_hit, thumb, start)))
             },
-            move |_, layout, window, cx| {
+            move |_, (viewport, layout), window, cx| {
                 let rem_size = window.rem_size();
                 if let ScrollTarget::List(list, _) = &target {
                     let dimensions = (list.viewport_bounds().size.width, rem_size);
@@ -261,6 +358,65 @@ impl RenderOnce for Scrollbar {
                     // use that height when mapping its anchor back to the source.
                     let changed = changed.clone();
                     cx.defer(move |cx| changed(cx));
+                }
+                let wheel_rail = layout.as_ref().map(|(rail, _, _)| rail.clone());
+                if viewport.is_some() {
+                    let mouse = state.clone();
+                    window.on_mouse_event(move |_: &MouseDownEvent, phase, _, _| {
+                        if phase == DispatchPhase::Capture {
+                            mouse.wheel.set(None);
+                        }
+                    });
+                    let keyboard = state.clone();
+                    window.on_key_event(move |_: &KeyDownEvent, phase, _, _| {
+                        if phase == DispatchPhase::Capture {
+                            keyboard.wheel.set(None);
+                        }
+                    });
+                }
+                if viewport.is_some() || wheel_rail.is_some() {
+                    let wheel = target.clone();
+                    let wheel_state = state.clone();
+                    let step = window.line_height();
+                    let smooth_step = smooth_wheel.then(|| wheel.wheel_line_height(window));
+                    window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                        let over_viewport = viewport
+                            .as_ref()
+                            .is_some_and(|hit| hit.should_handle_scroll(window));
+                        let over_rail = wheel_rail
+                            .as_ref()
+                            .is_some_and(|hit| hit.should_handle_scroll(window));
+                        let distance = smooth_step
+                            .filter(|_| {
+                                (over_viewport || over_rail)
+                                    && !event.delta.precise()
+                                    && event.source == ScrollSource::Pointer
+                                    && !cx.reduce_motion()
+                            })
+                            .map(|line_height| -event.delta.pixel_delta(line_height).y)
+                            .filter(|distance| *distance != Pixels::ZERO);
+                        if phase == DispatchPhase::Capture {
+                            if distance.is_none() {
+                                wheel_state.wheel.set(None);
+                            }
+                            return;
+                        }
+                        if let Some(distance) = distance {
+                            wheel_state.animate_wheel(&wheel, distance, window, cx);
+                        } else if over_rail {
+                            let delta = event.delta.pixel_delta(step);
+                            let delta = if axis == Axis::Horizontal && delta.x != Pixels::ZERO {
+                                delta.x
+                            } else {
+                                delta.y
+                            };
+                            let (_, offset) = wheel.position(axis, cx);
+                            wheel.set_position(axis, offset - delta, &wheel_state, window, cx);
+                        } else {
+                            return;
+                        }
+                        cx.stop_propagation();
+                    });
                 }
                 let Some((rail, thumb, start)) = layout else {
                     return;
@@ -346,24 +502,6 @@ impl RenderOnce for Scrollbar {
                         && release.drag.borrow_mut().take().is_some()
                     {
                         window.refresh();
-                        cx.stop_propagation();
-                    }
-                });
-
-                let wheel = target.clone();
-                let wheel_state = state.clone();
-                let wheel_rail = rail.clone();
-                let step = window.line_height();
-                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && wheel_rail.should_handle_scroll(window) {
-                        let delta = event.delta.pixel_delta(step);
-                        let delta = if axis == Axis::Horizontal && delta.x != Pixels::ZERO {
-                            delta.x
-                        } else {
-                            delta.y
-                        };
-                        let (_, offset) = wheel.position(axis, cx);
-                        wheel.set_position(axis, offset - delta, &wheel_state, window, cx);
                         cx.stop_propagation();
                     }
                 });

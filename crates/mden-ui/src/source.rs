@@ -1133,19 +1133,15 @@ impl Render for SourceEditor {
                 pane.child(popup)
             })
             .when_some(target, |pane, target| {
-                pane.child(scrollbar(
-                    (
-                        if self.live.is_some() {
-                            "preview-scrollbar"
-                        } else {
-                            "source-scrollbar"
-                        },
-                        entity.entity_id(),
-                    ),
-                    Axis::Vertical,
-                    target,
-                    self.theme,
-                ))
+                let id = if self.live.is_some() {
+                    "preview-scrollbar"
+                } else {
+                    "source-scrollbar"
+                };
+                pane.child(
+                    scrollbar((id, entity.entity_id()), Axis::Vertical, target, self.theme)
+                        .smooth_wheel(),
+                )
             })
             .child(
                 canvas(

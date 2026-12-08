@@ -1,9 +1,9 @@
-use std::{cell::Cell, path::Path, rc::Rc, time::Instant};
+use std::path::Path;
 
 use gpui::{
-    AnimationExt, App, Context, DispatchPhase, DragMoveEvent, EntityId, HitboxBehavior, Pixels,
-    Point, Rems, Render, ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringConfig,
-    TextRun, Window, anchored, canvas, deferred, div, point, prelude::*, px, rems, rgb,
+    AnimationExt, Context, DispatchPhase, DragMoveEvent, EntityId, HitboxBehavior, Pixels, Point,
+    Rems, Render, ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringConfig, TextRun,
+    Window, anchored, canvas, deferred, div, point, prelude::*, px, rems, rgb,
 };
 use mden_core::Document;
 
@@ -23,89 +23,9 @@ const LABEL_LEFT: Rems = rems(0.75);
 const LABEL_RIGHT: Rems = rems(0.25);
 const DIRTY_SIZE: Rems = rems(0.375);
 const DIRTY_GAP: Rems = rems(0.5);
-const SCROLL_DURATION: f32 = 0.18;
 pub(super) const DEFAULT_TAB_SIDEBAR_WIDTH: f32 = 12.5;
 pub(super) const MIN_TAB_SIDEBAR_WIDTH: f32 = 5.;
 pub(super) const MAX_TAB_SIDEBAR_FRACTION: f32 = 0.65;
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct TabArrows {
-    overflow: bool,
-    back: bool,
-    forward: bool,
-}
-
-#[derive(Clone, Copy)]
-struct TabScrollAnimation {
-    start: Pixels,
-    target: Pixels,
-    started: Instant,
-}
-
-#[derive(Default)]
-pub(super) struct TabStripState {
-    arrows: Cell<TabArrows>,
-    animation: Cell<Option<TabScrollAnimation>>,
-    frame_pending: Cell<bool>,
-}
-
-impl TabStripState {
-    fn scroll_by(
-        self: &Rc<Self>,
-        scroll: &ScrollHandle,
-        axis: Axis,
-        delta: Pixels,
-        window: &mut Window,
-        cx: &App,
-    ) {
-        let start = axis.along(scroll.offset());
-        let target = self.animation.get().map_or(start, |motion| motion.target) + delta;
-        let target = target.clamp(-axis.along(scroll.max_offset()), Pixels::ZERO);
-        if cx.reduce_motion() {
-            self.animation.set(None);
-            set_tab_offset(scroll, axis, target);
-            window.refresh();
-        } else {
-            self.animation.set(Some(TabScrollAnimation {
-                start,
-                target,
-                started: Instant::now(),
-            }));
-            self.queue_frame(scroll, axis, window);
-        }
-    }
-
-    fn queue_frame(self: &Rc<Self>, scroll: &ScrollHandle, axis: Axis, window: &Window) {
-        if self.frame_pending.replace(true) {
-            return;
-        }
-        let state = self.clone();
-        let scroll = scroll.clone();
-        window.on_next_frame(move |window, _| {
-            state.frame_pending.set(false);
-            if let Some(motion) = state.animation.get() {
-                let progress = (motion.started.elapsed().as_secs_f32() / SCROLL_DURATION).min(1.);
-                let eased = 1. - (1. - progress).powi(3);
-                let offset = motion.start + (motion.target - motion.start) * eased;
-                set_tab_offset(&scroll, axis, offset);
-                window.refresh();
-                if progress < 1. {
-                    state.queue_frame(&scroll, axis, window);
-                } else {
-                    state.animation.set(None);
-                }
-            }
-        });
-    }
-}
-
-fn set_tab_offset(scroll: &ScrollHandle, axis: Axis, offset: Pixels) {
-    let offset = offset.clamp(-axis.along(scroll.max_offset()), Pixels::ZERO);
-    scroll.set_offset(match axis {
-        Axis::Horizontal => point(offset, Pixels::ZERO),
-        Axis::Vertical => point(Pixels::ZERO, offset),
-    });
-}
 
 #[derive(Clone, Copy)]
 struct DraggedTab(EntityId);
@@ -255,7 +175,7 @@ impl Workspace {
                     .on_drag(DraggedTab(id), move |_, _, window, cx| {
                         let preview = owner
                             .update(cx, |this, cx| {
-                                this.tab_strip.animation.set(None);
+                                this.tab_strip.cancel();
                                 this.tab_drag = Some(TabDrag {
                                     id,
                                     target: Some(index),
@@ -360,7 +280,7 @@ impl Workspace {
             );
         }
         let state = self.tab_strip.clone();
-        let controls = state.arrows.get();
+        let controls = state.arrows();
         let viewport = div()
             .relative()
             .flex_1()
@@ -445,23 +365,9 @@ impl Workspace {
                 canvas(
                     move |bounds, window, _| {
                         let available = axis.along(Point::from(bounds.size));
-                        let viewport = axis.along(Point::from(scroll.bounds().size));
-                        let maximum = axis.along(scroll.max_offset());
-                        let offset = -axis.along(scroll.offset());
-                        // Measure as if the arrow buttons took up no space.
-                        let overflow = maximum > available - viewport + px(0.5);
-                        let controls = TabArrows {
-                            overflow,
-                            back: offset > px(0.5),
-                            forward: maximum - offset > px(0.5),
-                        };
-                        let previous = state.arrows.replace(controls);
-                        if previous.overflow != controls.overflow {
-                            state.animation.set(None);
+                        if state.measure(&scroll, axis, available, window) {
+                            state.cancel();
                             scroll.scroll_to_item(reveal);
-                        }
-                        if previous != controls {
-                            window.request_animation_frame();
                         }
                         window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
@@ -650,12 +556,12 @@ impl Workspace {
     }
 
     pub(super) fn reveal_selected_tab(&self) {
-        self.tab_strip.animation.set(None);
+        self.tab_strip.cancel();
         self.tab_scroll.scroll_to_item(self.selected);
     }
 
     pub(super) fn reset_tab_scroll(&mut self) {
-        self.tab_strip.animation.set(None);
+        self.tab_strip.cancel();
         self.tab_strip = Default::default();
         self.tab_scroll = ScrollHandle::new();
     }

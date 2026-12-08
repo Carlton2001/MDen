@@ -1,6 +1,154 @@
-use std::ops::Range;
+use std::{
+    cell::Cell,
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
+use gpui::{App, Pixels, Point, ScrollHandle, Window, point, px};
 use mden_core::Document;
+
+use crate::scrollbar::Axis;
+
+#[derive(Clone, Copy)]
+pub(crate) struct ScrollAnimation {
+    start: Pixels,
+    pub target: Pixels,
+    started: Instant,
+}
+
+impl ScrollAnimation {
+    pub fn new(start: Pixels, target: Pixels) -> Self {
+        Self {
+            start,
+            target,
+            started: Instant::now(),
+        }
+    }
+
+    pub fn sample(self, duration: Duration) -> (Pixels, bool) {
+        let progress = (self.started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.);
+        let eased = 1. - (1. - progress).powi(3);
+        (
+            self.start + (self.target - self.start) * eased,
+            progress < 1.,
+        )
+    }
+}
+
+const STRIP_SCROLL_DURATION: Duration = Duration::from_millis(180);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct StripArrows {
+    pub overflow: bool,
+    pub back: bool,
+    pub forward: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ScrollStrip {
+    arrows: Cell<StripArrows>,
+    animation: Cell<Option<ScrollAnimation>>,
+    frame_pending: Cell<bool>,
+}
+
+impl ScrollStrip {
+    pub fn arrows(&self) -> StripArrows {
+        self.arrows.get()
+    }
+
+    pub fn measure(
+        &self,
+        scroll: &ScrollHandle,
+        axis: Axis,
+        available: Pixels,
+        window: &Window,
+    ) -> bool {
+        let viewport = axis.along(Point::from(scroll.bounds().size));
+        let maximum = axis.along(scroll.max_offset());
+        let offset = -axis.along(scroll.offset());
+        let arrows = StripArrows {
+            // Measure as if the arrow buttons took up no space.
+            overflow: maximum > available - viewport + px(0.5),
+            back: offset > px(0.5),
+            forward: maximum - offset > px(0.5),
+        };
+        let previous = self.arrows.replace(arrows);
+        if previous != arrows {
+            window.request_animation_frame();
+        }
+        previous.overflow != arrows.overflow
+    }
+
+    pub fn cancel(&self) {
+        self.animation.set(None);
+    }
+
+    pub fn scroll_directly(
+        &self,
+        scroll: &ScrollHandle,
+        axis: Axis,
+        delta: Pixels,
+        window: &mut Window,
+    ) {
+        self.cancel();
+        set_strip_offset(scroll, axis, axis.along(scroll.offset()) + delta);
+        window.refresh();
+    }
+
+    pub fn scroll_by(
+        self: &Rc<Self>,
+        scroll: &ScrollHandle,
+        axis: Axis,
+        delta: Pixels,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let start = axis.along(scroll.offset());
+        let target = self.animation.get().map_or(start, |motion| motion.target) + delta;
+        let target = target.clamp(-axis.along(scroll.max_offset()), Pixels::ZERO);
+        if cx.reduce_motion() {
+            self.scroll_directly(scroll, axis, target - start, window);
+        } else {
+            self.animation
+                .set(Some(ScrollAnimation::new(start, target)));
+            self.queue_frame(scroll, axis, window);
+        }
+    }
+
+    fn queue_frame(self: &Rc<Self>, scroll: &ScrollHandle, axis: Axis, window: &Window) {
+        if self.frame_pending.replace(true) {
+            return;
+        }
+        let state = self.clone();
+        let scroll = scroll.clone();
+        window.on_next_frame(move |window, cx| {
+            state.frame_pending.set(false);
+            if let Some(motion) = state.animation.get() {
+                let (offset, running) = if cx.reduce_motion() {
+                    (motion.target, false)
+                } else {
+                    motion.sample(STRIP_SCROLL_DURATION)
+                };
+                set_strip_offset(&scroll, axis, offset);
+                window.refresh();
+                if running {
+                    state.queue_frame(&scroll, axis, window);
+                } else {
+                    state.cancel();
+                }
+            }
+        });
+    }
+}
+
+fn set_strip_offset(scroll: &ScrollHandle, axis: Axis, offset: Pixels) {
+    let offset = offset.clamp(-axis.along(scroll.max_offset()), Pixels::ZERO);
+    scroll.set_offset(match axis {
+        Axis::Horizontal => point(offset, Pixels::ZERO),
+        Axis::Vertical => point(Pixels::ZERO, offset),
+    });
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct BlockAnchor {

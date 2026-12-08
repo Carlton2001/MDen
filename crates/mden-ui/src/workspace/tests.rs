@@ -45,6 +45,38 @@ fn after_draw(window: &mut Window, check: impl FnOnce(&mut Window, &mut App) + '
     window.on_next_frame(move |window, _| window.on_next_frame(check));
 }
 
+fn send_scroll(window: &mut Window, cx: &mut App, position: Point<Pixels>, delta: ScrollDelta) {
+    window.dispatch_event(
+        PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta,
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
+fn outline_row(workspace: &Workspace, index: usize, cx: &App) -> Option<Bounds<Pixels>> {
+    let count = workspace
+        .active()
+        .editor
+        .read(cx)
+        .document()
+        .ast()
+        .outline
+        .len();
+    if index >= count {
+        return None;
+    }
+    let outline = workspace.outline_scroll.0.borrow();
+    let sizing = outline.last_item_size?;
+    let height = sizing.contents.height / count as f32;
+    let viewport = outline.base_handle.bounds();
+    let top = viewport.top() + outline.base_handle.offset().y + height * index;
+    (top < viewport.bottom() && top + height > viewport.top())
+        .then(|| Bounds::new(point(viewport.left(), top), size(sizing.item.width, height)))
+}
+
 fn drag(from: Point<Pixels>, to: Point<Pixels>, window: &mut Window, cx: &mut App) {
     window.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {
@@ -458,8 +490,8 @@ fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
                             }
                             if !workspace.sidebar_open
                                 || !workspace.outline_open
-                                || workspace.outline_scroll.bounds_for_item(0).is_none()
-                                || workspace.outline_scroll.bounds_for_item(1).is_some()
+                                || outline_row(workspace, 0, cx).is_none()
+                                || outline_row(workspace, 1, cx).is_some()
                             {
                                 *finished.borrow_mut() = Err("the folder and first document's outline were not visible together");
                                 cx.quit();
@@ -469,7 +501,7 @@ fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
                             window.dispatch_keystroke(Keystroke::parse("ctrl-shift-b").unwrap(), cx);
                             after_draw(window, move |window, cx| {
                                 let workspace = root.read(cx);
-                                let heading = workspace.outline_scroll.bounds_for_item(1);
+                                let heading = outline_row(workspace, 1, cx);
                                 *finished.borrow_mut() = if let Some(heading) = heading
                                     && workspace.outline_open
                                     && !workspace.sidebar_open
@@ -1036,6 +1068,115 @@ fn painted_column() -> Bounds<gpui::Pixels> {
         .map(|(_, bounds)| bounds)
         .max_by_key(|bounds| bounds.size.width)
         .unwrap_or_default()
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_document_wheel_animates_notches_and_leaves_precise_input_direct()
+-> Result<(), Box<dyn std::error::Error>> {
+    fn position(workspace: &Workspace, cx: &App) -> (Point<Pixels>, Pixels) {
+        let tab = workspace.active();
+        let editor = tab.editor.read(cx);
+        let list = match workspace.mode {
+            Mode::Source => {
+                return (
+                    editor.viewport_bounds().unwrap().center(),
+                    editor.scrollbar_position().1,
+                );
+            }
+            Mode::LivePreview => &editor.live().unwrap().list,
+            Mode::Reader | Mode::Split => &tab.reader,
+        };
+        (
+            list.viewport_bounds().center(),
+            -list.scroll_px_offset_for_scrollbar().y,
+        )
+    }
+
+    let themes = Themes::load()?;
+    let fixture = (0..160)
+        .map(|row| format!("Paragraph {row}.\n\n"))
+        .collect::<String>();
+    let outcome = Rc::new(RefCell::new(
+        Err("the window did not finish drawing".into()),
+    ));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                Workspace::new(Some(Document::new(&fixture, None)), None, themes, None, window, cx)
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let result = async {
+                let timer = cx.background_executor().clone();
+                for mode in [Mode::Reader, Mode::Source, Mode::LivePreview, Mode::Split] {
+                    handle.update(cx, |workspace, window, cx| workspace.change_mode(mode, window, cx))?;
+                    timer.timer(Duration::from_millis(240)).await;
+                    let (origin, start, distance, reduced) = cx.update_window(handle.into(), |root, window, cx| {
+                        let root = root.downcast::<Workspace>().unwrap();
+                        let (origin, start) = position(root.read(cx), cx);
+                        let distance = if mode == Mode::Source {
+                            crate::source::LINE_HEIGHT.to_pixels(window.rem_size())
+                        } else {
+                            crate::scrollbar::LIST_WHEEL_LINE
+                        } * 6.;
+                        for _ in 0..2 {
+                            send_scroll(window, cx, origin, ScrollDelta::Lines(point(0., -3.)));
+                        }
+                        let reduced = cx.reduce_motion();
+                        let offset = position(root.read(cx), cx).1;
+                        let expected = if reduced { start + distance } else { start };
+                        if (offset - expected).abs() > px(1.) {
+                            return Err("the wheel did not respect reduced motion or moved before its first frame");
+                        }
+                        Ok((origin, start, distance, reduced))
+                    })??;
+                    if !reduced {
+                        timer.timer(Duration::from_millis(40)).await;
+                        let partial = handle.update(cx, |workspace, _, cx| position(workspace, cx).1 - start)?;
+                        if partial <= px(0.) || partial >= distance {
+                            return Err("the mouse wheel did not produce an intermediate scroll position".into());
+                        }
+                    }
+                    timer.timer(Duration::from_millis(250)).await;
+                    let expected = cx.update_window(handle.into(), |root, window, cx| {
+                        let root = root.downcast::<Workspace>().unwrap();
+                        let end = position(root.read(cx), cx).1;
+                        if (end - (start + distance)).abs() > px(2.) {
+                            return Err("repeated notches did not accumulate their full scroll distance");
+                        }
+                        if mode == Mode::Split && root.read(cx).active().editor.read(cx).top_line() <= 0. {
+                            return Err("the Reader did not scroll the source in Split mode");
+                        }
+                        send_scroll(window, cx, origin, ScrollDelta::Lines(point(0., 3.)));
+                        let before_precise = position(root.read(cx), cx).1;
+                        send_scroll(window, cx, origin, ScrollDelta::Pixels(point(px(0.), px(-12.))));
+                        let expected = before_precise + px(12.);
+                        if !reduced && (position(root.read(cx), cx).1 - expected).abs() > px(1.) {
+                            return Err("precise scroll did not move the document immediately");
+                        }
+                        Ok(expected)
+                    })??;
+                    if !reduced {
+                        timer.timer(Duration::from_millis(230)).await;
+                        let offset = handle.update(cx, |workspace, _, cx| position(workspace, cx).1)?;
+                        if (offset - expected).abs() > px(2.) {
+                            return Err("the pending wheel animation continued after precise input".into());
+                        }
+                    }
+                }
+                Ok::<_, Box<dyn std::error::Error>>(())
+            }.await;
+            *finished.borrow_mut() = result;
+            let _ = cx.update(|cx| cx.quit());
+        }).detach();
+    });
+    outcome.replace(Ok(()))
 }
 
 #[test]
@@ -2564,23 +2705,11 @@ fn swapping_split_panes_also_reorders_the_status_bar_modes()
                         let rem_size = window.rem_size();
                         let bar_height = BAR_HEIGHT.to_pixels(rem_size);
                         let toolbar = workspace.markdown_toolbar_scroll.bounds();
-                        if !workspace.markdown_toolbar_overflow.get()
+                        if !workspace.markdown_toolbar_strip.arrows().overflow
                             || (toolbar.size.height - bar_height).abs() > px(1.)
                         {
                             *finished.borrow_mut() =
                                 Err("the narrow toolbar was not a scrollable row");
-                            cx.quit();
-                            return;
-                        }
-                        click_at(
-                            gpui::point(toolbar.right() + bar_height / 2., toolbar.top() + px(2.)),
-                            MouseButton::Left,
-                            window,
-                            cx,
-                        );
-                        if root.read(cx).markdown_toolbar_scroll.offset().x >= px(0.) {
-                            *finished.borrow_mut() =
-                                Err("the toolbar arrow did not reveal more tools");
                             cx.quit();
                             return;
                         }
@@ -2621,6 +2750,102 @@ fn swapping_split_panes_also_reorders_the_status_bar_modes()
         });
     });
     outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_markdown_toolbar_scrolls_smoothly_and_disables_arrows_at_the_ends()
+-> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(
+        Err("the window did not finish drawing".into()),
+    ));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let bounds = WindowBounds::centered(None, size(px(500.), px(480.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let result = async {
+                handle.update(cx, |workspace, window, cx| {
+                    workspace.change_mode(Mode::Source, window, cx)
+                })?;
+                let timer = cx.background_executor().clone();
+                timer.timer(Duration::from_millis(240)).await;
+                let (scroll, strip) = handle.update(cx, |workspace, _, _| {
+                    (
+                        workspace.markdown_toolbar_scroll.clone(),
+                        workspace.markdown_toolbar_strip.clone(),
+                    )
+                })?;
+                let start = strip.arrows();
+                if !start.overflow || start.back || !start.forward {
+                    return Err("only the forward arrow should be enabled at the start".into());
+                }
+                let viewport = scroll.bounds();
+                let (step, reduced) = cx.update_window(handle.into(), |_, window, cx| {
+                    let step = BAR_HEIGHT.to_pixels(window.rem_size());
+                    let right = point(viewport.right() + step / 2., viewport.center().y);
+                    click_at(right, MouseButton::Left, window, cx);
+                    (step, cx.reduce_motion())
+                })?;
+                if !reduced && scroll.offset().x != px(0.) {
+                    return Err("the forward arrow jumped before the first frame".into());
+                }
+                timer.timer(Duration::from_millis(260)).await;
+                if (scroll.offset().x + step).abs() > px(1.) || !strip.arrows().back {
+                    return Err("the forward arrow did not reveal one tool width".into());
+                }
+                cx.update_window(handle.into(), |_, window, cx| {
+                    send_scroll(
+                        window,
+                        cx,
+                        viewport.center(),
+                        ScrollDelta::Lines(point(0., -1000.)),
+                    );
+                })?;
+                if !reduced && (scroll.offset().x + step).abs() > px(1.) {
+                    return Err("the mouse wheel jumped before the first frame".into());
+                }
+                timer.timer(Duration::from_millis(260)).await;
+                let end = strip.arrows();
+                if (scroll.offset().x + scroll.max_offset().x).abs() > px(1.)
+                    || !end.back
+                    || end.forward
+                {
+                    return Err("only the back arrow should be enabled at the end".into());
+                }
+                cx.update_window(handle.into(), |_, window, cx| {
+                    send_scroll(
+                        window,
+                        cx,
+                        viewport.center(),
+                        ScrollDelta::Pixels(point(px(15.), px(0.))),
+                    );
+                })?;
+                if (scroll.offset().x + scroll.max_offset().x - px(15.)).abs() > px(1.) {
+                    return Err("precise scroll did not move the tools immediately".into());
+                }
+                Ok::<_, Box<dyn std::error::Error>>(())
+            }
+            .await;
+            *finished.borrow_mut() = result;
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    outcome.replace(Ok(()))
 }
 
 #[test]
@@ -2700,7 +2925,7 @@ fn the_folder_and_outline_dividers_resize_independently() -> Result<(), Box<dyn 
                 after_draw(window, move |window, cx| {
                     let workspace = root.read(cx);
                     let before = workspace.active().reader.viewport_bounds();
-                    let outline = workspace.outline_scroll.bounds();
+                    let outline = workspace.outline_scroll.0.borrow().base_handle.bounds();
                     if !workspace.sidebar_open
                         || !workspace.outline_open
                         || (outline.left() - before.right()).abs() > px(1.)
@@ -2752,7 +2977,7 @@ fn the_folder_and_outline_dividers_resize_independently() -> Result<(), Box<dyn 
                         after_draw(window, move |window, cx| {
                             let workspace = root.read(cx);
                             let document = workspace.active().reader.viewport_bounds();
-                            let overlay = workspace.outline_scroll.bounds();
+                            let overlay = workspace.outline_scroll.0.borrow().base_handle.bounds();
                             let previous = workspace.outline_width;
                             if overlay.left() >= document.right() - px(16.) {
                                 *finished.borrow_mut() =
@@ -2775,6 +3000,137 @@ fn the_folder_and_outline_dividers_resize_independently() -> Result<(), Box<dyn 
         });
     });
     outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_navigation_wheel_animates_only_the_hovered_panel() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let folder = dunce::canonicalize(directory.path())?;
+    for row in 0..100 {
+        fs::write(folder.join(format!("note-{row:03}.md")), "# Note")?;
+    }
+    let index = Rc::new(FileIndex::scan(&folder)?);
+    let text = (0..100)
+        .map(|row| format!("## Heading {row}\n\n"))
+        .collect::<String>();
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(
+        Err("the window did not finish drawing".into()),
+    ));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let bounds = WindowBounds::centered(None, size(px(1100.), px(680.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| {
+                    let mut workspace = Workspace::new(
+                        Some(Document::new(&text, None)),
+                        Some(folder),
+                        themes,
+                        None,
+                        window,
+                        cx,
+                    );
+                    workspace.index = index;
+                    workspace.outline_open = true;
+                    workspace
+                })
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let result = async {
+                let timer = cx.background_executor().clone();
+                timer.timer(Duration::from_millis(240)).await;
+                let (folder, outline, reader) = handle.update(cx, |workspace, _, _| {
+                    (
+                        workspace.files_scroll.0.borrow().base_handle.clone(),
+                        workspace.outline_scroll.0.borrow().base_handle.clone(),
+                        workspace.active().reader.clone(),
+                    )
+                })?;
+                let reader_top = reader.logical_scroll_top();
+                for (panel, other) in [(&folder, &outline), (&outline, &folder)] {
+                    let origin = panel.bounds().center();
+                    let start = panel.offset().y;
+                    let other_start = other.offset().y;
+                    let reduced = cx.update_window(handle.into(), |_, window, cx| {
+                        send_scroll(window, cx, origin, ScrollDelta::Lines(point(0., -3.)));
+                        cx.reduce_motion()
+                    })?;
+                    if !reduced && panel.offset().y != start {
+                        return Err(
+                            "the navigation panel scrolled before the first animation frame".into(),
+                        );
+                    }
+                    timer.timer(Duration::from_millis(40)).await;
+                    let partial = panel.offset().y;
+                    timer.timer(Duration::from_millis(220)).await;
+                    let end = panel.offset().y;
+                    if partial >= start || (!reduced && end >= partial) {
+                        return Err("the hovered panel did not animate the wheel notch".into());
+                    }
+                    cx.update_window(handle.into(), |_, window, cx| {
+                        send_scroll(
+                            window,
+                            cx,
+                            origin,
+                            ScrollDelta::Pixels(point(px(0.), px(-12.))),
+                        );
+                    })?;
+                    if (panel.offset().y - end + px(12.)).abs() > px(1.) {
+                        return Err(
+                            "precise scroll did not move the navigation panel directly".into()
+                        );
+                    }
+                    if other.offset().y != other_start || reader.logical_scroll_top() != reader_top
+                    {
+                        return Err(
+                            "the wheel scrolled a pane other than the one under the pointer".into(),
+                        );
+                    }
+                }
+                let (last_heading, last_line) = handle.update(cx, |workspace, _, cx| {
+                    let headings = &workspace.active().editor.read(cx).document().ast().outline;
+                    let index = headings.len() - 1;
+                    let line = headings[index].line;
+                    workspace.reveal_outline(line as f32, cx);
+                    cx.notify();
+                    (index, line)
+                })?;
+                timer.timer(Duration::from_millis(220)).await;
+                let reached_end = cx.update_window(handle.into(), |root, window, cx| {
+                    let root = root.downcast::<Workspace>().unwrap();
+                    let Some(row) = outline_row(root.read(cx), last_heading, cx) else {
+                        return false;
+                    };
+                    click_at(row.center(), MouseButton::Left, window, cx);
+                    root.read(cx).active().editor.read(cx).position().0 == last_line
+                })?;
+                if !reached_end {
+                    return Err(
+                        "the virtual outline did not reveal and navigate to the last heading"
+                            .into(),
+                    );
+                }
+                Ok::<_, Box<dyn std::error::Error>>(())
+            }
+            .await;
+            *finished.borrow_mut() = result;
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    outcome.replace(Ok(()))
 }
 
 #[test]
@@ -2898,10 +3254,9 @@ fn clipped_folder_and_outline_labels_show_tooltips() -> Result<(), Box<dyn std::
             after_draw(window, move |window, cx| {
                 let workspace = root.read(cx);
                 let folder = workspace.files_scroll.0.borrow();
-                let (Some(sizing), Some(heading)) = (
-                    folder.last_item_size,
-                    workspace.outline_scroll.bounds_for_item(0),
-                ) else {
+                let (Some(sizing), Some(heading)) =
+                    (folder.last_item_size, outline_row(workspace, 0, cx))
+                else {
                     *finished.borrow_mut() = Err("the navigation rows were not drawn".into());
                     cx.quit();
                     return;

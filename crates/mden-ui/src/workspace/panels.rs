@@ -2,8 +2,9 @@ use std::{path::Path, rc::Rc};
 
 use gpui::{
     AnyElement, Context, Decorations, Div, EntityId, ExternalPaths, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, Pixels, Point, Rems, ScrollHandle, SharedString, Stateful, TextRun,
-    Window, canvas, div, prelude::*, rems, rgb, uniform_list,
+    KeyDownEvent, MouseButton, Pixels, Point, Rems, ScrollStrategy, SharedString, Stateful,
+    TextRun, UniformList, UniformListScrollHandle, Window, canvas, div, prelude::*, rems, rgb,
+    uniform_list,
 };
 use mden_core::{Document, LineEnding};
 use unicode_segmentation::UnicodeSegmentation;
@@ -37,27 +38,28 @@ const FILE_ROW_PADDING: Rems = rems(1.5 + 0.5 + 0.9375);
 const OUTLINE_RIGHT_PADDING: Rems = rems(0.5);
 
 fn navigation_list(
-    list: Stateful<Div>,
+    list: UniformList,
     scrollbar_id: &'static str,
-    scroll: &ScrollHandle,
+    scroll: &UniformListScrollHandle,
+    empty: Option<Div>,
     theme: Palette,
 ) -> Div {
     div()
         .relative()
         .flex_1()
         .min_h_0()
+        .overflow_hidden()
+        .child(list.track_scroll(scroll).size_full().pr(TRACK_WIDTH).pb_2())
+        .children(empty.map(|row| row.absolute().top_0().left_0()))
         .child(
-            list.size_full()
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .pr(TRACK_WIDTH),
+            scrollbar(
+                scrollbar_id,
+                Axis::Vertical,
+                ScrollTarget::Handle(scroll.0.borrow().base_handle.clone()),
+                theme,
+            )
+            .smooth_wheel(),
         )
-        .child(scrollbar(
-            scrollbar_id,
-            Axis::Vertical,
-            ScrollTarget::Handle(scroll.clone()),
-            theme,
-        ))
 }
 
 fn navigation_header(title: SharedString, theme: Palette) -> Div {
@@ -327,57 +329,34 @@ impl Workspace {
         let count = index.md_paths().len();
         let folder = folder.to_owned();
         let owner = cx.weak_entity();
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(
-                uniform_list("folder-files", count, move |range, _, _| {
-                    range
-                        .map(|row| {
-                            let relative = index.md_path_at(row);
-                            let path = folder.join(relative);
-                            let selected = active.as_ref() == Some(&path);
-                            let owner = owner.clone();
-                            folder_file(row, relative, selected, theme).on_click(
-                                move |_, window, cx| {
-                                    let _ = owner.update(cx, |workspace, cx| {
-                                        workspace.open_path(path.clone(), window, cx);
-                                    });
-                                },
-                            )
-                        })
-                        .collect()
+        let list = uniform_list("folder-files", count, move |range, _, _| {
+            range
+                .map(|row| {
+                    let relative = index.md_path_at(row);
+                    let path = folder.join(relative);
+                    let selected = active.as_ref() == Some(&path);
+                    let owner = owner.clone();
+                    folder_file(row, relative, selected, theme).on_click(move |_, window, cx| {
+                        let _ = owner.update(cx, |workspace, cx| {
+                            workspace.open_path(path.clone(), window, cx);
+                        });
+                    })
                 })
-                .track_scroll(&self.files_scroll)
-                .size_full()
-                .pr(TRACK_WIDTH)
-                .pb_2(),
-            )
-            .when(count == 0, |panel| {
-                panel.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .px_3()
-                        .py_1()
-                        .text_xs()
-                        .text_color(rgb(theme.muted))
-                        .child(if self.scanning {
-                            i18n.text(Message::Scanning)
-                        } else {
-                            i18n.text(Message::NoMdFiles)
-                        }),
-                )
-            })
-            .child(scrollbar(
-                "files-scrollbar",
-                Axis::Vertical,
-                ScrollTarget::Handle(self.files_scroll.0.borrow().base_handle.clone()),
-                theme,
-            ))
+                .collect()
+        });
+        let empty = (count == 0).then(|| {
+            div()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(rgb(theme.muted))
+                .child(if self.scanning {
+                    i18n.text(Message::Scanning)
+                } else {
+                    i18n.text(Message::NoMdFiles)
+                })
+        });
+        navigation_list(list, "files-scrollbar", &self.files_scroll, empty, theme)
     }
 
     pub(super) fn toggle_outline(&mut self, cx: &mut Context<Self>) {
@@ -387,7 +366,7 @@ impl Workspace {
     }
 
     pub(super) fn reset_outline_scroll(&mut self, cx: &Context<Self>) {
-        self.outline_scroll = ScrollHandle::new();
+        self.outline_scroll = UniformListScrollHandle::new();
         self.reveal_outline(self.outline_line(cx), cx);
     }
 
@@ -395,7 +374,8 @@ impl Workspace {
         if self.outline_open
             && let Some(index) = self.outline_heading(line, cx)
         {
-            self.outline_scroll.scroll_to_item(index);
+            self.outline_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
         }
     }
 
@@ -466,63 +446,74 @@ impl Workspace {
                 label,
                 theme,
             ))
-            .child(navigation_list(
-                self.outline_headings(cx),
-                "outline-scrollbar",
-                &self.outline_scroll,
-                theme,
-            ))
+            .child(self.outline_headings(cx))
     }
 
-    fn outline_headings(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn outline_headings(&self, cx: &mut Context<Self>) -> Div {
         let theme = self.palette();
         let i18n = I18n::get(cx);
         let tab = self.active();
-        let document = tab.editor.read(cx).document();
+        let editor = tab.editor.clone();
+        let count = editor.read(cx).document().ast().outline.len();
         let active = self.outline_heading(self.outline_line(cx), cx);
-        let mut panel = div()
-            .id(("outline-headings", tab.id()))
-            .flex()
-            .flex_col()
-            .pb_2()
-            .text_sm();
-        for (index, heading) in document.ast().outline.iter().enumerate() {
-            let line = heading.line;
-            let title = SharedString::from(heading.title.clone());
-            let indent = outline_indent(heading.level);
-            let row = div()
-                .id(("outline-heading", index))
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .h(rems(1.625))
-                .pl(indent)
-                .pr(OUTLINE_RIGHT_PADDING)
-                .when(active == Some(index), |row| {
-                    row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
-                })
-                .hover(move |row| row.bg(rgb(theme.raised)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.go_to_document_line(line, window, cx)
-                }))
-                .child(div().min_w_0().truncate().child(title.clone()));
-            let label =
-                ControlLabel::from(title.clone()).with_tooltip_visibility(move |bounds, window| {
-                    outline_label_width(title.clone(), indent, window) > bounds.size.width
-                });
-            panel = panel.child(attach_tooltip(row, label, theme));
-        }
-        if document.ast().outline.is_empty() {
-            panel = panel.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .text_xs()
-                    .text_color(rgb(theme.muted))
-                    .child(i18n.text(Message::NoHeadings)),
-            );
-        }
-        panel
+        let owner = cx.weak_entity();
+        let list = uniform_list(
+            ("outline-headings", tab.id()),
+            count,
+            move |range, _, cx| {
+                let headings = &editor.read(cx).document().ast().outline;
+                range
+                    .map(|index| {
+                        let heading = &headings[index];
+                        let line = heading.line;
+                        let title = SharedString::from(heading.title.clone());
+                        let indent = outline_indent(heading.level);
+                        let owner = owner.clone();
+                        let row = div()
+                            .id(("outline-heading", index))
+                            .flex()
+                            .items_center()
+                            .w_full()
+                            .h(rems(1.625))
+                            .pl(indent)
+                            .pr(OUTLINE_RIGHT_PADDING)
+                            .when(active == Some(index), |row| {
+                                row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
+                            })
+                            .hover(move |row| row.bg(rgb(theme.raised)))
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |workspace, cx| {
+                                    workspace.go_to_document_line(line, window, cx);
+                                });
+                            })
+                            .child(div().min_w_0().truncate().child(title.clone()));
+                        let label = ControlLabel::from(title.clone()).with_tooltip_visibility(
+                            move |bounds, window| {
+                                outline_label_width(title.clone(), indent, window)
+                                    > bounds.size.width
+                            },
+                        );
+                        attach_tooltip(row, label, theme)
+                    })
+                    .collect()
+            },
+        );
+        let empty = (count == 0).then(|| {
+            div()
+                .px_3()
+                .py_2()
+                .text_xs()
+                .text_color(rgb(theme.muted))
+                .child(i18n.text(Message::NoHeadings))
+        });
+        navigation_list(
+            list,
+            "outline-scrollbar",
+            &self.outline_scroll,
+            empty,
+            theme,
+        )
+        .text_sm()
     }
 
     pub(super) fn go_to_document_line(
@@ -800,12 +791,15 @@ impl Workspace {
                 self.palette(),
                 width_limit,
             ))
-            .child(scrollbar(
-                ("reader-scrollbar", id),
-                Axis::Vertical,
-                ScrollTarget::List(tab.reader.clone(), Some(on_scroll)),
-                self.palette(),
-            ))
+            .child(
+                scrollbar(
+                    ("reader-scrollbar", id),
+                    Axis::Vertical,
+                    ScrollTarget::List(tab.reader.clone(), Some(on_scroll)),
+                    self.palette(),
+                )
+                .smooth_wheel(),
+            )
             .when(tab.pending_reader.is_some(), |pane| {
                 pane.child(
                     canvas(
