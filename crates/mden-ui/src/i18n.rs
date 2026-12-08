@@ -108,6 +108,8 @@ messages! {
     NewTab => "new-tab",
     ScrollTabsLeft => "scroll-tabs-left",
     ScrollTabsRight => "scroll-tabs-right",
+    ScrollTabsUp => "scroll-tabs-up",
+    ScrollTabsDown => "scroll-tabs-down",
     Save => "save",
     SaveAs => "save-as",
     Heading1 => "heading-1",

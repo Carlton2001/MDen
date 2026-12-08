@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::{App, Bounds, Context, ScrollHandle, Window, WindowBounds, point, px, rems, size};
+use gpui::{App, Bounds, Context, Window, WindowBounds, point, px, rems, size};
 use mden_core::Document;
 use serde::{Deserialize, Serialize};
 
@@ -305,7 +305,7 @@ impl Workspace {
         self.markdown_toolbar = session.markdown_toolbar;
         self.markdown_completion = session.markdown_completion;
         self.auto_save = session.auto_save;
-        self.tab_scroll = ScrollHandle::new();
+        self.reset_tab_scroll();
         self.split_ratio = if session.split_ratio.is_finite() {
             session.split_ratio.clamp(0.01, 0.99)
         } else {

@@ -22,7 +22,7 @@ pub(crate) enum Axis {
 }
 
 impl Axis {
-    fn along(self, point: Point<Pixels>) -> Pixels {
+    pub(crate) fn along(self, point: Point<Pixels>) -> Pixels {
         match self {
             Self::Horizontal => point.x,
             Self::Vertical => point.y,

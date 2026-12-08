@@ -66,6 +66,7 @@ lucide_icons! {
     ChevronDown => "chevron-down",
     ChevronLeft => "chevron-left",
     ChevronRight => "chevron-right",
+    ChevronUp => "chevron-up",
     Check => "check",
     Code => "code",
     CodeXml => "code-xml",
@@ -134,6 +135,7 @@ impl Icon {
             .min_w(rems(1.625))
             .when(show_label, |button| button.px_2())
             .rounded_md()
+            .hover(move |button| button.bg(rgb(theme.raised)))
     }
 
     pub fn bar_button(
@@ -144,6 +146,18 @@ impl Icon {
         selected: bool,
         theme: Palette,
     ) -> Stateful<Div> {
+        self.bar_button_with_enabled(id, label, show_label, selected, theme, true)
+    }
+
+    pub(crate) fn bar_button_with_enabled(
+        self,
+        id: &'static str,
+        label: impl Into<ControlLabel>,
+        show_label: bool,
+        selected: bool,
+        theme: Palette,
+        enabled: bool,
+    ) -> Stateful<Div> {
         let icon_size = match self {
             Self::Mden => rems(1.25),
             _ => rems(1.),
@@ -152,6 +166,10 @@ impl Icon {
             .h_full()
             .when(show_label, |button| button.min_w(BAR_HEIGHT).px_2())
             .when(!show_label, |button| button.w(BAR_HEIGHT))
+            .when(enabled, |button| {
+                button.hover(move |style| style.bg(rgb(theme.raised)))
+            })
+            .when(!enabled, |button| button.opacity(0.45))
     }
 
     fn control(
@@ -183,7 +201,6 @@ impl Icon {
             .gap_1()
             .text_color(rgb(color))
             .when(selected, |button| button.bg(rgb(theme.raised)))
-            .hover(move |button| button.bg(rgb(theme.raised)))
             .child(self.sized(color, icon_size))
             .when(show_label, |button| button.child(label.title.clone()))
             .when(

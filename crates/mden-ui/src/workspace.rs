@@ -363,7 +363,7 @@ pub struct Workspace {
     tab_scroll: ScrollHandle,
     tab_position: TabPosition,
     tab_sidebar_width: f32,
-    tab_arrows: Rc<Cell<tabs::TabArrows>>,
+    tab_strip: Rc<tabs::TabStripState>,
     tab_drag: Option<tabs::TabDrag>,
     focus: FocusHandle,
     mode: Mode,
@@ -480,7 +480,7 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             tab_position: TabPosition::default(),
             tab_sidebar_width: tabs::DEFAULT_TAB_SIDEBAR_WIDTH,
-            tab_arrows: Default::default(),
+            tab_strip: Default::default(),
             tab_drag: None,
             focus,
             mode: Mode::Reader,
@@ -715,11 +715,10 @@ impl Workspace {
         }
         let orientation_changed = self.tab_position.is_vertical() != position.is_vertical();
         self.tab_position = position;
-        self.tab_arrows.set(tabs::TabArrows::default());
         self.tab_drag = None;
         self.tab_menu = None;
         if orientation_changed {
-            self.tab_scroll = ScrollHandle::new();
+            self.reset_tab_scroll();
             self.reveal_selected_tab();
         }
         cx.notify();

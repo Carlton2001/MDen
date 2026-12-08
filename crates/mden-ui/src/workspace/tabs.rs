@@ -1,9 +1,9 @@
-use std::path::Path;
+use std::{cell::Cell, path::Path, rc::Rc, time::Instant};
 
 use gpui::{
-    AnimationExt, Context, DragMoveEvent, EntityId, Pixels, Point, Rems, Render, ScrollEvent,
-    SharedString, SpringAnimation, SpringConfig, TextRun, Window, anchored, canvas, deferred, div,
-    point, prelude::*, px, rems, rgb,
+    AnimationExt, App, Context, DispatchPhase, DragMoveEvent, EntityId, HitboxBehavior, Pixels,
+    Point, Rems, Render, ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringConfig,
+    TextRun, Window, anchored, canvas, deferred, div, point, prelude::*, px, rems, rgb,
 };
 use mden_core::Document;
 
@@ -11,7 +11,7 @@ use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
     i18n::{I18n, Message},
     icons::{Icon, attach_tooltip},
-    scrollbar::{Axis, ScrollTarget, scrollbar},
+    scrollbar::Axis,
     theme::{INTERFACE_FONT, Palette},
 };
 
@@ -23,15 +23,88 @@ const LABEL_LEFT: Rems = rems(0.75);
 const LABEL_RIGHT: Rems = rems(0.25);
 const DIRTY_SIZE: Rems = rems(0.375);
 const DIRTY_GAP: Rems = rems(0.5);
+const SCROLL_DURATION: f32 = 0.18;
 pub(super) const DEFAULT_TAB_SIDEBAR_WIDTH: f32 = 12.5;
 pub(super) const MIN_TAB_SIDEBAR_WIDTH: f32 = 5.;
 pub(super) const MAX_TAB_SIDEBAR_FRACTION: f32 = 0.65;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct TabArrows {
+struct TabArrows {
     overflow: bool,
-    left: bool,
-    right: bool,
+    back: bool,
+    forward: bool,
+}
+
+#[derive(Clone, Copy)]
+struct TabScrollAnimation {
+    start: Pixels,
+    target: Pixels,
+    started: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct TabStripState {
+    arrows: Cell<TabArrows>,
+    animation: Cell<Option<TabScrollAnimation>>,
+    frame_pending: Cell<bool>,
+}
+
+impl TabStripState {
+    fn scroll_by(
+        self: &Rc<Self>,
+        scroll: &ScrollHandle,
+        axis: Axis,
+        delta: Pixels,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let start = axis.along(scroll.offset());
+        let target = self.animation.get().map_or(start, |motion| motion.target) + delta;
+        let target = target.clamp(-axis.along(scroll.max_offset()), Pixels::ZERO);
+        if cx.reduce_motion() {
+            self.animation.set(None);
+            set_tab_offset(scroll, axis, target);
+            window.refresh();
+        } else {
+            self.animation.set(Some(TabScrollAnimation {
+                start,
+                target,
+                started: Instant::now(),
+            }));
+            self.queue_frame(scroll, axis, window);
+        }
+    }
+
+    fn queue_frame(self: &Rc<Self>, scroll: &ScrollHandle, axis: Axis, window: &Window) {
+        if self.frame_pending.replace(true) {
+            return;
+        }
+        let state = self.clone();
+        let scroll = scroll.clone();
+        window.on_next_frame(move |window, _| {
+            state.frame_pending.set(false);
+            if let Some(motion) = state.animation.get() {
+                let progress = (motion.started.elapsed().as_secs_f32() / SCROLL_DURATION).min(1.);
+                let eased = 1. - (1. - progress).powi(3);
+                let offset = motion.start + (motion.target - motion.start) * eased;
+                set_tab_offset(&scroll, axis, offset);
+                window.refresh();
+                if progress < 1. {
+                    state.queue_frame(&scroll, axis, window);
+                } else {
+                    state.animation.set(None);
+                }
+            }
+        });
+    }
+}
+
+fn set_tab_offset(scroll: &ScrollHandle, axis: Axis, offset: Pixels) {
+    let offset = offset.clamp(-axis.along(scroll.max_offset()), Pixels::ZERO);
+    scroll.set_offset(match axis {
+        Axis::Horizontal => point(offset, Pixels::ZERO),
+        Axis::Vertical => point(Pixels::ZERO, offset),
+    });
 }
 
 #[derive(Clone, Copy)]
@@ -114,28 +187,18 @@ impl Workspace {
         let theme = self.palette();
         let i18n = I18n::get(cx);
         let vertical = self.tab_position.is_vertical();
-        let scroll = self.tab_scroll.clone();
+        let axis = if vertical {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        };
         let mut tabs = div()
             .id("tabs")
             .flex()
             .size_full()
             .track_scroll(&self.tab_scroll)
             .when(vertical, |tabs| tabs.flex_col().overflow_y_scroll())
-            .when(!vertical, |tabs| {
-                tabs.overflow_x_scroll().on_scroll(cx.listener(
-                    move |_, event: &ScrollEvent, window, cx| {
-                        let delta = event
-                            .delta
-                            .pixel_delta(rems(2.625).to_pixels(window.rem_size()));
-                        if delta.x == Pixels::ZERO && delta.y != Pixels::ZERO {
-                            let offset = (scroll.offset().x + delta.y)
-                                .clamp(-scroll.max_offset().x, Pixels::ZERO);
-                            scroll.set_offset(point(offset, Pixels::ZERO));
-                            cx.notify();
-                        }
-                    },
-                ))
-            })
+            .when(!vertical, |tabs| tabs.overflow_x_scroll())
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DraggedTab>, window, cx| {
                     let id = event.drag(cx).0;
@@ -192,6 +255,7 @@ impl Workspace {
                     .on_drag(DraggedTab(id), move |_, _, window, cx| {
                         let preview = owner
                             .update(cx, |this, cx| {
+                                this.tab_strip.animation.set(None);
                                 this.tab_drag = Some(TabDrag {
                                     id,
                                     target: Some(index),
@@ -300,116 +364,121 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .child(tabs)
-            .child(scrollbar(
-                if vertical {
-                    "vertical-tab-scrollbar"
-                } else {
-                    "horizontal-tab-scrollbar"
-                },
-                if vertical {
-                    Axis::Vertical
-                } else {
-                    Axis::Horizontal
-                },
-                ScrollTarget::Handle(self.tab_scroll.clone()),
-                theme,
-            ))
             .when_some(drag, |viewport, drag| {
                 viewport.child(self.tab_drag_scroll(drag, cx))
             });
-        let bar = div()
+        let state = self.tab_strip.clone();
+        let controls = state.arrows.get();
+        let scroll = self.tab_scroll.clone();
+        let wheel_state = state.clone();
+        let wheel_scroll = scroll.clone();
+        let reveal = self.selected;
+        let (back, forward) = if vertical {
+            (
+                ("tabs-up", Icon::ChevronUp, Message::ScrollTabsUp),
+                ("tabs-down", Icon::ChevronDown, Message::ScrollTabsDown),
+            )
+        } else {
+            (
+                ("tabs-left", Icon::ChevronLeft, Message::ScrollTabsLeft),
+                ("tabs-right", Icon::ChevronRight, Message::ScrollTabsRight),
+            )
+        };
+        let scroll_button = |(id, icon, message): (_, Icon, _), enabled: bool, direction: f32| {
+            let state = state.clone();
+            let scroll = scroll.clone();
+            icon.bar_button_with_enabled(id, i18n.text(message), false, false, theme, enabled)
+                .when(vertical, |button| button.h(BAR_HEIGHT).w_full())
+                .when(enabled, |button| {
+                    button.on_click(move |_, window, cx| {
+                        let step = (axis.along(Point::from(scroll.bounds().size)) * 0.75)
+                            .max(rems(5.).to_pixels(window.rem_size()));
+                        state.scroll_by(&scroll, axis, step * direction, window, cx);
+                    })
+                })
+        };
+        div()
+            .relative()
             .flex()
             .flex_shrink_0()
+            .overflow_hidden()
             .text_size(LABEL_SIZE)
             .border_color(rgb(theme.border))
-            .bg(rgb(theme.surface));
-        if vertical {
-            return bar
-                .flex_col()
-                .w(rems(self.tab_sidebar_width))
-                .max_w(gpui::relative(MAX_TAB_SIDEBAR_FRACTION))
-                .h_full()
-                .child(viewport);
-        }
-        let arrows = self.tab_arrows.clone();
-        let controls = arrows.get();
-        let scroll = self.tab_scroll.clone();
-        let count = self.tabs.len();
-        let reveal = self.selected;
-        bar.relative()
-            .h(BAR_HEIGHT)
-            .items_center()
-            .w_full()
+            .bg(rgb(theme.surface))
+            .when(vertical, |bar| {
+                bar.flex_col()
+                    .w(rems(self.tab_sidebar_width))
+                    .max_w(gpui::relative(MAX_TAB_SIDEBAR_FRACTION))
+                    .h_full()
+            })
+            .when(!vertical, |bar| bar.h(BAR_HEIGHT).w_full())
             .when(self.tab_position == TabPosition::Top, |bar| {
                 bar.border_b(RULE_WIDTH)
             })
             .when(self.tab_position == TabPosition::Bottom, |bar| {
                 bar.border_t(RULE_WIDTH)
             })
-            .when(controls.overflow, |row| {
-                row.child(div().w(BAR_HEIGHT).h_full().flex_shrink_0().when(
-                    controls.left,
-                    |slot| {
-                        slot.child(
-                            Icon::ChevronLeft
-                                .bar_button(
-                                    "tabs-left",
-                                    i18n.text(Message::ScrollTabsLeft),
-                                    false,
-                                    false,
-                                    theme,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.scroll_tabs(1., window, cx)
-                                })),
-                        )
-                    },
-                ))
+            .when(controls.overflow, |bar| {
+                bar.child(scroll_button(back, controls.back, 1.))
             })
-            .child(viewport.h_full())
-            .when(controls.overflow, |row| {
-                row.child(div().w(BAR_HEIGHT).h_full().flex_shrink_0().when(
-                    controls.right,
-                    |slot| {
-                        slot.child(
-                            Icon::ChevronRight
-                                .bar_button(
-                                    "tabs-right",
-                                    i18n.text(Message::ScrollTabsRight),
-                                    false,
-                                    false,
-                                    theme,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.scroll_tabs(-1., window, cx)
-                                })),
-                        )
-                    },
-                ))
+            .child(viewport)
+            .when(controls.overflow, |bar| {
+                bar.child(scroll_button(forward, controls.forward, -1.))
             })
             .child(
                 canvas(
                     move |bounds, window, _| {
-                        let rem = window.rem_size();
-                        // Compare against the bar without arrow slots, to keep the threshold stable.
-                        let overflow =
-                            (TAB_WIDTH * count as f32).to_pixels(rem) > bounds.size.width;
-                        let offset = -scroll.offset().x;
+                        let available = axis.along(Point::from(bounds.size));
+                        let viewport = axis.along(Point::from(scroll.bounds().size));
+                        let maximum = axis.along(scroll.max_offset());
+                        let offset = -axis.along(scroll.offset());
+                        // Measure as if the arrow buttons took up no space.
+                        let overflow = maximum > available - viewport + px(0.5);
                         let controls = TabArrows {
                             overflow,
-                            left: offset > px(0.5),
-                            right: scroll.max_offset().x - offset > px(0.5),
+                            back: offset > px(0.5),
+                            forward: maximum - offset > px(0.5),
                         };
-                        let previous = arrows.replace(controls);
+                        let previous = state.arrows.replace(controls);
                         if previous.overflow != controls.overflow {
+                            state.animation.set(None);
                             scroll.scroll_to_item(reveal);
                         }
                         if previous != controls {
                             window.request_animation_frame();
                         }
+                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
-                    |_, (), _, _| {},
+                    move |_, hitbox, window, _| {
+                        // This layer receives wheel input before the native scroll listener.
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Bubble
+                                || !hitbox.should_handle_scroll(window)
+                            {
+                                return;
+                            }
+                            let delta = event.delta.pixel_delta(window.line_height());
+                            let amount = if vertical || delta.y.abs() >= delta.x.abs() {
+                                delta.y
+                            } else {
+                                delta.x
+                            };
+                            if axis.along(wheel_scroll.max_offset()) > px(0.5) {
+                                if amount != Pixels::ZERO {
+                                    wheel_state.scroll_by(
+                                        &wheel_scroll,
+                                        axis,
+                                        amount * 1.5,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                cx.stop_propagation();
+                            }
+                        });
+                    },
                 )
                 .absolute()
                 .inset_0(),
@@ -567,17 +636,14 @@ impl Workspace {
     }
 
     pub(super) fn reveal_selected_tab(&self) {
+        self.tab_strip.animation.set(None);
         self.tab_scroll.scroll_to_item(self.selected);
     }
 
-    fn scroll_tabs(&self, direction: f32, window: &Window, cx: &mut Context<Self>) {
-        let scroll = &self.tab_scroll;
-        let offset = scroll.offset().x + TAB_WIDTH.to_pixels(window.rem_size()) * direction;
-        scroll.set_offset(point(
-            offset.clamp(-scroll.max_offset().x, Pixels::ZERO),
-            Pixels::ZERO,
-        ));
-        cx.notify();
+    pub(super) fn reset_tab_scroll(&mut self) {
+        self.tab_strip.animation.set(None);
+        self.tab_strip = Default::default();
+        self.tab_scroll = ScrollHandle::new();
     }
 
     fn tab_destination(

@@ -736,6 +736,116 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
 
 #[test]
 #[ignore = "requires a native display server"]
+fn overflowing_tabs_scroll_with_arrows_and_the_wheel_in_each_position()
+-> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(
+        Err("the window did not finish drawing".into()),
+    ));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let bounds = WindowBounds::centered(None, size(px(640.), px(480.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| {
+                    let mut workspace = Workspace::new(None, None, themes, None, window, cx);
+                    for _ in 0..30 {
+                        workspace.add_tab(Document::new("", None), Mode::Reader, window, cx);
+                    }
+                    workspace
+                })
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let result = async {
+                let timer = cx.background_executor().clone();
+                let settle = Duration::from_millis(300);
+                for position in [
+                    TabPosition::Top,
+                    TabPosition::Left,
+                    TabPosition::Right,
+                    TabPosition::Bottom,
+                ] {
+                    handle.update(cx, |workspace, window, cx| {
+                        workspace.set_tab_position(position, cx);
+                        workspace.select_tab(0, window, cx);
+                    })?;
+                    timer.timer(settle).await;
+                    let vertical = position.is_vertical();
+                    let along = |offset: Point<Pixels>| if vertical { offset.y } else { offset.x };
+                    let expected = handle.update(cx, |workspace, window, cx| {
+                        let viewport = workspace.tab_scroll.bounds();
+                        let half_button = BAR_HEIGHT.to_pixels(window.rem_size()) / 2.;
+                        let (length, back, forward) = if vertical {
+                            (
+                                viewport.size.height,
+                                point(viewport.center().x, viewport.top() - half_button),
+                                point(viewport.center().x, viewport.bottom() + half_button),
+                            )
+                        } else {
+                            (
+                                viewport.size.width,
+                                point(viewport.left() - half_button, viewport.center().y),
+                                point(viewport.right() + half_button, viewport.center().y),
+                            )
+                        };
+                        click_at(back, MouseButton::Left, window, cx);
+                        click_at(forward, MouseButton::Left, window, cx);
+                        click_at(forward, MouseButton::Left, window, cx);
+                        let step = (length * 0.75).max(rems(5.).to_pixels(window.rem_size()));
+                        -((step * 2.).min(along(workspace.tab_scroll.max_offset())))
+                    })?;
+                    timer.timer(settle).await;
+                    let offset = handle.update(cx, |workspace, window, cx| {
+                        let scroll = &workspace.tab_scroll;
+                        let offset = scroll.offset();
+                        window.dispatch_event(
+                            PlatformInput::Scroll(ScrollEvent {
+                                position: scroll.bounds().center(),
+                                delta: ScrollDelta::Pixels(point(px(0.), px(40.))),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        offset
+                    })?;
+                    if expected >= px(0.) || (along(offset) - expected).abs() > px(1.) {
+                        return Err(format!(
+                            "the arrows did not scroll by two steps at {position:?}"
+                        )
+                        .into());
+                    }
+                    timer.timer(settle).await;
+                    let offset =
+                        handle.update(cx, |workspace, _, _| workspace.tab_scroll.offset())?;
+                    if (along(offset) - expected - px(60.)).abs() > px(1.) {
+                        return Err(format!(
+                            "the wheel did not scroll by 60 pixels at {position:?}"
+                        )
+                        .into());
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            *finished.borrow_mut() = result;
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    outcome.replace(Ok(()))
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dyn std::error::Error>>
 {
     let files = tempfile::tempdir()?;
