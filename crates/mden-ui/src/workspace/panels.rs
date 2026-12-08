@@ -3,7 +3,7 @@ use std::{path::Path, rc::Rc};
 use gpui::{
     AnyElement, Context, Decorations, Div, EntityId, ExternalPaths, Focusable, FontWeight,
     KeyDownEvent, MouseButton, Pixels, Point, Rems, ScrollHandle, SharedString, Stateful, TextRun,
-    Window, canvas, div, prelude::*, rems, rgb,
+    Window, canvas, div, prelude::*, rems, rgb, uniform_list,
 };
 use mden_core::{Document, LineEnding};
 use unicode_segmentation::UnicodeSegmentation;
@@ -137,6 +137,52 @@ fn outline_label_width(title: SharedString, indent: Rems, window: &Window) -> Pi
         + (indent + OUTLINE_RIGHT_PADDING).to_pixels(window.rem_size())
 }
 
+fn folder_file(index: usize, relative: &Path, selected: bool, theme: Palette) -> Stateful<Div> {
+    let name = SharedString::from(navigation_path_name(relative));
+    let relative = SharedString::from(relative.to_string_lossy().replace(['\r', '\n'], " "));
+    let row = div()
+        .id(("workspace-file", index))
+        .flex()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .px_3()
+        .py_1()
+        .text_sm()
+        .when(selected, |row| {
+            row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
+        })
+        .hover(move |row| row.bg(rgb(theme.raised)))
+        .child(Icon::FileText.render(if selected { theme.accent } else { theme.muted }))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().child(name.clone()))
+                .child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(rgb(theme.foreground).opacity(0.7))
+                        .child(relative.clone()),
+                ),
+        );
+    let label = if name == relative {
+        ControlLabel::from(name.clone())
+    } else {
+        ControlLabel::from(name.clone()).with_description(relative.clone())
+    };
+    attach_tooltip(
+        row,
+        label.with_tooltip_visibility(move |bounds, window| {
+            file_labels_width(name.clone(), relative.clone(), window) > bounds.size.width
+        }),
+        theme,
+    )
+}
+
 impl Workspace {
     pub(super) fn navigation_content_width(
         &self,
@@ -264,86 +310,74 @@ impl Workspace {
                 ControlLabel::from(name).with_description(path.into()),
                 theme,
             ))
-            .child(navigation_list(
-                self.folder_files(folder, cx),
-                "files-scrollbar",
-                &self.files_scroll,
-                theme,
-            ))
+            .child(self.folder_files(folder, cx))
     }
 
-    fn folder_files(&self, folder: &Path, cx: &mut Context<Self>) -> Stateful<Div> {
-        let panel = div().id("folder-files").flex().flex_col().pb_2().text_sm();
+    fn folder_files(&self, folder: &Path, cx: &mut Context<Self>) -> Div {
         let theme = self.palette();
         let i18n = I18n::get(cx);
-        let active = self.active().editor.read(cx).document().path();
-        let mut paths = self.index.md_paths().peekable();
-        if paths.peek().is_none() {
-            return panel.child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .text_xs()
-                    .text_color(rgb(theme.muted))
-                    .child(if self.scanning {
-                        i18n.text(Message::Scanning)
-                    } else {
-                        i18n.text(Message::NoMdFiles)
-                    }),
-            );
-        }
-
-        panel.children(paths.enumerate().map(|(index, relative)| {
-            let path = folder.join(relative);
-            let name = SharedString::from(navigation_path_name(relative));
-            let relative =
-                SharedString::from(relative.to_string_lossy().replace(['\r', '\n'], " "));
-            let selected = active == Some(path.as_path());
-            let row = div()
-                .id(("workspace-file", index))
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap_2()
-                .w_full()
-                .px_3()
-                .py_1()
-                .when(selected, |row| {
-                    row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
+        let active = self
+            .active()
+            .editor
+            .read(cx)
+            .document()
+            .path()
+            .map(Path::to_owned);
+        let index = self.index.clone();
+        let count = index.md_paths().len();
+        let folder = folder.to_owned();
+        let owner = cx.weak_entity();
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                uniform_list("folder-files", count, move |range, _, _| {
+                    range
+                        .map(|row| {
+                            let relative = index.md_path_at(row);
+                            let path = folder.join(relative);
+                            let selected = active.as_ref() == Some(&path);
+                            let owner = owner.clone();
+                            folder_file(row, relative, selected, theme).on_click(
+                                move |_, window, cx| {
+                                    let _ = owner.update(cx, |workspace, cx| {
+                                        workspace.open_path(path.clone(), window, cx);
+                                    });
+                                },
+                            )
+                        })
+                        .collect()
                 })
-                .hover(move |row| row.bg(rgb(theme.raised)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_path(path.clone(), window, cx);
-                }))
-                .child(Icon::FileText.render(if selected { theme.accent } else { theme.muted }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(name.clone()))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(rgb(theme.foreground).opacity(0.7))
-                                .child(relative.clone()),
-                        ),
-                );
-            let label = if name == relative {
-                ControlLabel::from(name.clone())
-            } else {
-                ControlLabel::from(name.clone()).with_description(relative.clone())
-            };
-            attach_tooltip(
-                row,
-                label.with_tooltip_visibility(move |bounds, window| {
-                    file_labels_width(name.clone(), relative.clone(), window) > bounds.size.width
-                }),
-                theme,
+                .track_scroll(&self.files_scroll)
+                .size_full()
+                .pr(TRACK_WIDTH)
+                .pb_2(),
             )
-        }))
+            .when(count == 0, |panel| {
+                panel.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(rgb(theme.muted))
+                        .child(if self.scanning {
+                            i18n.text(Message::Scanning)
+                        } else {
+                            i18n.text(Message::NoMdFiles)
+                        }),
+                )
+            })
+            .child(scrollbar(
+                "files-scrollbar",
+                Axis::Vertical,
+                ScrollTarget::Handle(self.files_scroll.0.borrow().base_handle.clone()),
+                theme,
+            ))
     }
 
     pub(super) fn toggle_outline(&mut self, cx: &mut Context<Self>) {

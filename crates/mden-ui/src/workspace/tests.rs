@@ -651,7 +651,7 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
             window.on_next_frame(move |window, _| {
                 window.on_next_frame(move |window, cx| {
                     let workspace = root.read(cx);
-                    let folder_bounds = workspace.files_scroll.bounds();
+                    let folder_bounds = workspace.files_scroll.0.borrow().base_handle.bounds();
                     let tab_bounds = workspace.tab_scroll.bounds();
                     let frame = WindowFrame::new(window).content_bounds(window);
                     let bar_height = BAR_HEIGHT.to_pixels(window.rem_size());
@@ -710,7 +710,8 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
                                         || !workspace.focus.is_focused(window)
                                         || (scroll.bounds().bottom() - status_top).abs() > px(1.)
                                         || scroll.bounds().left() < folder_bounds.right() - px(1.)
-                                        || workspace.files_scroll.bounds() != folder_bounds
+                                        || workspace.files_scroll.0.borrow().base_handle.bounds()
+                                            != folder_bounds
                                     {
                                         Err("the bottom tabs or folder panel were misplaced")
                                     } else if workspace.active().id() == selected
@@ -2778,6 +2779,87 @@ fn the_folder_and_outline_dividers_resize_independently() -> Result<(), Box<dyn 
 
 #[test]
 #[ignore = "requires a native display server"]
+fn the_folder_scrollbar_reaches_and_opens_the_last_file() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let folder = dunce::canonicalize(directory.path())?;
+    let count = 320;
+    for row in 0..count {
+        fs::write(folder.join(format!("note-{row:03}.md")), "# Note")?;
+    }
+    fs::write(folder.join("zz-picker-only.markdown"), "# Picker only")?;
+    let last = folder.join(format!("note-{:03}.md", count - 1));
+    let index = Rc::new(FileIndex::scan(&folder)?);
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                let mut workspace = Workspace::new(None, Some(folder), themes, None, window, cx);
+                workspace.index = index;
+                workspace
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                let scroll = root.read(cx).files_scroll.0.borrow().base_handle.clone();
+                let viewport = scroll.bounds();
+                let track_width = crate::scrollbar::TRACK_WIDTH.to_pixels(window.rem_size());
+                click_at(
+                    point(
+                        viewport.right() - track_width / 2.,
+                        viewport.bottom() - px(2.),
+                    ),
+                    MouseButton::Left,
+                    window,
+                    cx,
+                );
+                after_draw(window, move |window, cx| {
+                    let folder = root.read(cx).files_scroll.0.borrow();
+                    let Some(sizing) = folder.last_item_size else {
+                        *finished.borrow_mut() = Err("the folder list was not drawn");
+                        cx.quit();
+                        return;
+                    };
+                    let offset = folder.base_handle.offset().y;
+                    let max = folder.base_handle.max_offset().y;
+                    if max < sizing.item.height || (offset + max).abs() > px(1.) {
+                        *finished.borrow_mut() = Err("the scrollbar did not reach the last row");
+                        cx.quit();
+                        return;
+                    }
+                    let viewport = folder.base_handle.bounds();
+                    let last_row =
+                        sizing.contents.height - sizing.contents.height / (count as f32 * 2.);
+                    drop(folder);
+                    click_at(
+                        point(viewport.center().x, viewport.top() + offset + last_row),
+                        MouseButton::Left,
+                        window,
+                        cx,
+                    );
+                    let path = root.read(cx).active().editor.read(cx).document().path();
+                    *finished.borrow_mut() = if path == Some(last.as_path()) {
+                        Ok(())
+                    } else {
+                        Err("the last row did not open the expected file")
+                    };
+                    cx.quit();
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn clipped_folder_and_outline_labels_show_tooltips() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let folder = directory.path().to_owned();
@@ -2815,14 +2897,19 @@ fn clipped_folder_and_outline_labels_show_tooltips() -> Result<(), Box<dyn std::
             let root = cx.entity();
             after_draw(window, move |window, cx| {
                 let workspace = root.read(cx);
-                let (Some(file), Some(heading)) = (
-                    workspace.files_scroll.bounds_for_item(0),
+                let folder = workspace.files_scroll.0.borrow();
+                let (Some(sizing), Some(heading)) = (
+                    folder.last_item_size,
                     workspace.outline_scroll.bounds_for_item(0),
                 ) else {
                     *finished.borrow_mut() = Err("the navigation rows were not drawn".into());
                     cx.quit();
                     return;
                 };
+                let file = Bounds::new(
+                    folder.base_handle.bounds().origin,
+                    size(sizing.item.width, sizing.contents.height),
+                );
                 window
                     .spawn(cx, async move |cx| {
                         let result = async {

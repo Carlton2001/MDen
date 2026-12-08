@@ -359,6 +359,8 @@ impl Workspace {
                     )),
             );
         }
+        let state = self.tab_strip.clone();
+        let controls = state.arrows.get();
         let viewport = div()
             .relative()
             .flex_1()
@@ -368,9 +370,21 @@ impl Workspace {
             .child(tabs)
             .when_some(drag, |viewport, drag| {
                 viewport.child(self.tab_drag_scroll(drag, cx))
+            })
+            .when(controls.overflow, |viewport| {
+                viewport.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_color(rgb(theme.border))
+                        .when(vertical, |edges| {
+                            edges.border_t(RULE_WIDTH).border_b(RULE_WIDTH)
+                        })
+                        .when(!vertical, |edges| {
+                            edges.border_l(RULE_WIDTH).border_r(RULE_WIDTH)
+                        }),
+                )
             });
-        let state = self.tab_strip.clone();
-        let controls = state.arrows.get();
         let scroll = self.tab_scroll.clone();
         let wheel_state = state.clone();
         let wheel_scroll = scroll.clone();

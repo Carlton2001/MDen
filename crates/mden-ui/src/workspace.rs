@@ -10,8 +10,8 @@ use std::{
 use gpui::{
     App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, KeyBinding, ListAlignment,
     ListOffset, ListState, MouseButton, PathPromptOptions, Pixels, PromptButton, ScrollHandle,
-    SharedString, Stateful, Subscription, Task, Window, WindowControlArea, actions, div,
-    prelude::*, rems, rgb,
+    SharedString, Stateful, Subscription, Task, UniformListScrollHandle, Window, WindowControlArea,
+    actions, div, prelude::*, rems, rgb,
 };
 use mden_core::Document;
 
@@ -400,7 +400,7 @@ pub struct Workspace {
     watch: Option<WatchPaths>,
     sidebar_open: bool,
     folder_width: f32,
-    files_scroll: ScrollHandle,
+    files_scroll: UniformListScrollHandle,
     outline_open: bool,
     outline_width: f32,
     outline_scroll: ScrollHandle,
@@ -517,7 +517,7 @@ impl Workspace {
             watch,
             sidebar_open: show_folder,
             folder_width: split::DEFAULT_NAVIGATION_WIDTH,
-            files_scroll: ScrollHandle::new(),
+            files_scroll: UniformListScrollHandle::new(),
             outline_open: false,
             outline_width: split::DEFAULT_NAVIGATION_WIDTH,
             outline_scroll: ScrollHandle::new(),
@@ -1011,7 +1011,7 @@ impl Workspace {
         let path = dunce::canonicalize(&path).unwrap_or(path);
         if self.folder.as_ref() != Some(&path) {
             self.index = Rc::default();
-            self.files_scroll = ScrollHandle::new();
+            self.files_scroll = UniformListScrollHandle::new();
             self.folder = Some(path);
             self.scan_ticket += 1;
             self.scanning = false;

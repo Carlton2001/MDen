@@ -6,6 +6,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct FileIndex {
     pub paths: Vec<PathBuf>,
+    md_indices: Vec<usize>,
 }
 
 impl FileIndex {
@@ -31,14 +32,26 @@ impl FileIndex {
             }
         }
         paths.sort_unstable();
-        Ok(Self { paths })
+        let md_indices = paths
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        Ok(Self { paths, md_indices })
     }
 
-    pub fn md_paths(&self) -> impl Iterator<Item = &Path> {
-        self.paths.iter().map(PathBuf::as_path).filter(|path| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        })
+    pub fn md_paths(&self) -> impl ExactSizeIterator<Item = &Path> {
+        self.md_indices
+            .iter()
+            .map(|&index| self.paths[index].as_path())
+    }
+
+    pub fn md_path_at(&self, index: usize) -> &Path {
+        &self.paths[self.md_indices[index]]
     }
 
     pub fn may_change(&self, root: &Path, path: &Path, scanning: bool) -> bool {
