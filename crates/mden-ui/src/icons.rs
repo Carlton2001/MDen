@@ -5,8 +5,9 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AssetSource, Bounds, Context, Div, Pixels, Rems, Render, Role, SharedString, Stateful,
-    Svg, Window, anchored, canvas, div, point, prelude::*, px, rems, rgb, svg,
+    Anchor, AnyElement, AssetSource, Bounds, Context, Div, ImageSource, Pixels, Rems, Render,
+    Resource, Role, SharedString, Stateful, Window, anchored, canvas, div, img, point, prelude::*,
+    px, rems, rgb, svg,
 };
 
 use crate::{
@@ -17,8 +18,7 @@ use crate::{
 /// Built-in icons used by the GPUI renderer.
 pub struct IconAssets;
 
-const MDEN_ICON: &str = "icons/mden/mden-titlebar.svg";
-const MDEN_COPPER: u32 = 0xb87333;
+const MDEN_ICON: &str = "icons/mden/mden.svg";
 
 macro_rules! lucide_icons {
     ($($icon:ident => $file:literal),+ $(,)?) => {
@@ -40,7 +40,7 @@ macro_rules! lucide_icons {
         impl AssetSource for IconAssets {
             fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
                 let bytes: &'static [u8] = match path {
-                    MDEN_ICON => include_bytes!("../../../assets/icons/mden/mden-titlebar.svg"),
+                    MDEN_ICON => include_bytes!("../../../assets/icons/mden/mden.svg"),
                     $(concat!("icons/lucide/", $file, ".svg") =>
                         include_bytes!(concat!("../../../assets/icons/lucide/", $file, ".svg"))),+,
                     _ => return Ok(None),
@@ -106,20 +106,21 @@ lucide_icons! {
 }
 
 impl Icon {
-    pub fn render(self, color: u32) -> Svg {
+    pub fn render(self, color: u32) -> AnyElement {
         self.sized(color, rems(0.9375))
     }
 
-    pub(crate) fn sized(self, color: u32, size: Rems) -> Svg {
-        let color = match self {
-            Self::Mden => MDEN_COPPER,
-            _ => color,
-        };
+    pub(crate) fn sized(self, color: u32, size: Rems) -> AnyElement {
+        if matches!(self, Self::Mden) {
+            let source = ImageSource::Resource(Resource::Embedded(self.path().into()));
+            return img(source).size(size).flex_shrink_0().into_any_element();
+        }
         svg()
             .path(self.path())
             .size(size)
             .flex_shrink_0()
             .text_color(rgb(color))
+            .into_any_element()
     }
 
     pub fn button(

@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5 -25 218 218" width="600" height="600">
-  <title>MDen</title>
-  <path d="M5 108 L18 70 L43 49 L59 25 L79 20 L103 9 L136 39 L159 48 L187 73 L203 108 V150 Q203 161 192 161 H16 Q5 161 5 150 Z" fill="#B87333" stroke="#000" stroke-width="20" stroke-linejoin="miter" stroke-miterlimit="2"/>
-  <g transform="translate(0 10)">
-  <path d="M30 68 H50 L70 93 L90 68 H110 V136 H90 V97 L70 122 L50 97 V136 H30 Z" fill="#000"/>
-  <path d="M145 68 H165 V103 H185 L155 136 L125 103 H145 Z" fill="#000"/>
-  </g>
-</svg>

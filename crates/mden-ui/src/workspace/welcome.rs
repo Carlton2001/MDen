@@ -111,6 +111,7 @@ impl Workspace {
                 .gap_2()
                 .p_4()
                 .text_center()
+                .child(Icon::Mden.sized(theme.foreground, rems(4.)))
                 .child(
                     div()
                         .text_xl()

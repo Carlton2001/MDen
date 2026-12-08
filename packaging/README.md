@@ -40,15 +40,15 @@ Explorer's **Open with** menu for `.md` and `.markdown` files.
 
 ## Application icons
 
-The title bar uses the simplified `assets/icons/mden/mden-titlebar.svg`. The
-Linux launcher uses `assets/MDen-600x600.svg` and a 48 px PNG. The Windows
-executable and installer share `mden.ico`, which contains seven sizes from 16
-to 256 px.
+The title bar and Linux launcher share `assets/icons/mden/mden.svg`. The Linux
+launcher also has a 48 px PNG. The Windows executable and installer share
+`mden.ico`, which contains seven sizes from 16 to 256 px.
 
 When updating the artwork, regenerate the PNG and ICO with ImageMagick from
 the repository root.
 
 ```sh
-magick assets/MDen-600x600.png -filter Lanczos -resize 48x48 -strip PNG32:assets/icons/mden/mden-48.png
-magick assets/MDen-600x600.png -filter Lanczos -strip -define icon:auto-resize=256,128,64,48,32,24,16 assets/icons/mden/mden.ico
+magick -background none assets/icons/mden/mden.svg -strip PNG32:assets/icons/mden/mden-600.png
+magick assets/icons/mden/mden-600.png -filter Lanczos -resize 48x48 -strip PNG32:assets/icons/mden/mden-48.png
+magick assets/icons/mden/mden-600.png -filter Lanczos -strip -define icon:auto-resize=256,128,64,48,32,24,16 assets/icons/mden/mden.ico
 ```
