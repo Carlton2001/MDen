@@ -6,6 +6,7 @@ language = Langue
 folder = Dossier
 open-folder-title = Dossier ouvert
 change-folder = Changer de dossier…
+close-folder-panel = Fermer le volet Dossier
 outline = Plan du document
 close-outline = Fermer le plan du document
 open-folder = Ouvrir un dossier

@@ -497,8 +497,18 @@ fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
                                 cx.quit();
                                 return;
                             }
+                            let folder_width = rems(workspace.folder_width)
+                                .to_pixels(window.rem_size());
                             window.dispatch_keystroke(Keystroke::parse("ctrl-tab").unwrap(), cx);
-                            window.dispatch_keystroke(Keystroke::parse("ctrl-shift-b").unwrap(), cx);
+                            click_at(
+                                point(
+                                    frame.left() + folder_width - bar_height / 2.,
+                                    frame.top() + bar_height * 1.5,
+                                ),
+                                MouseButton::Left,
+                                window,
+                                cx,
+                            );
                             after_draw(window, move |window, cx| {
                                 let workspace = root.read(cx);
                                 let heading = outline_row(workspace, 1, cx);
@@ -508,13 +518,20 @@ fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
                                     && workspace.folder.as_ref() == Some(&folder)
                                 {
                                     click_at(heading.center(), MouseButton::Left, window, cx);
-                                    if root.read(cx).active().editor.read(cx).position().0 == 2 {
-                                        Ok(())
-                                    } else {
+                                    if root.read(cx).active().editor.read(cx).position().0 != 2 {
                                         Err("selecting a heading did not navigate in the new tab")
+                                    } else {
+                                        window.dispatch_keystroke(
+                                            Keystroke::parse("ctrl-shift-b").unwrap(),
+                                            cx,
+                                        );
+                                        root.read(cx)
+                                            .sidebar_open
+                                            .then_some(())
+                                            .ok_or("the shortcut did not reopen the folder panel")
                                     }
                                 } else {
-                                    Err("switching tabs or toggling the folder broke the outline")
+                                    Err("the close button did not hide only the folder panel")
                                 };
                                 cx.quit();
                             });

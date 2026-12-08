@@ -206,11 +206,11 @@ impl Workspace {
         match panel {
             NavigationPanel::Folder => {
                 let Some(folder) = &self.folder else {
-                    return (small(i18n.text(Message::Folder)) + rems(0.75).to_pixels(rem))
+                    return header(Message::Folder)
                         .max(small(i18n.text(Message::OpenFolder)) + BAR_HEIGHT.to_pixels(rem));
                 };
-                let mut width =
-                    header(Message::OpenFolderTitle).max(name(navigation_path_name(folder).into()));
+                let mut width = (header(Message::OpenFolderTitle) + BAR_HEIGHT.to_pixels(rem))
+                    .max(name(navigation_path_name(folder).into()));
                 let mut paths = self.index.md_paths().peekable();
                 if paths.peek().is_none() {
                     let message = if self.scanning {
@@ -260,6 +260,15 @@ impl Workspace {
     fn folder_panel(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
+        let close = Icon::X
+            .bar_button(
+                "close-folder-panel",
+                (i18n.text(Message::CloseFolderPanel), "Ctrl+Shift+B"),
+                false,
+                false,
+                theme,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_folder_panel(cx)));
         let panel = div()
             .flex()
             .flex_col()
@@ -270,7 +279,7 @@ impl Workspace {
 
         let Some(folder) = &self.folder else {
             return panel
-                .child(navigation_header(i18n.text(Message::Folder), theme))
+                .child(navigation_header(i18n.text(Message::Folder), theme).child(close))
                 .child(
                     div().h(BAR_HEIGHT).text_xs().child(
                         Icon::FolderOpen
@@ -293,19 +302,21 @@ impl Workspace {
         let path = folder.to_string_lossy().replace(['\r', '\n'], " ");
         panel
             .child(
-                navigation_header(i18n.text(Message::OpenFolderTitle), theme).child(
-                    Icon::FolderOpen
-                        .bar_button(
-                            "change-folder",
-                            (i18n.text(Message::ChangeFolder), "Ctrl+Shift+O"),
-                            false,
-                            false,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.choose_paths(true, false, window, cx);
-                        })),
-                ),
+                navigation_header(i18n.text(Message::OpenFolderTitle), theme)
+                    .child(
+                        Icon::FolderOpen
+                            .bar_button(
+                                "change-folder",
+                                (i18n.text(Message::ChangeFolder), "Ctrl+Shift+O"),
+                                false,
+                                false,
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_paths(true, false, window, cx);
+                            })),
+                    )
+                    .child(close),
             )
             .child(attach_tooltip(
                 navigation_name().id("folder-name").child(name.clone()),
@@ -357,6 +368,11 @@ impl Workspace {
                 })
         });
         navigation_list(list, "files-scrollbar", &self.files_scroll, empty, theme)
+    }
+
+    fn toggle_folder_panel(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
     }
 
     pub(super) fn toggle_outline(&mut self, cx: &mut Context<Self>) {
@@ -933,10 +949,7 @@ impl Workspace {
                         self.sidebar_open,
                         theme,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar_open = !this.sidebar_open;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_folder_panel(cx))),
             )
             .when(current_mode.is_some(), |bar| {
                 bar.child(
@@ -1333,10 +1346,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
                 this.show_picker(Picker::Commands, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.sidebar_open = !this.sidebar_open;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_folder_panel(cx)))
             .child(self.title_bar(
                 cfg!(target_os = "windows")
                     || matches!(window.window_decorations(), Decorations::Client { .. }),

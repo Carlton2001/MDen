@@ -6,6 +6,7 @@ language = Language
 folder = Folder
 open-folder-title = Open folder
 change-folder = Change Folder…
+close-folder-panel = Close Folder Panel
 outline = Document Outline
 close-outline = Close Document Outline
 open-folder = Open Folder

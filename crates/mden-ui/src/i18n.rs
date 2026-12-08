@@ -63,6 +63,7 @@ messages! {
     Folder => "folder",
     OpenFolderTitle => "open-folder-title",
     ChangeFolder => "change-folder",
+    CloseFolderPanel => "close-folder-panel",
     Outline => "outline",
     CloseOutline => "close-outline",
     OpenFolder => "open-folder",
