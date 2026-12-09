@@ -1455,6 +1455,169 @@ fn disclosure_summaries_toggle_markdown_blocks_in_the_reader()
 
 #[test]
 #[ignore = "requires a native display server"]
+fn reader_renders_nested_quotes_links_and_small_images() -> Result<(), Box<dyn std::error::Error>> {
+    let text = concat!(
+        "> [Outer](#destination)\n>\n",
+        "> > [Inner](#destination)\n>\n",
+        "> [Outer again](#destination)\n\n",
+        "![Logo](logo.png \"MDen\")\n\n",
+        "<a name=\"destination\"></a>\n",
+    );
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("reader.md");
+    fs::write(&path, text)?;
+    fs::write(
+        directory.path().join("logo.png"),
+        include_bytes!("../../../../assets/icons/mden/mden-48.png"),
+    )?;
+    let document = Document::new(text, Some(path));
+    let image = document
+        .ast()
+        .blocks
+        .iter()
+        .position(|block| text[block.byte_range.clone()].starts_with("![Logo]"))
+        .ok_or("the fixture has no image")?;
+    let outer = text.find("Outer").unwrap();
+    let inner = text.find("Inner").unwrap();
+    let outer_again = text.find("Outer again").unwrap();
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let window = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(Some(document), None, themes, None, window, cx))
+        });
+        let Ok(handle) = window else {
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            use crate::reader::paint_probe;
+
+            workspace.change_mode(Mode::Reader, window, cx);
+            paint_probe::clear_hits();
+            after_draw(window, move |window, cx| window
+                .spawn(cx, async move |cx| {
+                    *finished.borrow_mut() = async {
+                        let (link, rem) = cx.update(|window, cx| {
+                            window.draw(cx).clear(cx);
+                            let outer = paint_probe::hit(outer).ok_or("missing outer quote")?;
+                            let inner = paint_probe::hit(inner).ok_or("missing nested quote")?;
+                            let last = paint_probe::hit(outer_again).ok_or("missing final quote")?;
+                            if !(inner.x > outer.x && last.x == outer.x && outer.y < inner.y && inner.y < last.y) {
+                                return Err("the nested quote must be indented between the outer paragraphs");
+                            }
+                            Ok((inner, window.rem_size()))
+                        }).map_err(|error| error.to_string())??;
+                        crate::icons::tests::wait_for_tooltip(link, cx).await?;
+                        cx.update(|window, cx| {
+                            paint_probe::take();
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                            let (_, bounds) = paint_probe::take().into_iter()
+                                .find(|(row, _)| *row == image).ok_or("the image was outside the viewport")?;
+                            if !(bounds.size.height > rem * 3. && bounds.size.height < rem * 6.) {
+                                return Err("the image row should fit the 48-pixel logo and its padding");
+                            }
+                            Ok(())
+                        }).map_err(|error| error.to_string())??;
+                        Ok(())
+                    }.await;
+                    let _ = cx.update(|_, cx| cx.quit());
+                })
+                .detach());
+        });
+    });
+    outcome.borrow().clone().map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn relative_markdown_links_open_and_reuse_tabs_from_the_rendered_pane()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("demo.md");
+    let target = directory.path().join("SPECS.md");
+    let text = "[Spécifications de MDen](SPECS.md)\n\n[Aller à la section](SPECS.md#section)\n";
+    fs::write(&path, text)?;
+    fs::write(&target, "# Spécifications\n\n## Section\n")?;
+    let target = dunce::canonicalize(target)?;
+    let document = Document::new(text, Some(path));
+    let first = text.find("Spécifications").unwrap();
+    let second = text.find("Aller").unwrap();
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let window = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(Some(document), None, themes, None, window, cx))
+        });
+        let Ok(handle) = window else {
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            use crate::reader::paint_probe;
+
+            let source = workspace.selected;
+            let weak = cx.weak_entity();
+            paint_probe::clear_hits();
+            after_draw(window, move |window, cx| {
+                let Some(hit) = paint_probe::hit(first) else {
+                    *finished.borrow_mut() = Err("the relative link in Reader is not clickable");
+                    cx.quit();
+                    return;
+                };
+                click_at(hit, MouseButton::Left, window, cx);
+                after_draw(window, move |window, cx| {
+                    let opened = weak.update(cx, |workspace, cx| {
+                        if workspace.active().editor.read(cx).document().path() != Some(&target) {
+                            return None;
+                        }
+                        workspace.select_tab(source, window, cx);
+                        workspace.change_mode(Mode::Split, window, cx);
+                        Some(workspace.tabs.len())
+                    }).ok().flatten();
+                    let Some(tab_count) = opened else {
+                        *finished.borrow_mut() = Err("the relative link did not open SPECS.md");
+                        cx.quit();
+                        return;
+                    };
+                    paint_probe::clear_hits();
+                    after_draw(window, move |window, cx| {
+                        let Some(hit) = paint_probe::hit(second) else {
+                            *finished.borrow_mut() = Err("the relative link in Split is not clickable");
+                            cx.quit();
+                            return;
+                        };
+                        click_at(hit, MouseButton::Left, window, cx);
+                        after_draw(window, move |_, cx| {
+                            *finished.borrow_mut() = weak.update(cx, |workspace, cx| {
+                                let editor = workspace.active().editor.read(cx);
+                                if editor.document().path() == Some(&target)
+                                    && editor.position().0 == 2
+                                    && workspace.tabs.len() == tab_count
+                                    && workspace.mode == Mode::Split
+                                {
+                                    Ok(())
+                                } else {
+                                    Err("the link in Split did not reuse the tab and jump to its heading")
+                                }
+                            }).unwrap_or(Err("the workspace closed before navigation"));
+                            cx.quit();
+                        });
+                    });
+                });
+            });
+        });
+    });
+    (*outcome.borrow()).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn raw_html_styles_render_and_links_jump_to_custom_anchors()
 -> Result<(), Box<dyn std::error::Error>> {
     let text = format!(

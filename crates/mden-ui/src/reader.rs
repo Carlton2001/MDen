@@ -5,16 +5,16 @@ use std::{
 
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, CursorStyle, Div, Entity, ExternalPaths,
-    FontStyle, FontWeight, HighlightStyle, ListState, ObjectFit, Pixels, Rems, Resource,
-    SharedString, StyledText, TextAlign, TextLayout, Window, canvas, div, img, list, point,
-    prelude::*, quad, rems, rgb, rgba, size,
+    FontStyle, FontWeight, HighlightStyle, ListState, Pixels, Rems, Resource, SharedString,
+    StyledText, TextAlign, TextLayout, Window, canvas, div, list, point, prelude::*, quad, rems,
+    rgb, rgba, size,
 };
 
 use mden_core::{
     BlockKind, BlockNode, Disclosure, SpannedEvent,
     html::{ColorScheme, InlineHtml, InlineStyle},
 };
-use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, Tag, TagEnd};
+use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
@@ -22,12 +22,14 @@ use crate::{
     i18n::{I18n, Message},
     icons::Icon,
     live::{Content, FIRST_ROW_TOP_PADDING, ROW_PADDING},
-    source::{LINE_HEIGHT, NavigateToLine, SourceEditor},
+    source::{LINE_HEIGHT, NavigateToLine, OpenMarkdownLink, SourceEditor},
     syntax::Syntax,
     theme::{MONOSPACE, Palette},
 };
 
 mod html_image;
+mod links;
+use links::LinkAction;
 
 pub(crate) const READING_COLUMN_WIDTH: Rems = rems(60.);
 const COLUMN_PADDING: Rems = rems(1.5);
@@ -325,7 +327,7 @@ fn render_block(
         ColorScheme::Light
     };
     if block.kind == BlockKind::HtmlBlock
-        && let Some(image) = html_image::HtmlImage::from_block(block, path, scheme)
+        && let Some(image) = html_image::ReaderImage::from_block(block, path, scheme, theme)
     {
         return image.into_any_element();
     }
@@ -404,14 +406,59 @@ fn render_block(
             .into_any_element();
     }
     if block.kind == BlockKind::Table {
-        return render_table(index, block, theme, interaction).into_any_element();
+        return render_table(index, block, path, theme, interaction).into_any_element();
     }
+
+    let mut body = div().text_size(READING_FONT_SIZE).line_height(rems(1.625));
+    if let Some(Event::Start(Tag::Heading { level, .. })) =
+        block.events.first().map(|span| &span.event)
+    {
+        let size = match level {
+            HeadingLevel::H1 => 2.125,
+            HeadingLevel::H2 => 1.6875,
+            HeadingLevel::H3 => 1.375,
+            HeadingLevel::H4 => 1.1875,
+            HeadingLevel::H5 => 1.0625,
+            HeadingLevel::H6 => 1.,
+        };
+        body = body
+            .text_size(rems(size))
+            .line_height(rems(size * 1.25))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(*level == HeadingLevel::H6, |heading| heading.italic())
+            .pt_2();
+    }
+    div()
+        .id(("markdown-block", index))
+        .child(render_flow(block, path, body, theme, interaction))
+        .into_any_element()
+}
+
+fn render_flow(
+    block: &BlockNode,
+    path: Option<&Path>,
+    mut body: Div,
+    theme: Palette,
+    interaction: &Interaction,
+) -> Div {
     let mut inline = Inline::new(theme, interaction.rem_size);
+    let mut containers = Vec::new();
     let mut lists = Vec::new();
-    let mut images = Vec::new();
-    let mut image = None;
-    for (index, span) in block.events.iter().enumerate() {
+    let mut events = block.events.iter().enumerate();
+    while let Some((index, span)) = events.next() {
         match &span.event {
+            Event::Start(Tag::BlockQuote(kind)) => {
+                let id = ("quote-before", index);
+                body = inline.append_to(body, id, interaction);
+                containers.push(body);
+                body = quote(*kind, theme, interaction);
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                let id = ("quote-end", index);
+                body = inline.append_to(body, id, interaction);
+                let parent = containers.pop().expect("matched block quote");
+                body = parent.child(body);
+            }
             Event::Start(Tag::List(start)) => lists.push(*start),
             Event::End(TagEnd::List(_)) => {
                 lists.pop();
@@ -441,97 +488,74 @@ fn render_block(
                     text: start..inline.text.len(),
                     source: span.byte_range.clone(),
                     task: Some(*checked),
-                    link: None,
+                    link: false,
                 });
                 inline.push("\u{00a0}", false);
             }
-            Event::Start(Tag::Image { dest_url, .. }) => {
-                image = Some((image_resource(path, dest_url), String::new()));
-            }
-            Event::End(TagEnd::Image) => {
-                if let Some((location, alt)) = image.take() {
-                    if let Some(location) = location {
-                        images.push((location, alt));
-                    } else {
-                        inline.push(&alt, false);
+            Event::Start(Tag::Image {
+                dest_url, title, ..
+            }) => {
+                let mut alt = String::new();
+                let mut depth = 1;
+                for (_, span) in events.by_ref() {
+                    match &span.event {
+                        Event::Start(Tag::Image { .. }) => depth += 1,
+                        Event::End(TagEnd::Image) => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        Event::Text(text) | Event::Code(text) => alt.push_str(text),
+                        Event::SoftBreak | Event::HardBreak => alt.push(' '),
+                        _ => {}
                     }
                 }
+                // Close the text run before the image so prose remains in source order.
+                body = inline
+                    .append_to(body, ("image-before", index), interaction)
+                    .child(html_image::ReaderImage::markdown(
+                        span.byte_range.start,
+                        image_resource(path, dest_url),
+                        alt,
+                        title.to_string(),
+                        theme,
+                    ));
             }
-            Event::Text(text) | Event::Code(text) if let Some((_, alt)) = &mut image => {
-                alt.push_str(text)
-            }
-            _ => inline.mapped_event(span, interaction.live),
+            _ => inline.mapped_event(span, interaction.live, path.is_some()),
         }
     }
+    inline.append_to(body, "block-text", interaction)
+}
 
-    let label = match block.kind {
-        BlockKind::Callout(BlockQuoteKind::Note) => Some(interaction.i18n.text(Message::Note)),
-        BlockKind::Callout(BlockQuoteKind::Tip) => Some(interaction.i18n.text(Message::Tip)),
-        BlockKind::Callout(BlockQuoteKind::Important) => {
-            Some(interaction.i18n.text(Message::Important))
-        }
-        BlockKind::Callout(BlockQuoteKind::Warning) => {
-            Some(interaction.i18n.text(Message::Warning))
-        }
-        BlockKind::Callout(BlockQuoteKind::Caution) => {
-            Some(interaction.i18n.text(Message::Caution))
-        }
-        _ => None,
-    };
-    let heading_size = block.events.iter().find_map(|span| match &span.event {
-        Event::Start(Tag::Heading { level, .. }) => Some(match level {
-            pulldown_cmark::HeadingLevel::H1 => 2.125,
-            pulldown_cmark::HeadingLevel::H2 => 1.6875,
-            pulldown_cmark::HeadingLevel::H3 => 1.375,
-            _ => 1.125,
-        }),
-        _ => None,
+fn quote(kind: Option<BlockQuoteKind>, theme: Palette, interaction: &Interaction) -> Div {
+    let label = kind.map(|kind| match kind {
+        BlockQuoteKind::Note => Message::Note,
+        BlockQuoteKind::Tip => Message::Tip,
+        BlockQuoteKind::Important => Message::Important,
+        BlockQuoteKind::Warning => Message::Warning,
+        BlockQuoteKind::Caution => Message::Caution,
     });
-    let mut body = div().text_size(READING_FONT_SIZE).line_height(rems(1.625));
-    if let Some(size) = heading_size {
-        body = body
-            .text_size(rems(size))
-            .line_height(rems(size * 1.25))
-            .font_weight(FontWeight::SEMIBOLD)
-            .pt_2();
-    }
-    if matches!(block.kind, BlockKind::BlockQuote | BlockKind::Callout(_)) {
-        body = body
-            .border_l(rems(0.125))
-            .border_color(rgb(theme.accent))
-            .pl_4()
-            .pr_3()
-            .py_2()
-            .bg(rgb(theme.surface));
-    }
-    if let Some(label) = label {
-        body = body.child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(theme.accent))
-                .child(label),
-        );
-    }
-    if !inline.text.trim().is_empty() || !inline.targets.is_empty() || inline.has_explicit_break {
-        body = body.child(inline.interactive(("block-text", index), interaction));
-    }
-    for (location, alt) in images {
-        let image = match location {
-            Resource::Path(path) => img(path),
-            Resource::Uri(address) => img(address),
-            Resource::Embedded(_) => unreachable!("document images only use paths or URLs"),
-        };
-        body = body.child(
-            div()
-                .py_2()
-                .child(image.w_full().h(rems(18.75)).object_fit(ObjectFit::Contain))
-                .when(!alt.is_empty(), |row| {
-                    row.child(div().text_sm().text_color(rgb(theme.muted)).child(alt))
-                }),
-        );
-    }
-    body.into_any_element()
+    div()
+        .border_l(rems(0.125))
+        .border_color(rgb(if kind.is_some() {
+            theme.accent
+        } else {
+            theme.muted
+        }))
+        .pl_4()
+        .pr_2()
+        .py_1()
+        .bg(rgb(theme.surface))
+        .when_some(label, |quote, label| {
+            quote.child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.accent))
+                    .child(interaction.i18n.text(label)),
+            )
+        })
 }
 
 fn image_resource(path: Option<&Path>, destination: &str) -> Option<Resource> {
@@ -571,6 +595,7 @@ fn local_image(path: Option<&Path>, destination: &str) -> Option<PathBuf> {
 fn render_table(
     index: usize,
     block: &BlockNode,
+    path: Option<&Path>,
     theme: Palette,
     interaction: &Interaction,
 ) -> impl IntoElement {
@@ -622,7 +647,7 @@ fn render_table(
                 );
                 column += 1;
             }
-            _ => cell.mapped_event(span, interaction.live),
+            _ => cell.mapped_event(span, interaction.live, path.is_some()),
         }
     }
     table
@@ -632,7 +657,7 @@ struct Target {
     text: Range<usize>,
     source: Range<usize>,
     task: Option<bool>,
-    link: Option<String>,
+    link: bool,
 }
 
 struct ScriptRun {
@@ -660,6 +685,7 @@ struct Inline {
     trailing_separator: bool,
     has_explicit_break: bool,
     targets: Vec<Target>,
+    links: Vec<links::Link>,
     strikethrough_thickness: Pixels,
 }
 
@@ -683,6 +709,7 @@ impl Inline {
             trailing_separator: false,
             has_explicit_break: false,
             targets: Vec::new(),
+            links: Vec::new(),
             strikethrough_thickness: RULE_WIDTH.to_pixels(rem_size),
         }
     }
@@ -799,7 +826,7 @@ impl Inline {
         }
     }
 
-    fn mapped_event(&mut self, span: &SpannedEvent, live: bool) {
+    fn mapped_event(&mut self, span: &SpannedEvent, live: bool, has_document_path: bool) {
         let start = self.text.len();
         match &span.html {
             Some(InlineHtml::Break) => self.explicit_break(),
@@ -809,25 +836,61 @@ impl Inline {
             Some(InlineHtml::Anchor(_) | InlineHtml::Omit) => {}
             None => self.event(&span.event),
         }
-        let link = self.destination.as_deref().filter(|url| {
-            url.starts_with('#')
-                || !live
-                    && url.split_once(':').is_some_and(|(scheme, _)| {
-                        ["http", "https", "ftp", "mailto", "xmpp"]
-                            .iter()
-                            .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
-                    })
-                    && !url.chars().any(char::is_control)
-                    && !url.contains('\\')
-        });
-        if (live || link.is_some()) && start < self.text.len() {
+        if start == self.text.len() {
+            return;
+        }
+        let mut clickable = false;
+        if let Some(destination) = self.destination.as_deref() {
+            let range = start..self.text.len();
+            if let Some(previous) = self.links.last_mut()
+                && previous.range.end == start
+                && previous.destination.as_ref() == destination
+            {
+                previous.range.end = range.end;
+                clickable = previous.action.is_some();
+            } else {
+                let action = LinkAction::parse(destination, live, has_document_path);
+                clickable = action.is_some();
+                self.links.push(links::Link {
+                    range,
+                    destination: destination.to_owned().into(),
+                    action,
+                });
+            }
+        }
+        if live || clickable {
             self.targets.push(Target {
                 text: start..self.text.len(),
                 source: span.byte_range.clone(),
                 task: None,
-                link: link.map(str::to_owned),
+                link: clickable,
             });
         }
+    }
+
+    fn append_to(
+        &mut self,
+        body: Div,
+        id: impl Into<gpui::ElementId>,
+        interaction: &Interaction,
+    ) -> Div {
+        let text = Self {
+            text: std::mem::take(&mut self.text),
+            highlights: std::mem::take(&mut self.highlights),
+            code_ranges: std::mem::take(&mut self.code_ranges),
+            scripts: std::mem::take(&mut self.scripts),
+            trailing_separator: std::mem::take(&mut self.trailing_separator),
+            has_explicit_break: std::mem::take(&mut self.has_explicit_break),
+            targets: std::mem::take(&mut self.targets),
+            links: std::mem::take(&mut self.links),
+            theme: self.theme,
+            strikethrough_thickness: self.strikethrough_thickness,
+            ..Self::new(self.theme, interaction.rem_size)
+        };
+        body.when(
+            !text.text.trim().is_empty() || !text.targets.is_empty() || text.has_explicit_break,
+            |body| body.child(text.interactive(id, interaction)),
+        )
     }
 
     fn interactive(
@@ -850,7 +913,7 @@ impl Inline {
                 let end = range.end.min(len);
                 (range.start < end).then(|| (range.start..end, MONOSPACE.into()))
             }));
-        if self.targets.is_empty() && self.scripts.is_empty() {
+        if self.targets.is_empty() && self.scripts.is_empty() && self.links.is_empty() {
             return text.into_any_element();
         }
         let layout = text.layout().clone();
@@ -886,6 +949,14 @@ impl Inline {
                     .absolute()
                     .inset_0(),
                 )
+            })
+            .when(!self.links.is_empty(), |text| {
+                text.child(links::overlay(
+                    layout.clone(),
+                    self.links,
+                    self.theme,
+                    interaction.clone(),
+                ))
             });
         #[cfg(test)]
         let text = text.child(probe);
@@ -896,6 +967,9 @@ impl Inline {
                 if target.task.is_some() {
                     checkbox_bounds(&layout, target.text.start, window)
                         .is_some_and(|bounds| bounds.contains(&position))
+                } else if target.link {
+                    // The link overlay uses the bounds of the shaped and aligned text.
+                    false
                 } else {
                     index.is_some_and(|index| target.text.contains(&index))
                 }
@@ -908,17 +982,6 @@ impl Inline {
                 }
                 if target.task.is_some() {
                     source.toggle_task(interaction.revision, target.source.clone(), window, cx);
-                } else if let Some(link) = &target.link {
-                    if let Some(fragment) = link.strip_prefix('#') {
-                        if let Ok(name) =
-                            percent_encoding::percent_decode_str(fragment).decode_utf8()
-                            && let Some(line) = source.document().ast().anchor_line(&name)
-                        {
-                            cx.emit(NavigateToLine(line));
-                        }
-                    } else {
-                        cx.open_url(link);
-                    }
                 } else {
                     let relative = if target.text.len() == target.source.len() {
                         index.unwrap_or(target.text.start) - target.text.start
@@ -931,6 +994,33 @@ impl Inline {
             });
         })
         .into_any_element()
+    }
+}
+
+impl Interaction {
+    fn follow_link(&self, link: &LinkAction, cx: &mut App) {
+        self.editor.update(cx, |source, cx| {
+            if source.document().revision() != self.revision {
+                return;
+            }
+            match link {
+                LinkAction::Anchor(name) => {
+                    if let Some(line) = source.document().ast().anchor_line(name) {
+                        cx.emit(NavigateToLine(line));
+                    }
+                }
+                LinkAction::External(url) => cx.open_url(url),
+                LinkAction::Local { path, fragment } => {
+                    if let Some(base) = source.document().path().and_then(Path::parent) {
+                        cx.emit(OpenMarkdownLink {
+                            path: base.join(path),
+                            fragment: fragment.clone(),
+                        });
+                    }
+                }
+            }
+            cx.stop_propagation();
+        });
     }
 }
 

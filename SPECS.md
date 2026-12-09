@@ -152,6 +152,10 @@ The **Visual Editing** status control is labeled **Édition visuelle** in French
 
 Reader, Split, and Visual Editing center the rendered content in a column up to 60 rem wide, including side padding. The **Full width** status-bar control lets the column fill the available pane.
 
+Rendered headings have six distinct sizes, with an italic sixth level. Render each level of a nested block quote with its own inset and left border. Display Markdown images in source order at their natural size, constrained to the reading column and preserving the aspect ratio. Show the optional image title on hover and the alternative text when the image cannot be loaded.
+
+Hovering over rendered link text shows its resolved destination, including for links defined by reference. Use the pointing-hand cursor over links that can be followed in the current mode. In Reader and Split, resolve relative Markdown links against the source document’s directory. Open or select the linked file in MDen and navigate to its anchor if a fragment is present. In Visual Editing, links to other documents and external sites allow editing the source, while anchors in the current document remain navigable.
+
 Animate vertical mouse-wheel notches in the document views, the folder panel, and the document outline with a short ease-out. Accumulate repeated notches in the same direction and respond to reversals immediately. Apply precise trackpad and touch scroll deltas directly, and apply wheel notches directly when the system's reduced-motion preference is enabled.
 
 ### 5.2 Workspace Chrome

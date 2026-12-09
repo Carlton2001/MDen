@@ -41,6 +41,10 @@ pub(crate) enum ImageError {
 }
 pub(crate) struct FilesDropped(pub Vec<PathBuf>);
 pub(crate) struct NavigateToLine(pub usize);
+pub(crate) struct OpenMarkdownLink {
+    pub path: PathBuf,
+    pub fragment: Option<String>,
+}
 
 pub(crate) struct SourceEditor {
     document: Document,
@@ -1091,6 +1095,7 @@ impl EventEmitter<SourceScrolled> for SourceEditor {}
 impl EventEmitter<ImageError> for SourceEditor {}
 impl EventEmitter<FilesDropped> for SourceEditor {}
 impl EventEmitter<NavigateToLine> for SourceEditor {}
+impl EventEmitter<OpenMarkdownLink> for SourceEditor {}
 
 impl Focusable for SourceEditor {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {

@@ -22,7 +22,9 @@ use crate::{
     icons::Icon,
     scroll::{self, BlockAnchor, ScrollStrip},
     scrollbar::LIST_ROW_HINT,
-    source::{FilesDropped, ImageError, NavigateToLine, SourceEditor, SourceScrolled},
+    source::{
+        FilesDropped, ImageError, NavigateToLine, OpenMarkdownLink, SourceEditor, SourceScrolled,
+    },
     syntax::Syntax,
     theme::{Palette, Themes},
 };
@@ -134,7 +136,7 @@ struct Tab {
     pending_reader: Option<BlockAnchor>,
     disk: Option<disk::ExternalChange>,
     auto_save_task: Option<Task<()>>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl Tab {
@@ -229,6 +231,15 @@ impl Tab {
                 }
             },
         );
+        let markdown_links = cx.subscribe_in(
+            &editor,
+            window,
+            |workspace, editor, event: &OpenMarkdownLink, window, cx| {
+                if workspace.active().id() == editor.entity_id() {
+                    workspace.open_markdown_link(event, window, cx);
+                }
+            },
+        );
         Self {
             editor,
             welcome,
@@ -238,7 +249,14 @@ impl Tab {
             pending_reader: None,
             disk: None,
             auto_save_task: None,
-            _subscriptions: [observer, source_scroll, images, files, navigation],
+            _subscriptions: [
+                observer,
+                source_scroll,
+                images,
+                files,
+                navigation,
+                markdown_links,
+            ],
         }
     }
 
@@ -960,6 +978,33 @@ impl Workspace {
 
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.open_paths(std::slice::from_ref(&path), window, cx);
+    }
+
+    fn open_markdown_link(
+        &mut self,
+        link: &OpenMarkdownLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.open_file(link.path.clone(), window, cx) {
+            self.show_error(
+                Message::OpenFailed,
+                format!("{} · {error}", link.path.display()),
+                cx,
+            );
+            return;
+        }
+        if let Some(fragment) = &link.fragment
+            && let Some(line) = self
+                .active()
+                .editor
+                .read(cx)
+                .document()
+                .ast()
+                .anchor_line(fragment)
+        {
+            self.go_to_document_line(line, window, cx);
+        }
     }
 
     fn open_folder_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {

@@ -11,20 +11,25 @@ use mden_core::{
 use pulldown_cmark::Alignment;
 
 use super::image_resource;
+use crate::{icons::attach_tooltip, theme::Palette};
 
 #[derive(IntoElement)]
-pub(super) struct HtmlImage {
+pub(super) struct ReaderImage {
     choices: Vec<Resource>,
     alt: String,
     alignment: Alignment,
     width: Option<DefiniteLength>,
+    title: Option<String>,
+    id: usize,
+    theme: Palette,
 }
 
-impl HtmlImage {
+impl ReaderImage {
     pub(super) fn from_block(
         block: &BlockNode,
         path: Option<&Path>,
         scheme: ColorScheme,
+        theme: Palette,
     ) -> Option<Self> {
         let image = SourceImage::from_block(block)?;
         let choices: Vec<_> = image
@@ -44,11 +49,32 @@ impl HtmlImage {
             alt: image.alt,
             alignment: image.alignment,
             width,
+            title: None,
+            id: 0,
+            theme,
         })
+    }
+
+    pub(super) fn markdown(
+        id: usize,
+        location: Option<Resource>,
+        alt: String,
+        title: String,
+        theme: Palette,
+    ) -> Self {
+        Self {
+            choices: location.into_iter().collect(),
+            alt,
+            alignment: Alignment::None,
+            width: None,
+            title: (!title.is_empty()).then_some(title),
+            id,
+            theme,
+        }
     }
 }
 
-impl RenderOnce for HtmlImage {
+impl RenderOnce for ReaderImage {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let row = div()
             .w_full()
@@ -62,22 +88,29 @@ impl RenderOnce for HtmlImage {
             match window.use_asset::<gpui::ImgResourceLoader>(resource, cx) {
                 Some(Ok(image)) => {
                     let dimensions = image.size(0);
-                    return row.child(
-                        div()
-                            .relative()
-                            .w(self
-                                .width
-                                .unwrap_or_else(|| px(dimensions.width.0 as f32).into()))
-                            .max_w_full()
-                            .aspect_ratio(dimensions.width.0 as f32 / dimensions.height.0 as f32)
-                            .child(img(image).absolute().inset_0().size_full()),
-                    );
+                    let frame = div()
+                        .id(("image", self.id))
+                        .relative()
+                        .w(self
+                            .width
+                            .unwrap_or_else(|| px(dimensions.width.0 as f32).into()))
+                        .max_w_full()
+                        .flex_shrink_0()
+                        .aspect_ratio(dimensions.width.0 as f32 / dimensions.height.0 as f32)
+                        .child(img(image).absolute().inset_0().size_full());
+                    return row.child(frame.when_some(self.title, |frame, title| {
+                        attach_tooltip(frame, gpui::SharedString::from(title), self.theme)
+                    }));
                 }
                 Some(Err(_)) => continue,
                 None => return row,
             }
         }
-        row.child(self.alt)
+        row.child(
+            div()
+                .text_color(gpui::rgb(self.theme.muted))
+                .child(self.alt),
+        )
     }
 }
 
@@ -88,11 +121,12 @@ mod tests {
 
     use super::*;
 
-    fn parse(source: &str) -> Option<HtmlImage> {
+    fn parse(source: &str) -> Option<ReaderImage> {
         let document = Document::new(source, Some(PathBuf::from("project/README.md")));
         let block = document.ast().blocks.first()?;
         assert_eq!(block.kind, BlockKind::HtmlBlock);
-        HtmlImage::from_block(block, document.path(), ColorScheme::Dark)
+        let themes = crate::theme::Themes::load().unwrap();
+        ReaderImage::from_block(block, document.path(), ColorScheme::Dark, themes.dark)
     }
 
     #[test]
