@@ -20,8 +20,11 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 unicode-segmentation = "1"
 
+# Line tables keep file and line in backtraces; full debug information makes
+# links slower and the target folder over twice as large.
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.release]
 lto = "thin"
