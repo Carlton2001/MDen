@@ -20,6 +20,19 @@ pub(super) fn remember_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
     paths.truncate(RECENT_PATH_LIMIT);
 }
 
+fn compact_path(path: &str) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    let parts = path.graphemes(true).collect::<Vec<_>>();
+    if parts.len() <= 42 {
+        return path.to_owned();
+    }
+    format!(
+        "{}…{}",
+        parts[..10].concat(),
+        parts[parts.len() - 31..].concat()
+    )
+}
+
 fn check_recent_path(path: &Path, folder: bool) -> io::Result<()> {
     let metadata = fs::metadata(path)?;
     if folder {
@@ -97,7 +110,28 @@ impl Workspace {
         let i18n = I18n::get(cx);
         let folder_name = self.folder.as_deref().map(navigation_path_name);
         let action = |id, label, primary| {
-            button(id, i18n.text(label), primary, theme)
+            let (icon, shortcut) = match id {
+                "open-file" => (Some(Icon::FileText), Some("Ctrl+O")),
+                "open-workspace" => (Some(Icon::FolderOpen), Some("Ctrl+Shift+O")),
+                "create-file" => (Some(Icon::Plus), None),
+                _ => (None, None),
+            };
+            let content = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .when_some(icon, |row, icon| {
+                    row.child(icon.render(if primary {
+                        theme.accent
+                    } else {
+                        theme.foreground
+                    }))
+                })
+                .child(i18n.text(label))
+                .when_some(shortcut, |row, key| {
+                    row.child(div().text_xs().text_color(rgb(theme.muted)).child(key))
+                });
+            button(id, content, primary, theme)
                 .role(Role::Button)
                 .tab_index(0)
                 .focus_visible(move |style| style.bg(rgb(theme.raised)))
@@ -112,7 +146,7 @@ impl Workspace {
                 .gap_2()
                 .p_4()
                 .text_center()
-                .child(Icon::Mden.sized(theme.foreground, rems(4.)))
+                .child(Icon::Mden.sized(theme.foreground, rems(5.)))
                 .child(
                     div().text_xl().font_weight(FontWeight::MEDIUM).child(
                         folder_name
@@ -145,7 +179,7 @@ impl Workspace {
                         .flex_wrap()
                         .justify_center()
                         .gap_1()
-                        .mt_2()
+                        .mt_4()
                         .text_sm()
                         .child(action("open-file", Message::OpenMarkdown, true).on_click(
                             cx.listener(|this, _, window, cx| {
@@ -173,9 +207,9 @@ impl Workspace {
                                 .flex()
                                 .flex_col()
                                 .w_full()
-                                .max_w(rems(34.))
-                                .mt_4()
-                                .gap_4()
+                                .max_w(rems(42.))
+                                .mt_6()
+                                .gap_6()
                                 .text_left()
                                 .when(!self.recent_files.is_empty(), |lists| {
                                     lists.child(self.recent_paths(false, cx))
@@ -278,7 +312,7 @@ impl Workspace {
                             .truncate()
                             .text_xs()
                             .text_color(rgb(theme.muted))
-                            .child(status.unwrap_or_else(|| display.clone().into())),
+                            .child(status.unwrap_or_else(|| compact_path(&display).into())),
                     );
                 div()
                     .id(("recent-path", index))

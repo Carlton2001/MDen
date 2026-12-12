@@ -1619,7 +1619,7 @@ fn block_count(document: &Document) -> usize {
 
 fn button(
     id: &'static str,
-    text: SharedString,
+    text: impl IntoElement,
     selected: bool,
     theme: Palette,
 ) -> Stateful<gpui::Div> {
