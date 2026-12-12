@@ -6,7 +6,7 @@ use std::{
 
 use gpui::{Context, FontWeight, Role, SharedString, Window, div, prelude::*, rems, rgb};
 
-use super::{Workspace, button};
+use super::{Workspace, button, panels::navigation_path_name};
 use crate::{
     i18n::{I18n, Message},
     icons::{Icon, attach_tooltip},
@@ -74,7 +74,7 @@ impl Workspace {
         self.recent_check = None;
         let result = check_recent_path(path, folder).and_then(|()| {
             if folder {
-                self.open_folder_path(path.to_owned(), cx);
+                self.open_folder_path(path.to_owned(), window, cx);
                 Ok(())
             } else {
                 self.open_file(path.to_owned(), window, cx)
@@ -95,6 +95,7 @@ impl Workspace {
     pub(super) fn welcome_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
+        let folder_name = self.folder.as_deref().map(navigation_path_name);
         let action = |id, label, primary| {
             button(id, i18n.text(label), primary, theme)
                 .role(Role::Button)
@@ -113,22 +114,30 @@ impl Workspace {
                 .text_center()
                 .child(Icon::Mden.sized(theme.foreground, rems(4.)))
                 .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(i18n.text(if self.home_open {
-                            Message::OpenOrCreate
-                        } else if self.tabs.len() == 1 {
-                            Message::NoDocument
-                        } else {
-                            Message::NewTab
-                        })),
+                    div().text_xl().font_weight(FontWeight::MEDIUM).child(
+                        folder_name
+                            .as_deref()
+                            .map(SharedString::from)
+                            .unwrap_or_else(|| {
+                                i18n.text(if self.home_open {
+                                    Message::OpenOrCreate
+                                } else if self.tabs.len() == 1 {
+                                    Message::NoDocument
+                                } else {
+                                    Message::NewTab
+                                })
+                            }),
+                    ),
                 )
                 .child(
                     div()
                         .text_sm()
                         .text_color(rgb(theme.muted))
-                        .child(i18n.text(Message::DropFilesOrFolder)),
+                        .child(i18n.text(if folder_name.is_some() && self.sidebar_open {
+                            Message::ChooseFileInFolder
+                        } else {
+                            Message::DropFilesOrFolder
+                        })),
                 )
                 .child(
                     div()

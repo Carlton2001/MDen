@@ -180,7 +180,11 @@ fn folder_changes_update_the_panel_and_open_quick_picker() -> Result<(), Box<dyn
                                 let expected = Path::new(expected);
                                 workspace.sidebar_open
                                     && workspace.active().welcome
-                                    && workspace.index.md_paths().eq([expected])
+                                    && workspace.folder_rows.len() == 1
+                                    && workspace.folder_rows[0].entry.is_directory()
+                                    && Some(
+                                        workspace.folder_rows[0].entry.path(&workspace.index.paths),
+                                    ) == expected.parent()
                                     && workspace.picker == Some(Picker::Files)
                                     && workspace
                                         .matches
@@ -243,8 +247,8 @@ fn new_tabs_restore_the_welcome_page_and_open_recent_paths()
         let _ = handle.update(cx, move |workspace, window, cx| {
             workspace.enable_session(session_path.clone(), None, window, cx);
             workspace.open_path(first.clone(), window, cx);
-            if workspace.folder.is_some() || workspace.sidebar_open {
-                *finished.borrow_mut() = Err("opening a file selected its parent folder or showed the panel".to_owned());
+            if workspace.folder.as_ref() != Some(&base) || workspace.project_folder.is_some() || workspace.sidebar_open {
+                *finished.borrow_mut() = Err("opening a file did not select its parent without opening a project or showing the panel".to_owned());
                 cx.quit();
                 return;
             }
@@ -3061,7 +3065,7 @@ fn the_folder_and_outline_dividers_resize_independently() -> Result<(), Box<dyn 
 
     let directory = tempfile::tempdir()?;
     let folder_path = directory.path().to_owned();
-    let subfolder = folder_path.join("a-directory-with-a-long-name");
+    let subfolder = folder_path.join("a-directory-with-a-long-name-for-navigation");
     fs::create_dir(&subfolder)?;
     fs::write(subfolder.join("very descriptive note.md"), "# Note")?;
     let index = Rc::new(FileIndex::scan(&folder_path)?);
@@ -3086,7 +3090,7 @@ fn the_folder_and_outline_dividers_resize_independently() -> Result<(), Box<dyn 
                         cx,
                     );
                     workspace.sidebar_open = false;
-                    workspace.index = index;
+                    workspace.replace_file_index(index);
                     workspace
                 })
             },
@@ -3142,7 +3146,7 @@ fn the_folder_and_outline_dividers_resize_independently() -> Result<(), Box<dyn 
                         fit_at(point(resized.left(), resized.center().y), window, cx);
                         let fitted_folder = root.read(cx).folder_width;
                         if fitted_folder <= folder_width {
-                            *finished.borrow_mut() = Err("the folder divider did not fit the relative path");
+                            *finished.borrow_mut() = Err("the folder divider did not fit the visible folder name");
                             cx.quit();
                             return;
                         }
@@ -3223,7 +3227,7 @@ fn the_navigation_wheel_animates_only_the_hovered_panel() -> Result<(), Box<dyn 
                         window,
                         cx,
                     );
-                    workspace.index = index;
+                    workspace.replace_file_index(index);
                     workspace.outline_open = true;
                     workspace
                 })
@@ -3321,6 +3325,192 @@ fn the_navigation_wheel_animates_only_the_hovered_panel() -> Result<(), Box<dyn 
 
 #[test]
 #[ignore = "requires a native display server"]
+fn folder_context_follows_explicit_opening_and_tab_selection()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let root = dunce::canonicalize(directory.path())?;
+    let project = root.join("project");
+    let other = root.join("other");
+    fs::create_dir_all(project.join("docs"))?;
+    fs::create_dir(&other)?;
+    let note = project.join("docs/note.md");
+    let standalone = other.join("standalone.md");
+    fs::write(&note, "# Project")?;
+    fs::write(&standalone, "# Standalone")?;
+    let index = Rc::new(FileIndex::scan(&project)?);
+    let standalone_index = Rc::new(FileIndex::scan(&other)?);
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not open")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let initial_folder = project.clone();
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(None, Some(initial_folder), themes, None, window, cx))
+        }) else {
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let workspace = cx.entity();
+            after_draw(window, move |window, cx| {
+                *finished.borrow_mut() = workspace.update(cx, |workspace, cx| {
+                    workspace.replace_file_index(index);
+                    workspace.expanded_folders.insert("docs".into());
+                    workspace.update_folder_rows();
+                    workspace.open_path(note.clone(), window, cx);
+                    workspace.open_path(standalone.clone(), window, cx);
+                    if workspace.folder.as_ref() != Some(&other)
+                        || workspace.project_folder.as_ref() != Some(&project)
+                        || workspace.showing_welcome()
+                    {
+                        return Err(
+                            "a standalone file did not show its parent while keeping the project",
+                        );
+                    }
+                    workspace.replace_file_index(standalone_index);
+                    workspace.show_quick_open(window, cx);
+                    if workspace.picker != Some(Picker::Files) || workspace.matches != [0] {
+                        return Err("Quick Open did not search the standalone file's parent");
+                    }
+                    workspace.picker = None;
+                    workspace.select_tab(0, window, cx);
+                    if workspace.folder.as_ref() != Some(&project)
+                        || workspace.folder_rows.len() != 2
+                    {
+                        return Err(
+                            "returning to the project tab did not restore the expanded tree",
+                        );
+                    }
+                    workspace.open_path(other.clone(), window, cx);
+                    if !workspace.showing_welcome()
+                        || workspace.folder.as_ref() != Some(&other)
+                        || workspace.tabs.len() != 2
+                        || !workspace.sidebar_open
+                    {
+                        return Err("opening an unrelated folder did not show its welcome page");
+                    }
+                    workspace.select_tab(1, window, cx);
+                    workspace.open_path(other, window, cx);
+                    if workspace.showing_welcome()
+                        || workspace.folder != workspace.project_folder
+                        || workspace.active().editor.read(cx).document().path()
+                            != Some(standalone.as_path())
+                    {
+                        return Err("opening a file's own folder hid the document");
+                    }
+                    Ok(())
+                });
+                cx.quit();
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_folder_tree_reveals_a_file_below_the_viewport() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let folder = dunce::canonicalize(directory.path())?;
+    let nested = folder.join("docs/guides");
+    fs::create_dir_all(&nested)?;
+    fs::write(folder.join("README.md"), "# Project")?;
+    for row in 0..100 {
+        fs::write(nested.join(format!("note-{row:03}.md")), "# Note")?;
+    }
+    let target = nested.join("target.md");
+    fs::write(&target, "# Target")?;
+    let index = Rc::new(FileIndex::scan(&folder)?);
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                let mut workspace = Workspace::new(None, Some(folder), themes, None, window, cx);
+                workspace.replace_file_index(index);
+                workspace
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.open_path(target.clone(), window, cx);
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                let workspace = root.read(cx);
+                let scroll = workspace.files_scroll.0.borrow().base_handle.clone();
+                let viewport = scroll.bounds();
+                let bar = BAR_HEIGHT.to_pixels(window.rem_size());
+                let frame = WindowFrame::new(window).content_bounds(window);
+                let branch = point(viewport.center().x, viewport.top() + bar / 3.);
+                if workspace.folder_rows.len() != 2 || scroll.offset().y != Pixels::ZERO {
+                    *finished.borrow_mut() = Err("opening a file expanded or scrolled the tree");
+                    cx.quit();
+                    return;
+                }
+                click_at(branch, MouseButton::Left, window, cx);
+                if root.read(cx).folder_rows.len() != 3 {
+                    *finished.borrow_mut() = Err("clicking a folder did not open only that branch");
+                    cx.quit();
+                    return;
+                }
+                click_at(branch, MouseButton::Left, window, cx);
+                if root.read(cx).folder_rows.len() != 2 {
+                    *finished.borrow_mut() = Err("clicking the folder again did not collapse it");
+                    cx.quit();
+                    return;
+                }
+                click_at(
+                    point(viewport.right() - bar * 2.5, frame.top() + bar * 1.5),
+                    MouseButton::Left,
+                    window,
+                    cx,
+                );
+                after_draw(window, move |_, cx| {
+                    *finished.borrow_mut() = (|| {
+                        let workspace = root.read(cx);
+                        let count = workspace.folder_rows.len();
+                        let row = workspace
+                            .folder_rows
+                            .iter()
+                            .position(|row| {
+                                workspace
+                                    .folder
+                                    .as_ref()
+                                    .unwrap()
+                                    .join(row.entry.path(&workspace.index.paths))
+                                    == target
+                            })
+                            .ok_or("the reveal button did not open the file's parent folders")?;
+                        let sizing = workspace
+                            .files_scroll
+                            .0
+                            .borrow()
+                            .last_item_size
+                            .ok_or("the folder tree was not drawn")?;
+                        let row_height = sizing.contents.height / count as f32;
+                        let top = scroll.offset().y + row_height * row;
+                        if scroll.offset().y >= Pixels::ZERO
+                            || top < Pixels::ZERO
+                            || top + row_height > scroll.bounds().size.height + px(1.)
+                        {
+                            return Err("the reveal button did not scroll the file row into view");
+                        }
+                        Ok(())
+                    })();
+                    cx.quit();
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn the_folder_scrollbar_reaches_and_opens_the_last_file() -> Result<(), Box<dyn std::error::Error>>
 {
     let directory = tempfile::tempdir()?;
@@ -3339,7 +3529,7 @@ fn the_folder_scrollbar_reaches_and_opens_the_last_file() -> Result<(), Box<dyn 
         let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
             cx.new(move |cx| {
                 let mut workspace = Workspace::new(None, Some(folder), themes, None, window, cx);
-                workspace.index = index;
+                workspace.replace_file_index(index);
                 workspace
             })
         }) else {
@@ -3424,7 +3614,7 @@ fn clipped_folder_and_outline_labels_show_tooltips() -> Result<(), Box<dyn std::
                 );
                 let mut workspace =
                     Workspace::new(Some(document), Some(folder), themes, None, window, cx);
-                workspace.index = index;
+                workspace.replace_file_index(index);
                 workspace.outline_open = true;
                 workspace.folder_width = split::MIN_NAVIGATION_WIDTH;
                 workspace.outline_width = split::MIN_NAVIGATION_WIDTH;

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -17,7 +17,7 @@ use mden_core::Document;
 use crate::{
     assets,
     dimensions::{BAR_HEIGHT, LIST_OVERDRAW, RULE_WIDTH},
-    files::FileIndex,
+    files::{FileIndex, FolderRow},
     i18n::{FluentArgs, I18n, Message},
     icons::Icon,
     scroll::{self, BlockAnchor, ScrollStrip},
@@ -373,6 +373,12 @@ impl Notice {
     }
 }
 
+struct ProjectTree {
+    index: Rc<FileIndex>,
+    expanded: HashSet<PathBuf>,
+    scroll: UniformListScrollHandle,
+}
+
 pub struct Workspace {
     tabs: Vec<Tab>,
     selected: usize,
@@ -418,10 +424,14 @@ pub struct Workspace {
     sidebar_open: bool,
     folder_width: f32,
     files_scroll: UniformListScrollHandle,
+    expanded_folders: HashSet<PathBuf>,
+    folder_rows: Rc<[FolderRow]>,
     outline_open: bool,
     outline_width: f32,
     outline_scroll: UniformListScrollHandle,
     folder: Option<PathBuf>,
+    project_folder: Option<PathBuf>,
+    project_tree: Option<ProjectTree>,
     scan_ticket: u64,
     scanning: bool,
     scan_again: bool,
@@ -534,10 +544,14 @@ impl Workspace {
             sidebar_open: show_folder,
             folder_width: split::DEFAULT_NAVIGATION_WIDTH,
             files_scroll: UniformListScrollHandle::new(),
+            expanded_folders: HashSet::new(),
+            folder_rows: Rc::default(),
             outline_open: false,
             outline_width: split::DEFAULT_NAVIGATION_WIDTH,
             outline_scroll: UniformListScrollHandle::new(),
             folder: None,
+            project_folder: None,
+            project_tree: None,
             scan_ticket: 0,
             scanning: false,
             scan_again: false,
@@ -552,9 +566,12 @@ impl Workspace {
             _query_observer: query_observer,
             _activation_observer: activation_observer,
         };
-        match folder {
-            Some(folder) => workspace.set_folder(folder, cx),
-            None => workspace.update_watch(cx),
+        if let Some(folder) = folder {
+            workspace.set_project_folder(folder);
+        }
+        workspace.sync_folder(cx);
+        if workspace.folder.is_none() {
+            workspace.update_watch(cx);
         }
         workspace
     }
@@ -565,6 +582,17 @@ impl Workspace {
 
     fn showing_welcome(&self) -> bool {
         self.home_open || self.active().welcome
+    }
+
+    fn document_folder<'a>(&'a self, cx: &'a App) -> Option<&'a Path> {
+        let project = self.project_folder.as_deref();
+        if !self.showing_welcome()
+            && let Some(file) = self.active().editor.read(cx).document().path()
+            && project.is_none_or(|root| !file.starts_with(root))
+        {
+            return file.parent();
+        }
+        project
     }
 
     fn toggle_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -592,6 +620,7 @@ impl Workspace {
     }
 
     fn focus_panel_at(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_folder(cx);
         self.settings_open = false;
         self.settings_selection = None;
         if self.showing_welcome() {
@@ -961,7 +990,7 @@ impl Workspace {
         let mut failed = None;
         for path in paths {
             if path.is_dir() {
-                self.open_folder_path(path.clone(), cx);
+                self.open_folder_path(path.clone(), window, cx);
             } else if let Err(error) = self.open_file(path.clone(), window, cx) {
                 failed = Some((path, error));
             }
@@ -1006,15 +1035,34 @@ impl Workspace {
         }
     }
 
-    fn open_folder_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.set_folder(path, cx);
-        if let Some(folder) = &self.folder {
+    fn open_folder_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_project_folder(path);
+        let already_showing = self.folder == self.project_folder;
+        if let Some(folder) = &self.project_folder {
             self.recent_errors.remove(&(true, folder.clone()));
             welcome::remember_path(&mut self.recent_folders, folder.clone());
         }
         self.sidebar_open = true;
         if self.showing_welcome() {
-            self.refresh_recent_paths(cx);
+            self.focus_panel(window, cx);
+        } else if self
+            .active()
+            .editor
+            .read(cx)
+            .document()
+            .path()
+            .is_some_and(|file| {
+                self.project_folder
+                    .as_ref()
+                    .is_some_and(|folder| file.starts_with(folder))
+            })
+        {
+            self.sync_folder(cx);
+        } else {
+            self.toggle_home(window, cx);
+        }
+        if already_showing {
+            self.refresh_folder(cx);
         }
         cx.notify();
     }
@@ -1045,21 +1093,47 @@ impl Workspace {
         Ok(())
     }
 
-    fn set_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn set_project_folder(&mut self, path: PathBuf) {
         let path = dunce::canonicalize(&path).unwrap_or(path);
-        if self.folder.as_ref() != Some(&path) {
-            self.index = Rc::default();
-            self.files_scroll = UniformListScrollHandle::new();
-            self.folder = Some(path);
-            self.scan_ticket += 1;
-            self.scanning = false;
-            self.scan_again = false;
-            self.configure_editor_completion(cx);
-            if self.picker == Some(Picker::Files) {
-                self.update_matches(cx);
-            }
-            self.update_watch(cx);
+        if self.project_folder.as_ref() != Some(&path) {
+            self.project_tree = None;
+            self.project_folder = Some(path);
         }
+    }
+
+    fn sync_folder(&mut self, cx: &mut Context<Self>) {
+        let folder = self.document_folder(cx).map(Path::to_owned);
+        if self.folder == folder {
+            return;
+        }
+        let index = std::mem::take(&mut self.index);
+        let expanded = std::mem::take(&mut self.expanded_folders);
+        let scroll = std::mem::replace(&mut self.files_scroll, UniformListScrollHandle::new());
+        if self.project_folder.is_some() && self.folder == self.project_folder {
+            self.project_tree = Some(ProjectTree {
+                index,
+                expanded,
+                scroll,
+            });
+        }
+        if folder.is_some()
+            && folder == self.project_folder
+            && let Some(tree) = self.project_tree.take()
+        {
+            self.index = tree.index;
+            self.expanded_folders = tree.expanded;
+            self.files_scroll = tree.scroll;
+        }
+        self.folder = folder;
+        self.update_folder_rows();
+        self.scan_ticket += 1;
+        self.scanning = false;
+        self.scan_again = false;
+        self.configure_editor_completion(cx);
+        if self.picker == Some(Picker::Files) {
+            self.update_matches(cx);
+        }
+        self.update_watch(cx);
         self.refresh_folder(cx);
     }
 
@@ -1092,7 +1166,7 @@ impl Workspace {
                 workspace.scanning = false;
                 match scanned {
                     Ok(index) if workspace.index.paths != index.paths => {
-                        workspace.index = Rc::new(index);
+                        workspace.replace_file_index(Rc::new(index));
                         workspace.configure_editor_completion(cx);
                         if workspace.picker == Some(Picker::Files) {
                             workspace.update_matches(cx);
@@ -1108,6 +1182,16 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    fn replace_file_index(&mut self, index: Rc<FileIndex>) {
+        self.expanded_folders.retain(|path| index.has_folder(path));
+        self.index = index;
+        self.update_folder_rows();
+    }
+
+    fn update_folder_rows(&mut self) {
+        self.folder_rows = self.index.folder_rows(&self.expanded_folders).into();
     }
 
     fn save(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1250,6 +1334,9 @@ impl Workspace {
             cx.notify();
         });
         if previous_path.as_ref() != Some(&path) {
+            if index == self.selected {
+                self.sync_folder(cx);
+            }
             self.update_watch(cx);
             if self
                 .folder

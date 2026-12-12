@@ -330,7 +330,7 @@ impl Workspace {
             .map(SavedPath::to_path_buf)
             .filter(|path| path.is_dir())
         {
-            self.set_folder(folder, cx);
+            self.set_project_folder(folder);
         }
 
         let mut tabs = Vec::new();
@@ -453,7 +453,7 @@ impl Workspace {
             split_ratio: self.split_ratio,
             split_reversed: self.split_reversed,
             show_word_count: self.show_word_count,
-            folder: self.folder.as_deref().map(SavedPath::from),
+            folder: self.project_folder.as_deref().map(SavedPath::from),
             legacy_sidebar: None,
             sidebar_open: self.sidebar_open,
             folder_width: self.folder_width,

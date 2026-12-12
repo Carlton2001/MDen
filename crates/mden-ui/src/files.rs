@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet, hash_map::Entry},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -6,7 +7,32 @@ use std::{
 #[derive(Default)]
 pub(crate) struct FileIndex {
     pub paths: Vec<PathBuf>,
-    md_indices: Vec<usize>,
+    folders: HashMap<PathBuf, Vec<FolderEntry>>,
+}
+
+#[derive(Clone)]
+pub(crate) enum FolderEntry {
+    Directory(PathBuf),
+    File(usize),
+}
+
+impl FolderEntry {
+    pub fn path<'a>(&'a self, paths: &'a [PathBuf]) -> &'a Path {
+        match self {
+            Self::Directory(path) => path,
+            Self::File(index) => &paths[*index],
+        }
+    }
+
+    pub fn is_directory(&self) -> bool {
+        matches!(self, Self::Directory(_))
+    }
+}
+
+pub(crate) struct FolderRow {
+    pub entry: FolderEntry,
+    pub depth: usize,
+    pub expanded: bool,
 }
 
 impl FileIndex {
@@ -32,26 +58,69 @@ impl FileIndex {
             }
         }
         paths.sort_unstable();
-        let md_indices = paths
-            .iter()
-            .enumerate()
-            .filter(|(_, path)| {
-                path.extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-            })
-            .map(|(index, _)| index)
-            .collect();
-        Ok(Self { paths, md_indices })
+        let mut folders = HashMap::<PathBuf, Vec<FolderEntry>>::new();
+        for (index, path) in paths.iter().enumerate() {
+            if !is_md(path) {
+                continue;
+            }
+            let mut entry = FolderEntry::File(index);
+            for parent in path.ancestors().skip(1) {
+                match folders.entry(parent.to_owned()) {
+                    Entry::Occupied(mut children) => {
+                        children.get_mut().push(entry);
+                        break;
+                    }
+                    Entry::Vacant(slot) => {
+                        slot.insert(vec![entry]);
+                        entry = FolderEntry::Directory(parent.to_owned());
+                    }
+                }
+            }
+        }
+        for children in folders.values_mut() {
+            children.sort_by_key(|entry| !entry.is_directory());
+        }
+        Ok(Self { paths, folders })
     }
 
-    pub fn md_paths(&self) -> impl ExactSizeIterator<Item = &Path> {
-        self.md_indices
-            .iter()
-            .map(|&index| self.paths[index].as_path())
+    pub fn folder_rows(&self, expanded: &HashSet<PathBuf>) -> Vec<FolderRow> {
+        let Some(root) = self.folders.get(Path::new("")) else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        let mut stack = vec![root.iter()];
+        while let Some(children) = stack.last_mut() {
+            let Some(entry) = children.next() else {
+                stack.pop();
+                continue;
+            };
+            let children = match entry {
+                FolderEntry::Directory(path) if expanded.contains(path) => {
+                    Some(self.folders[path].iter())
+                }
+                _ => None,
+            };
+            rows.push(FolderRow {
+                entry: entry.clone(),
+                depth: stack.len() - 1,
+                expanded: children.is_some(),
+            });
+            stack.extend(children);
+        }
+        rows
     }
 
-    pub fn md_path_at(&self, index: usize) -> &Path {
-        &self.paths[self.md_indices[index]]
+    pub fn has_folder(&self, path: &Path) -> bool {
+        self.folders.contains_key(path)
+    }
+
+    pub fn folder_file(&self, path: &Path) -> Option<usize> {
+        if !is_md(path) {
+            return None;
+        }
+        self.paths
+            .binary_search_by(|indexed| indexed.as_path().cmp(path))
+            .ok()
     }
 
     pub fn may_change(&self, root: &Path, path: &Path, scanning: bool) -> bool {
@@ -111,6 +180,11 @@ impl FileIndex {
     }
 }
 
+fn is_md(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
 pub(crate) fn is_markdown(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -158,9 +232,53 @@ mod tests {
             index.paths[index.search("man/gde")[0]],
             Path::new("manual/User-Guide.MARKDOWN")
         );
+        assert!(index.folder_file(Path::new("guide.md")).is_some());
+        assert!(index.folder_file(Path::new("manual/setup.MD")).is_some());
+        assert!(
+            index
+                .folder_file(Path::new("manual/User-Guide.MARKDOWN"))
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn folder_tree_only_lists_md_ancestors_and_expanded_branches() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        fs::create_dir_all(root.join("manual/setup"))?;
+        fs::create_dir(root.join("picker-only"))?;
+        fs::write(root.join("a.md"), "intro")?;
+        fs::write(root.join("manual/start.md"), "intro")?;
+        fs::write(root.join("manual/setup/install.MD"), "setup")?;
+        fs::write(root.join("picker-only/guide.markdown"), "intro")?;
+        let index = FileIndex::scan(root)?;
+        let visible = |expanded: &HashSet<PathBuf>| {
+            index
+                .folder_rows(expanded)
+                .into_iter()
+                .map(|row| {
+                    (
+                        row.entry.path(&index.paths).to_owned(),
+                        row.depth,
+                        row.expanded,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            index.md_paths().collect::<Vec<_>>(),
-            [Path::new("guide.md"), Path::new("manual/setup.MD")]
+            visible(&HashSet::new()),
+            [("manual".into(), 0, false), ("a.md".into(), 0, false),]
+        );
+        assert_eq!(
+            visible(&HashSet::from(["manual".into(), "manual/setup".into()])),
+            [
+                ("manual".into(), 0, true),
+                ("manual/setup".into(), 1, true),
+                ("manual/setup/install.MD".into(), 2, false),
+                ("manual/start.md".into(), 1, false),
+                ("a.md".into(), 0, false),
+            ]
         );
         Ok(())
     }

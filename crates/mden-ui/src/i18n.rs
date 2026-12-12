@@ -63,6 +63,8 @@ messages! {
     Folder => "folder",
     OpenFolderTitle => "open-folder-title",
     ChangeFolder => "change-folder",
+    RevealActiveFile => "reveal-active-file",
+    ChooseFileInFolder => "choose-file-in-folder",
     HideFolderPanel => "hide-folder-panel",
     Outline => "outline",
     HideOutline => "hide-outline",

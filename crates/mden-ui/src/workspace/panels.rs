@@ -2,7 +2,7 @@ use std::{path::Path, rc::Rc};
 
 use gpui::{
     AnyElement, Context, Decorations, Div, EntityId, ExternalPaths, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, Pixels, Point, Rems, ScrollStrategy, SharedString, Stateful,
+    KeyDownEvent, MouseButton, Pixels, Point, Rems, Role, ScrollStrategy, SharedString, Stateful,
     TextRun, UniformList, UniformListScrollHandle, Window, canvas, div, prelude::*, rems, rgb,
     uniform_list,
 };
@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
-    files::fuzzy_score,
+    files::{FolderEntry, fuzzy_score},
     i18n::{FluentArgs, I18n, Message},
     icons::{ControlLabel, Icon, attach_tooltip},
     reader::{READING_COLUMN_WIDTH, reader},
@@ -34,7 +34,8 @@ const MAX_FOLDER_FRACTION: f32 = 0.45;
 const MAX_OUTLINE_FRACTION: f32 = 0.4;
 const MAX_OVERLAY_FRACTION: f32 = 0.85;
 const NAV_NAME_PADDING: Rems = rems(1.5);
-const FILE_ROW_PADDING: Rems = rems(1.5 + 0.5 + 0.9375);
+const FOLDER_CHEVRON_WIDTH: Rems = rems(0.75);
+const FOLDER_ROW_PADDING: Rems = rems(0.75 + 0.5 + 0.9375);
 const OUTLINE_RIGHT_PADDING: Rems = rems(0.5);
 
 fn navigation_list(
@@ -86,7 +87,7 @@ fn navigation_name() -> Div {
         .font_weight(FontWeight::SEMIBOLD)
 }
 
-fn navigation_path_name(path: &Path) -> String {
+pub(super) fn navigation_path_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -125,13 +126,14 @@ fn navigation_text_width(
         .width
 }
 
-fn file_labels_width(name: SharedString, path: SharedString, window: &Window) -> Pixels {
-    navigation_text_width(name, rems(0.875), FontWeight::NORMAL, window).max(navigation_text_width(
-        path,
-        rems(0.75),
-        FontWeight::NORMAL,
-        window,
-    )) + FILE_ROW_PADDING.to_pixels(window.rem_size())
+fn folder_indent(depth: usize) -> Rems {
+    rems(0.75 + depth.min(6) as f32 * 0.625)
+}
+
+fn folder_label_width(name: SharedString, depth: usize, window: &Window) -> Pixels {
+    navigation_text_width(name, rems(0.875), FontWeight::NORMAL, window)
+        + (folder_indent(depth) + FOLDER_CHEVRON_WIDTH + FOLDER_ROW_PADDING)
+            .to_pixels(window.rem_size())
 }
 
 fn outline_label_width(title: SharedString, indent: Rems, window: &Window) -> Pixels {
@@ -139,47 +141,62 @@ fn outline_label_width(title: SharedString, indent: Rems, window: &Window) -> Pi
         + (indent + OUTLINE_RIGHT_PADDING).to_pixels(window.rem_size())
 }
 
-fn folder_file(index: usize, relative: &Path, selected: bool, theme: Palette) -> Stateful<Div> {
+fn folder_row(
+    index: usize,
+    relative: &Path,
+    depth: usize,
+    expanded: Option<bool>,
+    selected: bool,
+    theme: Palette,
+) -> Stateful<Div> {
     let name = SharedString::from(navigation_path_name(relative));
     let relative = SharedString::from(relative.to_string_lossy().replace(['\r', '\n'], " "));
+    let icon = match expanded {
+        Some(true) => Icon::FolderOpen,
+        Some(false) => Icon::Folder,
+        None => Icon::FileText,
+    };
     let row = div()
-        .id(("workspace-file", index))
+        .id(("workspace-entry", index))
+        .role(Role::Button)
+        .aria_label(name.clone())
+        .when_some(expanded, |row, open| row.aria_expanded(open))
         .flex()
         .items_center()
-        .gap_2()
+        .gap_1()
         .w_full()
-        .px_3()
-        .py_1()
+        .h(rems(1.625))
+        .pl(folder_indent(depth))
+        .pr_3()
         .text_sm()
         .when(selected, |row| {
             row.bg(rgb(theme.raised)).text_color(rgb(theme.accent))
         })
         .hover(move |row| row.bg(rgb(theme.raised)))
-        .child(Icon::FileText.render(if selected { theme.accent } else { theme.muted }))
         .child(
             div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(div().truncate().child(name.clone()))
-                .child(
-                    div()
-                        .truncate()
-                        .text_xs()
-                        .text_color(rgb(theme.foreground).opacity(0.7))
-                        .child(relative.clone()),
-                ),
-        );
+                .w(FOLDER_CHEVRON_WIDTH)
+                .flex_shrink_0()
+                .children(expanded.map(|open| {
+                    let chevron = if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    };
+                    chevron.sized(theme.muted, FOLDER_CHEVRON_WIDTH)
+                })),
+        )
+        .child(icon.render(if selected { theme.accent } else { theme.muted }))
+        .child(div().flex_1().min_w_0().truncate().child(name.clone()));
     let label = if name == relative {
         ControlLabel::from(name.clone())
     } else {
-        ControlLabel::from(name.clone()).with_description(relative.clone())
+        ControlLabel::from(name.clone()).with_description(relative)
     };
     attach_tooltip(
         row,
         label.with_tooltip_visibility(move |bounds, window| {
-            file_labels_width(name.clone(), relative.clone(), window) > bounds.size.width
+            folder_label_width(name.clone(), depth, window) > bounds.size.width
         }),
         theme,
     )
@@ -209,10 +226,10 @@ impl Workspace {
                     return header(Message::Folder)
                         .max(small(i18n.text(Message::OpenFolder)) + BAR_HEIGHT.to_pixels(rem));
                 };
-                let mut width = (header(Message::OpenFolderTitle) + BAR_HEIGHT.to_pixels(rem))
-                    .max(name(navigation_path_name(folder).into()));
-                let mut paths = self.index.md_paths().peekable();
-                if paths.peek().is_none() {
+                let mut width = (header(Message::OpenFolderTitle)
+                    + (BAR_HEIGHT * 2.).to_pixels(rem))
+                .max(name(navigation_path_name(folder).into()));
+                if self.folder_rows.is_empty() {
                     let message = if self.scanning {
                         Message::Scanning
                     } else {
@@ -220,14 +237,13 @@ impl Workspace {
                     };
                     return width.max(empty_row(message));
                 }
-                for path in paths {
+                for row in self.folder_rows.iter() {
                     if width >= maximum {
                         break;
                     }
-                    let relative = path.to_string_lossy().replace(['\r', '\n'], " ");
-                    let row = file_labels_width(
-                        navigation_path_name(path).into(),
-                        relative.into(),
+                    let row = folder_label_width(
+                        navigation_path_name(row.entry.path(&self.index.paths)).into(),
+                        row.depth,
                         window,
                     );
                     width = width.max(row + TRACK_WIDTH.to_pixels(rem));
@@ -300,9 +316,26 @@ impl Workspace {
         };
         let name = SharedString::from(navigation_path_name(folder));
         let path = folder.to_string_lossy().replace(['\r', '\n'], " ");
+        let active_file = self.active_folder_file(cx);
         panel
             .child(
                 navigation_header(i18n.text(Message::OpenFolderTitle), theme)
+                    .child(
+                        Icon::LocateFixed
+                            .bar_button_with_enabled(
+                                "reveal-active-file",
+                                i18n.text(Message::RevealActiveFile),
+                                false,
+                                false,
+                                theme,
+                                active_file.is_some(),
+                            )
+                            .when(active_file.is_some(), |button| {
+                                button.on_click(cx.listener(|this, _, _, cx| {
+                                    this.reveal_active_folder_file(cx);
+                                }))
+                            }),
+                    )
                     .child(
                         Icon::FolderOpen
                             .bar_button(
@@ -323,35 +356,56 @@ impl Workspace {
                 ControlLabel::from(name).with_description(path.into()),
                 theme,
             ))
-            .child(self.folder_files(folder, cx))
+            .child(self.folder_files(folder, active_file, cx))
     }
 
-    fn folder_files(&self, folder: &Path, cx: &mut Context<Self>) -> Div {
+    fn folder_files(
+        &self,
+        folder: &Path,
+        active_file: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = self.palette();
         let i18n = I18n::get(cx);
-        let active = self
-            .active()
-            .editor
-            .read(cx)
-            .document()
-            .path()
-            .map(Path::to_owned);
+        let rows = self.folder_rows.clone();
         let index = self.index.clone();
-        let count = index.md_paths().len();
+        let count = rows.len();
         let folder = folder.to_owned();
         let owner = cx.weak_entity();
         let list = uniform_list("folder-files", count, move |range, _, _| {
             range
-                .map(|row| {
-                    let relative = index.md_path_at(row);
-                    let path = folder.join(relative);
-                    let selected = active.as_ref() == Some(&path);
+                .map(|row_index| {
+                    let row = &rows[row_index];
                     let owner = owner.clone();
-                    folder_file(row, relative, selected, theme).on_click(move |_, window, cx| {
-                        let _ = owner.update(cx, |workspace, cx| {
-                            workspace.open_path(path.clone(), window, cx);
-                        });
-                    })
+                    let relative = row.entry.path(&index.paths);
+                    match &row.entry {
+                        FolderEntry::Directory(path) => {
+                            let path = path.clone();
+                            folder_row(
+                                row_index,
+                                relative,
+                                row.depth,
+                                Some(row.expanded),
+                                false,
+                                theme,
+                            )
+                            .on_click(move |_, _, cx| {
+                                let _ = owner.update(cx, |workspace, cx| {
+                                    workspace.toggle_folder_branch(&path, cx);
+                                });
+                            })
+                        }
+                        FolderEntry::File(file) => {
+                            let path = folder.join(relative);
+                            let selected = active_file == Some(*file);
+                            folder_row(row_index, relative, row.depth, None, selected, theme)
+                                .on_click(move |_, window, cx| {
+                                    let _ = owner.update(cx, |workspace, cx| {
+                                        workspace.open_path(path.clone(), window, cx);
+                                    });
+                                })
+                        }
+                    }
                 })
                 .collect()
         });
@@ -368,6 +422,46 @@ impl Workspace {
                 })
         });
         navigation_list(list, "files-scrollbar", &self.files_scroll, empty, theme)
+    }
+
+    fn active_folder_file(&self, cx: &Context<Self>) -> Option<usize> {
+        if self.showing_welcome() {
+            return None;
+        }
+        let folder = self.folder.as_ref()?;
+        let path = self.active().editor.read(cx).document().path()?;
+        self.index.folder_file(path.strip_prefix(folder).ok()?)
+    }
+
+    fn toggle_folder_branch(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.expanded_folders.remove(path) {
+            self.expanded_folders.insert(path.to_owned());
+        }
+        self.update_folder_rows();
+        cx.notify();
+    }
+
+    fn reveal_active_folder_file(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.active_folder_file(cx) else {
+            return;
+        };
+        self.expanded_folders.extend(
+            self.index.paths[file]
+                .ancestors()
+                .skip(1)
+                .take_while(|path| !path.as_os_str().is_empty())
+                .map(Path::to_owned),
+        );
+        self.update_folder_rows();
+        if let Some(row) = self
+            .folder_rows
+            .iter()
+            .position(|row| matches!(row.entry, FolderEntry::File(index) if index == file))
+        {
+            self.files_scroll
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        cx.notify();
     }
 
     fn toggle_folder_panel(&mut self, cx: &mut Context<Self>) {

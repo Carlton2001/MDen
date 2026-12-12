@@ -90,6 +90,7 @@ lucide_icons! {
     ListOrdered => "list-ordered",
     ListTodo => "list-todo",
     ListTree => "list-tree",
+    LocateFixed => "locate-fixed",
     Minus => "minus",
     Moon => "moon",
     MoveHorizontal => "move-horizontal",
