@@ -1,7 +1,7 @@
 # Mden packages
 
-Use the default Cargo features for a standard release. Add
-`--features pdf-export` to the build command to include the embedded Typst exporter.
+Standard packages and `cargo run` include the PDF preview and exporter.
+Use `cargo build -p mden-app --no-default-features` for the smaller HTML-only variant.
 
 ## Linux and Wayland
 

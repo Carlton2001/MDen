@@ -746,7 +746,7 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
     let directory = tempfile::tempdir()?;
     let folder = directory.path().to_owned();
     let themes = Themes::load()?;
-    let choose_right = ["shift-tab", "enter", "down", "down", "enter"]
+    let choose_right = ["tab", "tab", "tab", "enter", "down", "down", "enter"]
         .map(Keystroke::parse)
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;

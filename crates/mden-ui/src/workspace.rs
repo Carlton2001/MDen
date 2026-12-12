@@ -398,6 +398,7 @@ pub struct Workspace {
     auto_save: bool,
     settings_open: bool,
     settings_focus: FocusHandle,
+    document_commands: Vec<(Message, export::Command, FocusHandle)>,
     auto_save_focus: FocusHandle,
     language_focus: FocusHandle,
     tab_position_focus: FocusHandle,
@@ -414,6 +415,8 @@ pub struct Workspace {
     assets_dir: PathBuf,
     themes: Themes,
     dark: bool,
+    #[cfg(feature = "pdf-export")]
+    pdf_style: mden_export::PdfStyle,
     dialog_open: bool,
     drag_pending: bool,
     tab_menu: Option<tabs::TabMenu>,
@@ -518,6 +521,17 @@ impl Workspace {
             auto_save: true,
             settings_open: false,
             settings_focus: cx.focus_handle(),
+            document_commands: export::COMMANDS
+                .iter()
+                .copied()
+                .filter(|(_, command)| {
+                    matches!(
+                        command,
+                        export::Command::Export(_) | export::Command::PageBreak
+                    )
+                })
+                .map(|(label, command)| (label, command, cx.focus_handle()))
+                .collect(),
             auto_save_focus: cx.focus_handle(),
             language_focus: cx.focus_handle(),
             tab_position_focus: cx.focus_handle(),
@@ -534,6 +548,8 @@ impl Workspace {
             assets_dir,
             themes,
             dark: true,
+            #[cfg(feature = "pdf-export")]
+            pdf_style: mden_export::PdfStyle::default(),
             dialog_open: false,
             drag_pending: false,
             tab_menu: None,
@@ -1503,7 +1519,7 @@ impl Workspace {
             .bg(rgb(theme.surface))
             .border_b(RULE_WIDTH)
             .border_color(rgb(theme.border))
-            .child(self.settings_button(cx))
+            .child(self.settings_button(window, cx))
             .child(
                 Icon::Plus
                     .bar_button(

@@ -56,6 +56,7 @@ macro_rules! messages {
 
 messages! {
     Settings => "settings",
+    DocumentCommands => "document-commands",
     MdenSettings => "mden-settings",
     MarkdownCompletion => "markdown-completion",
     AutoSave => "auto-save",
@@ -149,6 +150,28 @@ messages! {
     OpenSettings => "open-settings",
     InsertTableTemplate => "insert-table-template",
     InsertCodeTemplate => "insert-code-template",
+    InsertPageBreak => "insert-page-break",
+    PageBreak => "page-break",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfPreview => "pdf-preview",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfText => "pdf-text",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfCode => "pdf-code",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfTextFont => "pdf-text-font",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfCodeFont => "pdf-code-font",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfSmaller => "pdf-smaller",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfLarger => "pdf-larger",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfLoading => "pdf-loading",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfPrevious => "pdf-previous",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfNext => "pdf-next",
     InsertNoteTemplate => "insert-note-template",
     ToggleWordCount => "toggle-word-count",
     PlainText => "plain-text",

@@ -3628,14 +3628,16 @@ version = "0.1.0"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
+ "fontdb 0.24.0",
  "image",
  "mden-core",
  "percent-encoding",
  "pulldown-cmark",
  "tempfile",
+ "ttf-parser 0.24.1",
  "typst",
- "typst-assets",
  "typst-pdf",
+ "typst-render",
 ]
 
 [[package]]
@@ -4677,6 +4679,15 @@ dependencies = [
  "atomic-waker",
  "fastrand",
  "futures-io",
+]
+
+[[package]]
+name = "pixglyph"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d15afa937836bf3d876f5a04ce28810c06045857bf46c3d0d31073b8aada5494"
+dependencies = [
+ "ttf-parser 0.24.1",
 ]
 
 [[package]]
@@ -7038,6 +7049,24 @@ dependencies = [
  "typst-syntax",
  "typst-timing",
  "typst-utils",
+]
+
+[[package]]
+name = "typst-render"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e76277edcc37998910fa4a2e403056cdadd25e0f85dfbef1e98ac0377d9f04e"
+dependencies = [
+ "bytemuck",
+ "comemo",
+ "image",
+ "pixglyph",
+ "resvg 0.43.0",
+ "tiny-skia 0.11.4",
+ "ttf-parser 0.24.1",
+ "typst-library",
+ "typst-macros",
+ "typst-timing",
 ]
 
 [[package]]

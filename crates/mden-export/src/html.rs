@@ -2,12 +2,12 @@ use std::{borrow::Cow, fmt::Write as _, sync::LazyLock};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mden_core::{
-    BlockKind, Document,
+    BlockKind, BlockNode, Document, SpannedEvent,
     html::{HtmlImage, ImageWidth, InlineHtml, tagfilter},
 };
 use pulldown_cmark::{Event, Tag, TagEnd, html::push_html};
 
-use crate::{image, safe_link, title};
+use crate::{alert_label, image, safe_link, title};
 
 const HEADER: &str = r#"<!doctype html>
 <html>
@@ -23,17 +23,40 @@ body { max-width: 76ch; margin: 3rem auto; padding: 0 1.25rem; color: #24292f; b
 img { max-width: 100%; height: auto; }
 .image-center { text-align: center; }
 .image-right { text-align: right; }
-blockquote { margin-inline: 0; padding-inline: 1rem; border-inline-start: .25rem solid #b5c3d0; }
-.markdown-alert-note, .markdown-alert-tip, .markdown-alert-important, .markdown-alert-warning, .markdown-alert-caution { padding: .5rem 1rem; background: #f5f7fa; border-inline-start: .25rem solid #506e8d; }
-.markdown-alert-title { font-weight: 700; }
-pre { padding: .75rem; background: #f0f3f6; white-space: pre-wrap; }
+pre, blockquote { margin: 1em 0; padding: .8em 1em; border: 1px solid #b6c4d5; border-radius: .4em; background: #f5f7fa; }
+pre { white-space: pre-wrap; line-height: 1.5; tab-size: 4; }
+blockquote { --accent: #607995; border-inline-start: .25em solid var(--accent); background: #fafbfd; }
+blockquote > :first-child { margin-top: 0; }
+blockquote > :last-child { margin-bottom: 0; }
+.markdown-alert-note { --accent: #245592; background: #f1f6fd; }
+.markdown-alert-tip { --accent: #14674b; background: #eff9f4; }
+.markdown-alert-important { --accent: #70419b; background: #f7f3fc; }
+.markdown-alert-warning { --accent: #915609; background: #fff8e9; }
+.markdown-alert-caution { --accent: #a12e42; background: #fff3f4; }
+.markdown-alert-title { font-weight: 700; color: var(--accent); }
+.markdown-alert-title + * { margin-top: .3em; }
 table { border-collapse: collapse; }
-td, th { border: 1px solid #c5cdd5; padding: .3rem .6rem; }
+td, th { border: 1px solid #b6c4d5; padding: .35em .65em; }
+th { background: #dce9f8; color: #193d66; font-weight: 700; }
+tbody tr:nth-child(even) { background: #f5f7fa; }
+.footnote-definition { margin-block: .6em; padding-inline-start: 1.5em; }
+.footnote-definition-label { float: left; margin-inline-start: -1.5em; }
+.footnote-definition > p { margin-block: .3em; }
 .page-break { border-top: 1px dashed #9ca8b3; margin-block: 2rem; }
 @media print {
-  body { max-width: none; margin: 0; padding: 0; }
-  .page-break { break-after: page; page-break-after: always; border: 0; margin: 0; }
-  pre, img { break-inside: avoid; }
+  @page { size: A4; margin: 20mm; }
+  body { max-width: none; margin: 0; padding: 0; font-size: 11pt; line-height: 1.45; }
+  .page-break { display: none; }
+  .page-break + :not(.page-break) { page-break-before: always; break-before: page; }
+  h1, h2, h3, h4, h5, h6, summary, .markdown-alert-title { break-after: avoid; }
+  .print-group { page-break-inside: avoid; break-inside: avoid; }
+  p, li { orphans: 2; widows: 2; }
+  pre, blockquote, figure, img, tr { break-inside: avoid; }
+  pre, blockquote, table { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  pre, blockquote { -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  img { max-height: 256mm; object-fit: contain; }
+  table { width: 100%; }
+  thead { display: table-header-group; }
 }
 </style>
 </head>
@@ -73,6 +96,46 @@ static SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
     sanitizer
 });
 
+fn standalone_image(block: &BlockNode) -> bool {
+    matches!(
+        block.events.as_slice(),
+        [
+            SpannedEvent {
+                event: Event::Start(Tag::Paragraph),
+                ..
+            },
+            SpannedEvent {
+                event: Event::Start(Tag::Image { .. }),
+                ..
+            },
+            ..,
+            SpannedEvent {
+                event: Event::End(TagEnd::Image),
+                ..
+            },
+            SpannedEvent {
+                event: Event::End(TagEnd::Paragraph),
+                ..
+            },
+        ]
+    )
+}
+
+// WebKit can ignore break-after on adjacent blocks. Give it a single box
+// for a heading and its introduction, or a paragraph introducing an image or code sample.
+fn keep_with_next(block: &BlockNode, next: &BlockNode) -> bool {
+    match block.kind {
+        BlockKind::Heading => matches!(next.kind, BlockKind::Heading | BlockKind::Paragraph),
+        BlockKind::Paragraph if !standalone_image(block) => match next.kind {
+            BlockKind::HtmlBlock => HtmlImage::from_block(next).is_some(),
+            BlockKind::Paragraph => standalone_image(next),
+            BlockKind::CodeBlock => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub fn render(document: &Document) -> String {
     let mut output = String::from(HEADER);
     output.push_str("<title>");
@@ -83,15 +146,29 @@ pub fn render(document: &Document) -> String {
     output.push_str("</title>\n");
     output.push_str(STYLE);
     let ast = document.ast();
+    let mut grouped = false;
     let events = ast.blocks.iter().enumerate().flat_map(|(index, block)| {
+        let join = ast
+            .blocks
+            .get(index + 1)
+            .is_some_and(|next| keep_with_next(block, next));
+        let start = (!grouped && join).then(|| Event::Html("<div class=\"print-group\">\n".into()));
+        let end = (grouped && !join).then(|| Event::Html("</div>\n".into()));
+        grouped = join;
         let picture = (block.kind == BlockKind::HtmlBlock)
             .then(|| HtmlImage::from_block(block))
             .flatten()
             .map(|picture| Event::Html(picture_html(document, picture).into()));
-        let page_break = (block.kind == BlockKind::PageBreak)
-            .then(|| Event::Html("<div class=\"page-break\" aria-hidden=\"true\"></div>\n".into()));
+        let is_break = block.kind == BlockKind::PageBreak;
+        let page_break = (is_break
+            && index > 0
+            && ast.blocks[index - 1].kind != BlockKind::PageBreak
+            && ast.blocks[index + 1..]
+                .iter()
+                .any(|next| next.kind != BlockKind::PageBreak))
+        .then(|| Event::Html("<div class=\"page-break\" aria-hidden=\"true\"></div>\n".into()));
         let mut disclosure = [None, None, None];
-        let mut replace = page_break.is_some() || picture.is_some();
+        let mut replace = is_break || picture.is_some();
         if let Some(section) = ast.disclosures.at(index).next() {
             if section.start == index {
                 replace = true;
@@ -113,8 +190,9 @@ pub fn render(document: &Document) -> String {
                 replace = true;
             }
         }
-        page_break
+        start
             .into_iter()
+            .chain(page_break)
             .chain(picture)
             .chain(disclosure.into_iter().flatten())
             .chain(
@@ -135,6 +213,20 @@ pub fn render(document: &Document) -> String {
                         }
                     }),
             )
+            .chain(end)
+    });
+    let events = events.flat_map(|event| {
+        let title = match &event {
+            Event::Start(Tag::BlockQuote(Some(kind))) => Some(Event::Html(
+                format!(
+                    "<div class=\"markdown-alert-title\">{}</div>\n",
+                    alert_label(*kind)
+                )
+                .into(),
+            )),
+            _ => None,
+        };
+        std::iter::once(event).chain(title)
     });
     let mut headings = document.ast().outline.iter();
     let mut images = Vec::new();

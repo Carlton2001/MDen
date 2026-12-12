@@ -2,7 +2,7 @@ use std::{collections::HashMap, fmt::Write, io, sync::LazyLock};
 
 use mden_core::{
     BlockKind, Document, SpannedEvent,
-    html::{ColorScheme, HtmlImage, InlineHtml, InlineStyle},
+    html::{ColorScheme, HtmlImage, ImageWidth, InlineHtml, InlineStyle},
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
 use typst::{
@@ -15,75 +15,222 @@ use typst::{
     utils::LazyHash,
 };
 
-use crate::{image, safe_link, title};
+use crate::{alert_label, image, safe_link, title};
 
 static LIBRARY: LazyLock<LazyHash<Library>> = LazyLock::new(|| LazyHash::new(Library::default()));
-static FONTS: LazyLock<(LazyHash<FontBook>, Vec<Font>)> = LazyLock::new(|| {
-    let fonts: Vec<_> = typst_assets::fonts()
-        .flat_map(|data| Font::iter(Bytes::new(data)))
-        .collect();
-    (LazyHash::new(FontBook::from_fonts(&fonts)), fonts)
-});
+mod fonts;
+use fonts::{CODE, FONTS, TEXT};
 
-pub fn render(document: &Document) -> io::Result<Vec<u8>> {
-    let mut conversion = Conversion {
-        document,
-        output: String::new(),
-        images: HashMap::new(),
-        notes: HashMap::new(),
-    };
-    writeln!(
-        conversion.output,
-        "#set document(title: {})",
-        quoted(title(document))
-    )
-    .ok();
-    conversion.output.push_str(
-        "#set page(margin: 25mm)\n#set par(justify: false)\n#show link: set text(fill: rgb(\"245a96\"))\n",
-    );
-    let ast = document.ast();
-    for (index, block) in ast.blocks.iter().enumerate() {
-        if let Some(section) = ast.disclosures.at(index).next() {
-            if section.start == index {
-                if let Some((_, label)) = &section.summary {
-                    conversion.text(label);
-                    conversion.output.push_str("\n\n");
-                }
-                continue;
-            }
-            if section.is_marker(index) {
-                continue;
-            }
+#[derive(Clone, PartialEq, Eq)]
+pub struct PdfStyle {
+    pub text: String,
+    pub code: String,
+    pub size: u8,
+}
+
+impl Default for PdfStyle {
+    fn default() -> Self {
+        Self {
+            text: TEXT.into(),
+            code: CODE.into(),
+            size: 11,
         }
-        match block.kind {
-            BlockKind::PageBreak => conversion.output.push_str("#pagebreak()\n"),
-            BlockKind::Footnote => continue,
-            _ => {
-                if block.kind == BlockKind::HtmlBlock
-                    && let Some(picture) = HtmlImage::from_block(block)
-                {
-                    let rendered = picture
-                        .variants(ColorScheme::Light)
-                        .any(|path| conversion.embed_image(path, &picture.alt));
-                    if !rendered && !conversion.embed_image(&picture.src, &picture.alt) {
-                        conversion.text(&picture.alt);
-                    }
-                } else {
-                    conversion.events(&mut block.events.iter(), None, false);
-                }
-            }
-        }
-        conversion.output.push_str("\n\n");
     }
-    let source = Source::new(file_id("document.typ"), conversion.output);
-    let world = PdfWorld {
-        source,
-        images: conversion.images,
-    };
-    let compiled = typst::compile::<PagedDocument>(&world)
-        .output
-        .map_err(diagnostics)?;
-    typst_pdf::pdf(&compiled, &typst_pdf::PdfOptions::default()).map_err(diagnostics)
+}
+
+impl PdfStyle {
+    pub const MIN_SIZE: u8 = 8;
+    pub const MAX_SIZE: u8 = 18;
+}
+
+/// Markdown and image snapshot reused while adjusting typography.
+pub struct PdfSource {
+    path: Option<std::path::PathBuf>,
+    body: String,
+    images: HashMap<FileId, Bytes>,
+}
+
+/// One immutable layout shared by the preview and the final PDF.
+pub struct Pdf {
+    source: Option<std::path::PathBuf>,
+    layout: PagedDocument,
+}
+
+impl Pdf {
+    pub fn page_count(&self) -> usize {
+        self.layout.pages.len()
+    }
+
+    pub fn page(&self, index: usize) -> Option<::image::RgbaImage> {
+        let page = self.layout.pages.get(index)?;
+        let pixels = typst_render::render(page, 2.);
+        ::image::RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.take())
+    }
+
+    pub fn write(&self, destination: &std::path::Path) -> io::Result<()> {
+        crate::write_output(self.source.as_deref(), destination, || {
+            typst_pdf::pdf(&self.layout, &typst_pdf::PdfOptions::default()).map_err(diagnostics)
+        })
+    }
+
+    pub fn compile(document: &Document) -> io::Result<Self> {
+        PdfSource::new(document).compile(PdfStyle::default())
+    }
+}
+
+impl PdfSource {
+    pub fn new(document: &Document) -> Self {
+        // Preview preparation runs off the UI thread, including initial font discovery.
+        LazyLock::force(&FONTS);
+        let ast = document.ast();
+        let mut conversion = Conversion {
+            headings: ast
+                .outline
+                .iter()
+                .filter(|item| {
+                    ast.block_at_byte(item.byte_range.start)
+                        .is_some_and(|block| block.kind != BlockKind::Footnote)
+                })
+                .map(|item| (item.anchor.as_str(), item.byte_range.start))
+                .collect(),
+            document,
+            output: String::new(),
+            images: HashMap::new(),
+            notes: HashMap::new(),
+        };
+        writeln!(
+            conversion.output,
+            "#set document(title: {})",
+            quoted(title(document))
+        )
+        .ok();
+        conversion.output.push_str(
+            r#"
+#set page(paper: "a4", margin: 20mm)
+#set par(justify: false)
+#show link: set text(fill: rgb("245a96"))
+#let border = 0.6pt + rgb("b6c4d5")
+#let surface = rgb("f5f7fa")
+#set table(
+  stroke: border,
+  inset: (x: 0.65em, y: 0.4em),
+  fill: (_, y) => if y == 0 { rgb("dce9f8") } else if calc.even(y) { surface },
+)
+#show table.cell.where(y: 0): set text(weight: "bold", fill: rgb("193d66"))
+#let content-height = 297mm - 2 * 20mm
+#let panel(body, background: surface, accent: none) = layout(size => {
+  let frame = block.with(
+    width: size.width, inset: (x: 1em, y: 0.8em), radius: 0.4em, fill: background,
+    stroke: if accent == none { border } else { (rest: border, left: 0.25em + accent) },
+  )
+  let height = measure(frame(body)).height
+  frame(breakable: height > content-height, body)
+})
+#let callout(label, body) = {
+  let (accent, tint) = (
+    Note: ("245592", "f1f6fd"),
+    Tip: ("14674b", "eff9f4"),
+    Important: ("70419b", "f7f3fc"),
+    Warning: ("915609", "fff8e9"),
+    Caution: ("a12e42", "fff3f4"),
+  ).at(label)
+  panel(accent: rgb(accent), background: rgb(tint))[
+    #block(sticky: true, below: 0.55em, text(fill: rgb(accent), weight: "bold", label))
+    #body
+  ]
+}
+#show raw.where(block: true): it => panel(it)
+#show quote.where(block: true): it => panel(it.body, accent: rgb("607995"), background: rgb("fafbfd"))
+#let picture(src, alt, width, position) = layout(size => {
+  let requested = if width == auto {
+    measure(image(src)).width
+  } else if type(width) == ratio {
+    size.width * width
+  } else { width }
+  let photo = image(src, width: calc.min(requested, size.width), alt: alt)
+  align(position, if measure(photo).height > content-height {
+    image(src, height: content-height, alt: alt)
+  } else { photo })
+})
+"#,
+        );
+        for (index, block) in ast.blocks.iter().enumerate() {
+            if let Some(section) = ast.disclosures.at(index).next() {
+                if section.start == index {
+                    if let Some((_, label)) = &section.summary {
+                        conversion.text(label);
+                        conversion.output.push_str("\n\n");
+                    }
+                    continue;
+                }
+                if section.is_marker(index) {
+                    continue;
+                }
+            }
+            match block.kind {
+                BlockKind::PageBreak => conversion.output.push_str("#pagebreak(weak: true)\n"),
+                BlockKind::Footnote => continue,
+                _ => {
+                    if block.kind == BlockKind::HtmlBlock
+                        && let Some(picture) = HtmlImage::from_block(block)
+                    {
+                        let rendered = picture
+                            .variants(ColorScheme::Light)
+                            .chain(std::iter::once(picture.src.as_str()))
+                            .any(|path| {
+                                conversion.embed_image(
+                                    path,
+                                    &picture.alt,
+                                    picture.width,
+                                    picture.alignment,
+                                )
+                            });
+                        if !rendered {
+                            conversion.text(&picture.alt);
+                        }
+                    } else {
+                        conversion.events(&mut block.events.iter(), None, false);
+                    }
+                }
+            }
+            conversion.output.push_str("\n\n");
+        }
+        Self {
+            path: document.path().map(ToOwned::to_owned),
+            body: conversion.output,
+            images: conversion.images,
+        }
+    }
+
+    pub fn text_fonts(&self) -> &'static [String] {
+        &FONTS.text
+    }
+
+    pub fn code_fonts(&self) -> &'static [String] {
+        &FONTS.code
+    }
+
+    pub fn compile(&self, style: PdfStyle) -> io::Result<Pdf> {
+        let markup = format!(
+            "#set text(font: {}, size: {}pt)\n#let code-font = {}\n#show raw: set text(font: code-font)\n{}",
+            quoted(FONTS.resolve(&style.text, TEXT)),
+            style.size.clamp(PdfStyle::MIN_SIZE, PdfStyle::MAX_SIZE),
+            quoted(FONTS.resolve(&style.code, CODE)),
+            self.body,
+        );
+        let source = Source::new(file_id("document.typ"), markup);
+        let world = PdfWorld {
+            source,
+            images: &self.images,
+        };
+        let compiled = typst::compile::<PagedDocument>(&world)
+            .output
+            .map_err(diagnostics)?;
+        Ok(Pdf {
+            source: self.path.clone(),
+            layout: compiled,
+        })
+    }
 }
 
 fn diagnostics(errors: impl IntoIterator<Item = SourceDiagnostic>) -> io::Error {
@@ -95,17 +242,17 @@ fn file_id(path: &str) -> FileId {
     FileId::new(None, VirtualPath::new(path))
 }
 
-struct PdfWorld {
+struct PdfWorld<'a> {
     source: Source,
-    images: HashMap<FileId, Bytes>,
+    images: &'a HashMap<FileId, Bytes>,
 }
 
-impl World for PdfWorld {
+impl World for PdfWorld<'_> {
     fn library(&self) -> &LazyHash<Library> {
         &LIBRARY
     }
     fn book(&self) -> &LazyHash<FontBook> {
-        &FONTS.0
+        &FONTS.book
     }
     fn main(&self) -> FileId {
         self.source.id()
@@ -121,7 +268,7 @@ impl World for PdfWorld {
         self.images.get(&id).cloned().ok_or(FileError::AccessDenied)
     }
     fn font(&self, index: usize) -> Option<Font> {
-        FONTS.1.get(index).cloned()
+        FONTS.font(index)
     }
     fn today(&self, _: Option<i64>) -> Option<Datetime> {
         None
@@ -135,6 +282,7 @@ struct Conversion<'a> {
     output: String,
     images: HashMap<FileId, Bytes>,
     notes: HashMap<&'a str, usize>,
+    headings: HashMap<&'a str, usize>,
 }
 
 impl<'a> Conversion<'a> {
@@ -146,13 +294,33 @@ impl<'a> Conversion<'a> {
             }
             match &span.event {
                 Event::End(end) if Some(*end) == until => return,
-                Event::Start(tag) => self.tag(tag, events, in_note),
+                Event::Start(tag) => {
+                    self.tag(tag, events, in_note);
+                    if matches!(tag, Tag::Heading { .. }) && !in_note {
+                        write!(self.output, "<mden-heading-{}>", span.byte_range.start).ok();
+                    }
+                }
                 Event::Text(text) | Event::InlineHtml(text) => self.text(text),
                 Event::Code(code) => {
                     write!(self.output, "#raw({})", quoted(code)).ok();
                 }
                 Event::Html(text) => {
-                    write!(self.output, "#raw({}, block: true)", quoted(text)).ok();
+                    let mut raw = text.to_string();
+                    while let Some(SpannedEvent {
+                        event: Event::Html(line),
+                        html: None,
+                        ..
+                    }) = events.as_slice().first()
+                    {
+                        raw.push_str(line);
+                        events.next();
+                    }
+                    write!(
+                        self.output,
+                        "#raw({}, block: true)",
+                        quoted(raw.trim_end_matches(['\r', '\n']))
+                    )
+                    .ok();
                 }
                 Event::FootnoteReference(label) if !in_note => self.note(label),
                 Event::FootnoteReference(label) => self.text(label),
@@ -176,7 +344,7 @@ impl<'a> Conversion<'a> {
                 InlineStyle::Underline => "#underline[",
                 InlineStyle::Subscript => "#sub[",
                 InlineStyle::Superscript => "#super[",
-                InlineStyle::Code | InlineStyle::Keyboard => "#text(font: \"DejaVu Sans Mono\")[",
+                InlineStyle::Code | InlineStyle::Keyboard => "#text(font: code-font)[",
                 InlineStyle::Mark => "#highlight[",
             }),
             InlineHtml::End(_) => self.output.push(']'),
@@ -192,6 +360,16 @@ impl<'a> Conversion<'a> {
         }
     }
 
+    fn link_target(&self, name: &str) -> Option<String> {
+        if let Some(start) = self.headings.get(name) {
+            Some(format!("mden-heading-{start}"))
+        } else if self.document.ast().named_anchors.contains_key(name) {
+            Some(format!("mden-anchor-{name}"))
+        } else {
+            None
+        }
+    }
+
     fn tag(&mut self, tag: &'a Tag<'static>, events: &mut Events<'a>, in_note: bool) {
         let close = tag.to_end();
         let open = match tag {
@@ -201,28 +379,14 @@ impl<'a> Conversion<'a> {
             Tag::Strikethrough => "#strike[".into(),
             Tag::BlockQuote(None) => "#quote(block: true)[".into(),
             Tag::BlockQuote(Some(kind)) => {
-                let label = match kind {
-                    pulldown_cmark::BlockQuoteKind::Note => "Note",
-                    pulldown_cmark::BlockQuoteKind::Tip => "Tip",
-                    pulldown_cmark::BlockQuoteKind::Important => "Important",
-                    pulldown_cmark::BlockQuoteKind::Warning => "Warning",
-                    pulldown_cmark::BlockQuoteKind::Caution => "Caution",
-                };
-                format!(
-                    "#block(fill: luma(95%), inset: 9pt, width: 100%)[#strong({})\n\n",
-                    quoted(label)
-                )
+                format!("#callout({})[", quoted(alert_label(*kind)))
             }
             Tag::Link { dest_url, .. } => {
                 if let Some(name) = dest_url.strip_prefix('#')
                     && let Ok(name) = percent_encoding::percent_decode_str(name).decode_utf8()
-                    && self
-                        .document
-                        .ast()
-                        .named_anchors
-                        .contains_key(name.as_ref())
+                    && let Some(target) = self.link_target(&name)
                 {
-                    format!("#link(label({}))[", quoted(&format!("mden-anchor-{name}")))
+                    format!("#link(label({}))[", quoted(&target))
                 } else if let Some(url) = safe_link(dest_url).filter(|url| url.contains(':')) {
                     format!("#link({})[", quoted(url))
                 } else {
@@ -308,7 +472,7 @@ impl<'a> Conversion<'a> {
                 _ => "left, ",
             });
         }
-        self.output.push_str("), stroke: .5pt, ");
+        self.output.push_str("), ");
         while let Some(span) = events.next() {
             match span.event {
                 Event::Start(Tag::TableHead) => self.output.push_str("table.header("),
@@ -342,12 +506,18 @@ impl<'a> Conversion<'a> {
                 _ => {}
             }
         }
-        if !self.embed_image(destination, &alt) {
+        if !self.embed_image(destination, &alt, None, Alignment::Left) {
             self.text(&alt);
         }
     }
 
-    fn embed_image(&mut self, destination: &str, alt: &str) -> bool {
+    fn embed_image(
+        &mut self,
+        destination: &str,
+        alt: &str,
+        width: Option<ImageWidth>,
+        alignment: Alignment,
+    ) -> bool {
         let Some((asset, extension)) = image(self.document, destination).and_then(|asset| {
             let extension = match asset.mime {
                 "image/png" => "png",
@@ -360,12 +530,34 @@ impl<'a> Conversion<'a> {
         }) else {
             return false;
         };
+        // Raster pixels have the same physical size as CSS pixels (96 per inch).
+        // Typst already interprets intrinsic SVG dimensions at 96 dpi.
+        let width = width.or_else(|| {
+            let reader = ::image::ImageReader::new(io::Cursor::new(&asset.contents))
+                .with_guessed_format()
+                .ok()?;
+            reader
+                .into_dimensions()
+                .ok()
+                .map(|(width, _)| ImageWidth::Pixels(width))
+        });
+        let width = match width {
+            Some(ImageWidth::Pixels(0) | ImageWidth::Percent(0.)) => return true,
+            Some(ImageWidth::Pixels(px)) => format!("{}pt", f64::from(px) * 0.75),
+            Some(ImageWidth::Percent(percent)) => format!("{percent}%"),
+            None => "auto".into(),
+        };
+        let position = match alignment {
+            Alignment::Center => "center",
+            Alignment::Right => "right",
+            _ => "left",
+        };
         let path = format!("image-{}.{extension}", self.images.len());
         self.images
             .insert(file_id(&path), Bytes::new(asset.contents));
         write!(
             self.output,
-            "#figure(image({}, width: 85%, alt: {}))",
+            "#picture({}, {}, {width}, {position})",
             quoted(&path),
             quoted(alt)
         )
@@ -388,7 +580,7 @@ impl<'a> Conversion<'a> {
             let mut events = block.events.iter();
             events.next();
             self.events(&mut events, Some(TagEnd::FootnoteDefinition), true);
-            write!(self.output, "] <mden-note-{number}>").ok();
+            write!(self.output, "]<mden-note-{number}>").ok();
         }
     }
 

@@ -106,6 +106,7 @@ pub(crate) enum Markdown {
     CodeBlock,
     CodeTemplate,
     NoteTemplate,
+    PageBreak,
     Quote,
     Bullets,
     NumberedList,
@@ -198,6 +199,19 @@ impl Markdown {
                 output.push_str("- [ ] ");
                 output.push_str(line);
             }),
+            Self::PageBreak => {
+                let mut edit = Self::block(
+                    document,
+                    range.start..range.start,
+                    "<!-- pagebreak -->",
+                    None,
+                );
+                // Keep the caret on a fresh line even at the end of the document.
+                if !edit.text.ends_with('\n') {
+                    edit.text.push_str("\n\n");
+                }
+                edit
+            }
             Self::Rule => Self::block(document, range.start..range.start, "---", None),
             Self::Table { columns, rows } => {
                 Self::table_edit(document, range.start..range.start, columns, rows)
@@ -387,6 +401,24 @@ mod tests {
     use super::*;
     use mden_core::BlockKind;
     use pulldown_cmark::TagEnd;
+
+    #[test]
+    fn page_break_preserves_selected_text_and_undo() -> Result<(), mden_core::EditError> {
+        let mut document = Document::new("AvantAprès", None);
+        let edit = Markdown::PageBreak.edit(&document, 5..11);
+        document.apply_edit(edit.range, &edit.text)?;
+        assert_eq!(
+            document.rope().to_string(),
+            "Avant\n\n<!-- pagebreak -->\n\nAprès"
+        );
+        assert_eq!(document.ast().blocks[1].kind, BlockKind::PageBreak);
+        assert!(document.undo());
+        assert_eq!(document.rope().to_string(), "AvantAprès");
+        let end = document.rope().len_bytes();
+        let edit = Markdown::PageBreak.edit(&document, end..end);
+        assert!(edit.text.ends_with("<!-- pagebreak -->\n\n"));
+        Ok(())
+    }
 
     #[test]
     fn templates_select_the_language_and_quote_note_contents() {

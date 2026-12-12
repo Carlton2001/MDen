@@ -11,6 +11,8 @@ use mden_core::Document;
 mod html;
 #[cfg(feature = "pdf-export")]
 mod pdf;
+#[cfg(feature = "pdf-export")]
+pub use pdf::{Pdf, PdfSource, PdfStyle};
 
 #[derive(Clone, Copy)]
 pub enum Format {
@@ -29,30 +31,51 @@ impl Format {
     }
 
     pub fn write(self, document: &Document, destination: &Path) -> io::Result<()> {
-        if let Some(source) = document.path()
-            && (source == destination
-                || fs::canonicalize(source).ok().is_some_and(|source| {
-                    fs::canonicalize(destination).is_ok_and(|path| path == source)
-                }))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "The export would replace the Markdown source",
-            ));
-        }
-        let contents = match self {
-            Self::Html => html::render(document).into_bytes(),
+        match self {
+            Self::Html => write_output(document.path(), destination, || {
+                Ok(html::render(document).into_bytes())
+            }),
             #[cfg(feature = "pdf-export")]
-            Self::Pdf => pdf::render(document)?,
-        };
-        let directory = destination
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        file.write_all(&contents)?;
-        file.persist(destination).map_err(|error| error.error)?;
-        Ok(())
+            Self::Pdf => Pdf::compile(document)?.write(destination),
+        }
+    }
+}
+
+fn write_output(
+    source: Option<&Path>,
+    destination: &Path,
+    render: impl FnOnce() -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    if let Some(source) = source
+        && (source == destination
+            || fs::canonicalize(source).ok().is_some_and(|source| {
+                fs::canonicalize(destination).is_ok_and(|path| path == source)
+            }))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The export would replace the Markdown source",
+        ));
+    }
+    let contents = render()?;
+    let directory = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(&contents)?;
+    file.persist(destination).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn alert_label(kind: pulldown_cmark::BlockQuoteKind) -> &'static str {
+    use pulldown_cmark::BlockQuoteKind::*;
+    match kind {
+        Note => "Note",
+        Tip => "Tip",
+        Important => "Important",
+        Warning => "Warning",
+        Caution => "Caution",
     }
 }
 

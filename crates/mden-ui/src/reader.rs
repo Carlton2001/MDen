@@ -329,7 +329,28 @@ fn render_block(
     {
         return image.into_any_element();
     }
-    if matches!(block.kind, BlockKind::ThematicBreak | BlockKind::PageBreak)
+    if block.kind == BlockKind::PageBreak {
+        let line = || {
+            div()
+                .flex_1()
+                .border_t(RULE_WIDTH)
+                .border_dashed()
+                .border_color(rgb(theme.border))
+        };
+        return div()
+            .w_full()
+            .my_3()
+            .flex()
+            .items_center()
+            .gap_3()
+            .text_sm()
+            .text_color(rgb(theme.muted))
+            .child(line())
+            .child(interaction.i18n.text(Message::PageBreak))
+            .child(line())
+            .into_any_element();
+    }
+    if block.kind == BlockKind::ThematicBreak
         || block.kind == BlockKind::HtmlBlock
             && block
                 .events

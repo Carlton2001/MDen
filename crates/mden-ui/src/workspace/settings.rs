@@ -13,7 +13,7 @@ use crate::{
     theme::Palette,
 };
 
-use super::{TabPosition, Workspace};
+use super::{TabPosition, Workspace, export::Command};
 
 #[derive(Clone, Copy)]
 enum SettingsSwitch {
@@ -79,7 +79,11 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn settings_button(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let open = self.settings_open;
         div()
             .relative()
@@ -119,7 +123,7 @@ impl Workspace {
                             .child(deferred(
                                 anchored()
                                     .snap_to_window()
-                                    .child(self.settings_menu(trigger, cx)),
+                                    .child(self.settings_menu(trigger, window, cx)),
                             )),
                     )
             })
@@ -128,6 +132,7 @@ impl Workspace {
     fn settings_menu(
         &self,
         trigger: Rc<Cell<Bounds<Pixels>>>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.palette();
@@ -136,6 +141,8 @@ impl Workspace {
             .id("mden-settings-menu")
             .occlude()
             .w(rems(17.))
+            .max_h(window.viewport_size().height - rems(3.).to_pixels(window.rem_size()))
+            .overflow_y_scroll()
             .p_1()
             .rounded_md()
             .border(RULE_WIDTH)
@@ -174,6 +181,51 @@ impl Workspace {
                 theme,
                 cx,
             ))
+            .child(
+                div()
+                    .mt_1()
+                    .border_t(RULE_WIDTH)
+                    .border_color(rgb(theme.border))
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(theme.muted))
+                    .child(i18n.text(Message::DocumentCommands)),
+            )
+            .children(self.document_commands.iter().enumerate().map(
+                |(index, (label, command, focus))| {
+                    let command = *command;
+                    let label = i18n.text(*label);
+                    div()
+                        .id(("document-command", index))
+                        .role(Role::Button)
+                        .aria_label(label.clone())
+                        .flex()
+                        .items_center()
+                        .h(rems(2.))
+                        .px_2()
+                        .rounded_md()
+                        .text_sm()
+                        .child(label)
+                        .map(|row| {
+                            if self.showing_welcome() {
+                                row.text_color(rgb(theme.muted))
+                            } else {
+                                row.track_focus(focus)
+                                    .focus(move |style| style.bg(rgb(theme.raised)))
+                                    .hover(move |style| style.bg(rgb(theme.raised)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.run_menu_command(command, window, cx);
+                                    }))
+                            }
+                        })
+                },
+            ))
+    }
+
+    fn run_menu_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings(window, cx);
+        self.run_command(command, window, cx);
     }
 
     fn settings_switch(&self, setting: SettingsSwitch, cx: &mut Context<Self>) -> impl IntoElement {
@@ -323,13 +375,17 @@ impl Workspace {
             })
     }
 
-    fn settings_controls(&self) -> [&FocusHandle; 4] {
-        [
+    fn settings_controls(&self) -> Vec<&FocusHandle> {
+        let mut controls = vec![
             &self.settings_focus,
             &self.auto_save_focus,
             &self.language_focus,
             &self.tab_position_focus,
-        ]
+        ];
+        if !self.showing_welcome() {
+            controls.extend(self.document_commands.iter().map(|(_, _, focus)| focus));
+        }
+        controls
     }
 
     fn settings_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -371,6 +427,12 @@ impl Workspace {
                     self.select_settings_choice(selection, cx);
                 } else if let Some(choice) = choice {
                     self.settings_selection = Some(choice);
+                } else if let Some((_, command, _)) = self
+                    .document_commands
+                    .iter()
+                    .find(|(_, _, focus)| focus.is_focused(window))
+                {
+                    self.run_menu_command(*command, window, cx);
                 } else if self.auto_save_focus.is_focused(window) {
                     self.toggle_setting(SettingsSwitch::AutoSave, cx);
                 } else {
