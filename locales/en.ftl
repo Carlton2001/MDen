@@ -149,10 +149,13 @@ change-count = { $count ->
     [one] { $count } change
    *[other] { $count } changes
 }
-change-position = Change { $index } of { $count }
+added-position = Addition { $index } of { $count }
+modified-position = Modification { $index } of { $count }
+removed-position = Removal { $index } of { $count }
 previous-change = Previous change
 next-change = Next change
-hide-changes = Hide changes
+mark-changes-seen = Mark as reviewed
+mark-changes-seen-hint = Remove the change marks. The reloaded text stays as it is.
 export-dialog-failed = Export dialog failed
 export-failed = Export failed
 insert-image-failed = Could not insert image

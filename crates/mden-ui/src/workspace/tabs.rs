@@ -48,10 +48,12 @@ pub(super) struct TabMenu {
 /// The indicator after a tab title, by decreasing priority.
 #[derive(Clone, Copy, PartialEq)]
 enum TabMarker {
-    /// The file changed on disk with unsaved edits, or became unreadable.
+    /// The file changed on disk with unsaved edits.
     Alert,
     /// The file was removed from disk.
     Missing,
+    /// The file could not be read from disk.
+    Unreadable,
     Dirty,
     /// The file was reloaded from disk while another tab was displayed.
     Reloaded,
@@ -61,10 +63,15 @@ enum TabMarker {
 impl TabMarker {
     fn width(self) -> Rems {
         match self {
-            Self::Alert | Self::Missing => ALERT_SIZE + DIRTY_GAP,
+            Self::Alert => ALERT_SIZE + DIRTY_GAP,
             Self::Dirty | Self::Reloaded => DIRTY_SIZE + DIRTY_GAP,
-            Self::None => rems(0.),
+            Self::Missing | Self::Unreadable | Self::None => rems(0.),
         }
+    }
+
+    /// Whether the open text no longer matches a readable file, which tints the whole tab.
+    fn unavailable(self) -> bool {
+        matches!(self, Self::Missing | Self::Unreadable)
     }
 
     fn message(self) -> Option<Message> {
@@ -98,6 +105,10 @@ impl Render for TabPreview {
             .text_color(rgb(self.theme.foreground))
             .text_size(LABEL_SIZE)
             .shadow_md()
+            .when(self.marker.unavailable(), |tab| {
+                tab.border_color(rgb(self.theme.danger))
+                    .bg(unavailable_tint(self.theme))
+            })
             .child(tab_label(self.title.clone(), self.marker, self.theme))
     }
 }
@@ -121,17 +132,33 @@ fn tab_label(title: SharedString, marker: TabMarker, theme: Palette) -> gpui::Di
                 .child(title),
         )
         .map(|label| match marker {
-            TabMarker::Alert | TabMarker::Missing => {
-                label.child(Icon::TriangleAlert.sized(theme.danger, ALERT_SIZE))
-            }
+            TabMarker::Alert => label.child(Icon::TriangleAlert.sized(theme.danger, ALERT_SIZE)),
             TabMarker::Dirty => label.child(dot().bg(rgb(theme.accent))),
             TabMarker::Reloaded => label.child(
                 dot()
                     .border(RELOADED_BORDER)
                     .border_color(rgb(theme.accent)),
             ),
-            TabMarker::None => label,
+            TabMarker::Missing | TabMarker::Unreadable | TabMarker::None => label,
         })
+}
+
+/// A danger-colored tint over the tab background.
+fn unavailable_tint(theme: Palette) -> gpui::Rgba {
+    gpui::Rgba {
+        a: 0.14,
+        ..rgb(theme.danger)
+    }
+}
+
+/// A danger-colored outline and tint over a tab whose file is missing or unreadable.
+fn unavailable_overlay(theme: Palette) -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .border(RULE_WIDTH)
+        .border_color(rgb(theme.danger))
+        .bg(unavailable_tint(theme))
 }
 
 pub(super) fn tab_title(document: &Document, welcome: bool, i18n: &I18n) -> SharedString {
@@ -150,6 +177,7 @@ impl Workspace {
         let tab = &self.tabs[index];
         match &tab.disk {
             Some(change) if change.is_missing() => TabMarker::Missing,
+            Some(change) if change.message() == Message::FileUnreadable => TabMarker::Unreadable,
             Some(_) => TabMarker::Alert,
             None if tab.editor.read(cx).document().is_dirty() => TabMarker::Dirty,
             None if tab.reload.as_ref().is_some_and(|reload| reload.unseen) => TabMarker::Reloaded,
@@ -348,6 +376,9 @@ impl Workspace {
                         }
                     }),
                 )
+                .when(marker.unavailable(), |tab| {
+                    tab.relative().child(unavailable_overlay(theme))
+                })
                 .child(label)
                 .child(
                     Icon::X

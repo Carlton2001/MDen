@@ -1217,17 +1217,27 @@ impl Workspace {
         let i18n = I18n::get(cx);
         let tab = self.active();
         let reload = tab.reload.as_ref()?;
-        let count = tab.editor.read(cx).changes()?.targets.len();
-        let label = match reload.current {
-            Some(index) => {
+        let changes = tab.editor.read(cx).changes()?;
+        let count = changes.targets.len();
+        // The dot takes the color of the change reached, or of every change when they agree.
+        let (label, kind) = match reload
+            .current
+            .and_then(|index| Some((index, changes.targets.get(index)?)))
+        {
+            Some((index, target)) => {
                 let args = FluentArgs::from_iter([("index", index + 1), ("count", count)]);
-                i18n.format(Message::ChangePosition, Some(&args))
+                let label = i18n.format(target.kind.position_message(), Some(&args));
+                (label, Some(target.kind))
             }
             None => {
                 let args = FluentArgs::from_iter([("count", count)]);
-                i18n.format(Message::ChangeCount, Some(&args))
+                (
+                    i18n.format(Message::ChangeCount, Some(&args)),
+                    changes.common_kind(),
+                )
             }
         };
+        let dot = kind.map_or(theme.muted, |kind| kind.color(theme));
         let mut time = FluentArgs::new();
         time.set("time", reload.at.format("%H:%M").to_string());
         let tooltip = i18n.format(Message::ReloadedAt, Some(&time));
@@ -1259,7 +1269,7 @@ impl Workspace {
                         .items_center()
                         .gap_1p5()
                         .px_1()
-                        .child(div().size(rems(0.5)).rounded_full().bg(rgb(theme.accent)))
+                        .child(div().size(rems(0.5)).rounded_full().bg(rgb(dot)))
                         .child(label),
                     tooltip,
                     theme,
@@ -1277,17 +1287,16 @@ impl Workspace {
                             cx.listener(|this, _, window, cx| this.step_change(1, window, cx)),
                         ),
                 )
-                .child(
-                    Icon::X
-                        .bar_button(
-                            "hide-changes",
-                            i18n.text(Message::HideChanges),
-                            false,
-                            false,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.hide_changes(cx))),
-                ),
+                .child(attach_tooltip(
+                    text_bar_button(
+                        "mark-changes-seen",
+                        i18n.text(Message::MarkChangesSeen),
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.hide_changes(cx))),
+                    i18n.text(Message::MarkChangesSeenHint),
+                    theme,
+                )),
         )
     }
 }
@@ -1371,7 +1380,7 @@ impl Render for Workspace {
             let tab = self.active();
             let disk = tab.disk.as_ref().is_some_and(|change| change.visible);
             let changes = tab.reload.is_some() && tab.editor.read(cx).changes().is_some();
-            f32::from(u8::from(disk)) * 26. + f32::from(u8::from(changes)) * 15.
+            f32::from(u8::from(disk)) * 26. + f32::from(u8::from(changes)) * 24.
         };
         let show_status_labels = content_width >= rems(45. + reserved).to_pixels(self.rem_size);
         let tab_sidebar_width = |available: Pixels| {

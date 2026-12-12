@@ -15,6 +15,8 @@ pub(crate) struct Palette {
     pub accent: u32,
     pub selection: u32,
     pub danger: u32,
+    /// Blocks rewritten since the last reload.
+    pub modified: u32,
     pub keyword: u32,
     pub string: u32,
     pub comment: u32,

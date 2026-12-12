@@ -149,10 +149,13 @@ change-count = { $count ->
     [one] { $count } modification
    *[other] { $count } modifications
 }
-change-position = Modification { $index } sur { $count }
+added-position = Ajout { $index } sur { $count }
+modified-position = Modification { $index } sur { $count }
+removed-position = Suppression { $index } sur { $count }
 previous-change = Modification précédente
 next-change = Modification suivante
-hide-changes = Masquer les modifications
+mark-changes-seen = Marquer comme vu
+mark-changes-seen-hint = Retirer les marques de modification. Le texte rechargé reste tel quel.
 export-dialog-failed = Impossible d’afficher la boîte de dialogue d’exportation
 export-failed = Échec de l’exportation
 insert-image-failed = Impossible d’insérer l’image

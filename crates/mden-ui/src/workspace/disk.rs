@@ -245,7 +245,7 @@ impl Workspace {
             None => 0,
         } as usize;
         reload.current = Some(next);
-        self.go_to_document_line(targets[next], window, cx);
+        self.go_to_document_line(targets[next].line, window, cx);
         cx.notify();
     }
 

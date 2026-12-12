@@ -4023,7 +4023,13 @@ fn reloads_mark_changes_and_flag_background_and_removed_files()
                             .editor
                             .read(cx)
                             .changes()
-                            .map(|changes| changes.targets.clone())
+                            .map(|changes| {
+                                changes
+                                    .targets
+                                    .iter()
+                                    .map(|target| target.line)
+                                    .collect::<Vec<_>>()
+                            })
                     };
                     workspace.open_path(first.clone(), window, cx);
                     workspace.open_path(second.clone(), window, cx);

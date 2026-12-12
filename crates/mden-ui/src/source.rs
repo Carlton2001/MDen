@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     assets,
-    changes::ChangeMarks,
+    changes::{ChangeKind, ChangeMarks, MARK_WIDTH, REMOVAL_WIDTH},
     dimensions::{DEFAULT_REM_SIZE, RULE_WIDTH},
     live::{LivePreview, PreviewPosition},
     reader,
@@ -31,6 +31,8 @@ pub(crate) const LINE_HEIGHT: Rems = rems(1.4375);
 const FONT_SIZE: Rems = rems(0.875);
 const GUTTER: Rems = rems(3.8125);
 const TOP: Rems = rems(0.5625);
+/// Distance from the change marks to the text, between the line numbers and the text.
+const CHANGE_MARK_RIGHT: Rems = rems(0.9375);
 
 pub(crate) struct SourceScrolled {
     pub line: f32,
@@ -1169,6 +1171,74 @@ impl SourceEditor {
                 line.origin.y,
             );
             let _ = number.paint(origin, line_height, TextAlign::Left, None, window, cx);
+        }
+        if let Some(changes) = self.changes() {
+            self.paint_changes(changes, layout, window);
+        }
+    }
+
+    /// Marks the lines changed by the last reload between the line numbers and the text.
+    fn paint_changes(&self, changes: &ChangeMarks, layout: &EditorLayout, window: &mut Window) {
+        let rem_size = window.rem_size();
+        let line_height = layout.line_height;
+        let width = rems(MARK_WIDTH).to_pixels(rem_size);
+        let left = layout.bounds.left() + (GUTTER - CHANGE_MARK_RIGHT).to_pixels(rem_size);
+        let inset = rems(0.125).to_pixels(rem_size);
+        let bar = |kind: ChangeKind, top: Pixels, bottom: Pixels, window: &mut Window| {
+            window.paint_quad(
+                fill(
+                    Bounds::new(
+                        point(left, top + inset),
+                        size(width, (bottom - top - inset * 2.).max(width)),
+                    ),
+                    rgb(kind.color(self.theme)),
+                )
+                .corner_radii(width / 2.),
+            );
+        };
+        let rule = |y: Pixels, window: &mut Window| {
+            let overhang = rems((REMOVAL_WIDTH - MARK_WIDTH) / 2.).to_pixels(rem_size);
+            window.paint_quad(
+                fill(
+                    Bounds::new(
+                        point(left - overhang, y - width / 2.),
+                        size(rems(REMOVAL_WIDTH).to_pixels(rem_size), width),
+                    ),
+                    rgb(ChangeKind::Removed.color(self.theme)),
+                )
+                .corner_radii(width / 2.),
+            );
+        };
+        // Join the rows of consecutive lines changed the same way into one bar.
+        let mut run: Option<(ChangeKind, Pixels, Pixels)> = None;
+        let last_line = self.document.rope().len_lines().saturating_sub(1);
+        for line in &layout.lines {
+            let top = line.origin.y;
+            let kind = changes.line(line.number);
+            match (&mut run, kind) {
+                (Some((current, _, bottom)), Some(kind)) if *current == kind && *bottom == top => {
+                    *bottom = top + line_height;
+                }
+                (_, kind) => {
+                    if let Some((kind, top, bottom)) = run.take() {
+                        bar(kind, top, bottom, window);
+                    }
+                    run = kind.map(|kind| (kind, top, top + line_height));
+                }
+            }
+            if line.line_number.is_some() && changes.removed_above(line.number) {
+                rule(top, window);
+            }
+            // A removal at the end of a file without a final line break.
+            if line.number == last_line
+                && !line.ends_at_wrap
+                && changes.removed_above(last_line + 1)
+            {
+                rule(top + line_height, window);
+            }
+        }
+        if let Some((kind, top, bottom)) = run {
+            bar(kind, top, bottom, window);
         }
     }
 }

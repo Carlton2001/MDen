@@ -9,6 +9,7 @@ line_number = 0x738095
 accent = 0x245592
 selection = 0xd0e3ff
 danger = 0x922737
+modified = 0x1d5fb8
 keyword = 0x713991
 string = 0x365a2d
 comment = 0x4c5d73
