@@ -140,6 +140,18 @@ file-changed = File changed on disk
 file-removed = File was removed from disk
 file-unreadable = File could not be read from disk
 reload-failed = Reload failed
+keep-my-version = Keep my version
+try-again = Try again
+reloaded-from-disk = Reloaded from disk
+reloaded-at = Reloaded from disk at { $time }
+change-count = { $count ->
+    [one] { $count } change
+   *[other] { $count } changes
+}
+change-position = Change { $index } of { $count }
+previous-change = Previous change
+next-change = Next change
+hide-changes = Hide changes
 export-dialog-failed = Export dialog failed
 export-failed = Export failed
 insert-image-failed = Could not insert image

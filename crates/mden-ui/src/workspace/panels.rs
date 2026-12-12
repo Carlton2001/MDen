@@ -23,7 +23,7 @@ use crate::{
 use super::{
     CloseDocument, CommandPalette, LivePreviewMode, Mode, NewTab, NextTab, OpenDocument,
     OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument, SaveDocumentAs,
-    SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace, bar_separator, button,
+    SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace, bar_separator,
     export::{COMMANDS, Command},
     frame::WindowFrame,
     split::{Divider, DividerPosition, NavigationPanel},
@@ -1120,6 +1120,8 @@ impl Workspace {
                     )
                 },
             )
+            .children(self.disk_status(cx))
+            .children(self.change_status(cx))
             .child(div().flex_1().min_w_0().when_some(status, |bar, status| {
                 bar.child(
                     div()
@@ -1147,6 +1149,162 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
             )
     }
+}
+
+impl Workspace {
+    /// Reports a file that changed, disappeared or became unreadable on disk.
+    fn disk_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let theme = self.palette();
+        let i18n = I18n::get(cx);
+        let change = self
+            .active()
+            .disk
+            .as_ref()
+            .filter(|change| change.visible && !self.showing_welcome())?;
+        let message = change.message();
+        let (primary, action): (_, fn(&mut Self, &mut Window, &mut Context<Self>)) = match message {
+            Message::FileChanged => (Message::Reload, |this, _, cx| this.discard_and_reload(cx)),
+            Message::FileRemoved => (Message::SaveAs, |this, window, cx| {
+                this.save(true, window, cx)
+            }),
+            _ => (Message::TryAgain, |this, _, cx| this.retry_disk(cx)),
+        };
+        let secondary = if message == Message::FileChanged {
+            Message::KeepMyVersion
+        } else {
+            Message::Ignore
+        };
+        Some(
+            div()
+                .flex()
+                .min_w_0()
+                .h_full()
+                .items_center()
+                .child(bar_separator(theme))
+                .child(attach_tooltip(
+                    div()
+                        .id("disk-message")
+                        .flex()
+                        .min_w_0()
+                        .h_full()
+                        .items_center()
+                        .gap_1p5()
+                        .pl_2()
+                        .pr_1()
+                        .text_color(rgb(theme.danger))
+                        .child(Icon::TriangleAlert.sized(theme.danger, rems(0.875)))
+                        .child(div().min_w_0().truncate().child(i18n.text(message))),
+                    i18n.text(message),
+                    theme,
+                ))
+                .child(
+                    text_bar_button("disk-primary", i18n.text(primary), theme)
+                        .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx))),
+                )
+                .child(
+                    text_bar_button("disk-secondary", i18n.text(secondary), theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.ignore_external_change(cx))),
+                ),
+        )
+    }
+
+    /// Counts and navigates the changes marked by the last reload.
+    fn change_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.showing_welcome() {
+            return None;
+        }
+        let theme = self.palette();
+        let i18n = I18n::get(cx);
+        let tab = self.active();
+        let reload = tab.reload.as_ref()?;
+        let count = tab.editor.read(cx).changes()?.targets.len();
+        let label = match reload.current {
+            Some(index) => {
+                let args = FluentArgs::from_iter([("index", index + 1), ("count", count)]);
+                i18n.format(Message::ChangePosition, Some(&args))
+            }
+            None => {
+                let args = FluentArgs::from_iter([("count", count)]);
+                i18n.format(Message::ChangeCount, Some(&args))
+            }
+        };
+        let mut time = FluentArgs::new();
+        time.set("time", reload.at.format("%H:%M").to_string());
+        let tooltip = i18n.format(Message::ReloadedAt, Some(&time));
+        Some(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .h_full()
+                .items_center()
+                .child(bar_separator(theme))
+                .child(
+                    Icon::ChevronUp
+                        .bar_button(
+                            "previous-change",
+                            i18n.text(Message::PreviousChange),
+                            false,
+                            false,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.step_change(-1, window, cx)),
+                        ),
+                )
+                .child(attach_tooltip(
+                    div()
+                        .id("change-count")
+                        .flex()
+                        .h_full()
+                        .items_center()
+                        .gap_1p5()
+                        .px_1()
+                        .child(div().size(rems(0.5)).rounded_full().bg(rgb(theme.accent)))
+                        .child(label),
+                    tooltip,
+                    theme,
+                ))
+                .child(
+                    Icon::ChevronDown
+                        .bar_button(
+                            "next-change",
+                            i18n.text(Message::NextChange),
+                            false,
+                            false,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.step_change(1, window, cx)),
+                        ),
+                )
+                .child(
+                    Icon::X
+                        .bar_button(
+                            "hide-changes",
+                            i18n.text(Message::HideChanges),
+                            false,
+                            false,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.hide_changes(cx))),
+                ),
+        )
+    }
+}
+
+/// A full-height text command for the status bar.
+fn text_bar_button(id: &'static str, label: SharedString, theme: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .flex()
+        .flex_shrink_0()
+        .h_full()
+        .items_center()
+        .px_2()
+        .cursor_default()
+        .hover(move |button| button.bg(rgb(theme.raised)))
+        .child(label)
 }
 
 impl Render for Workspace {
@@ -1206,7 +1364,16 @@ impl Render for Workspace {
         let frame = WindowFrame::new(window);
         frame.configure(window);
         let content_width = frame.content_bounds(window).size.width;
-        let show_status_labels = content_width >= rems(45.).to_pixels(self.rem_size);
+        // Leave room for the disk warning and the change counter before the mode labels.
+        let reserved = if welcome {
+            0.
+        } else {
+            let tab = self.active();
+            let disk = tab.disk.as_ref().is_some_and(|change| change.visible);
+            let changes = tab.reload.is_some() && tab.editor.read(cx).changes().is_some();
+            f32::from(u8::from(disk)) * 26. + f32::from(u8::from(changes)) * 15.
+        };
+        let show_status_labels = content_width >= rems(45. + reserved).to_pixels(self.rem_size);
         let tab_sidebar_width = |available: Pixels| {
             rems(self.tab_sidebar_width)
                 .to_pixels(self.rem_size)
@@ -1295,37 +1462,6 @@ impl Render for Workspace {
             .when(self.tab_position == TabPosition::Top, |column| {
                 column.child(self.tab_bar(window, cx))
             })
-            .when_some(
-                self.active()
-                    .disk
-                    .as_ref()
-                    .filter(|change| change.visible && !welcome)
-                    .map(|change| i18n.text(change.message())),
-                |column, message| {
-                    column.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_1()
-                            .text_sm()
-                            .bg(rgb(theme.surface))
-                            .child(div().flex_1().min_w_0().truncate().child(message))
-                            .child(
-                                button("reload", i18n.text(Message::Reload), true, theme).on_click(
-                                    cx.listener(|this, _, _, cx| this.discard_and_reload(cx)),
-                                ),
-                            )
-                            .child(
-                                button("ignore", i18n.text(Message::Ignore), false, theme)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ignore_external_change(cx)
-                                    })),
-                            ),
-                    )
-                },
-            )
             .child(document_area)
             .when(self.tab_position == TabPosition::Bottom, |column| {
                 column.child(self.tab_bar(window, cx))

@@ -140,6 +140,18 @@ file-changed = Fichier modifié sur le disque
 file-removed = Fichier supprimé du disque
 file-unreadable = Impossible de lire le fichier sur le disque
 reload-failed = Échec du rechargement
+keep-my-version = Garder ma version
+try-again = Réessayer
+reloaded-from-disk = Rechargé depuis le disque
+reloaded-at = Rechargé depuis le disque à { $time }
+change-count = { $count ->
+    [one] { $count } modification
+   *[other] { $count } modifications
+}
+change-position = Modification { $index } sur { $count }
+previous-change = Modification précédente
+next-change = Modification suivante
+hide-changes = Masquer les modifications
 export-dialog-failed = Impossible d’afficher la boîte de dialogue d’exportation
 export-failed = Échec de l’exportation
 insert-image-failed = Impossible d’insérer l’image

@@ -1,6 +1,7 @@
 //! Window and editor UI for Mden.
 
 mod assets;
+mod changes;
 mod dimensions;
 mod files;
 mod i18n;

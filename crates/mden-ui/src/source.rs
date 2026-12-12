@@ -11,6 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     assets,
+    changes::ChangeMarks,
     dimensions::{DEFAULT_REM_SIZE, RULE_WIDTH},
     live::{LivePreview, PreviewPosition},
     reader,
@@ -71,6 +72,7 @@ pub(crate) struct SourceEditor {
     disclosure_states: HashMap<BlockId, bool>,
     disclosure_revision: u64,
     assets_dir: PathBuf,
+    changes: Option<ChangeMarks>,
 }
 
 struct EditorLayout {
@@ -128,6 +130,7 @@ impl SourceEditor {
             disclosure_states: HashMap::new(),
             disclosure_revision: 0,
             assets_dir: assets::default_directory(),
+            changes: None,
         }
     }
 
@@ -200,6 +203,18 @@ impl SourceEditor {
 
     pub fn live(&self) -> Option<&LivePreview> {
         self.live.as_ref()
+    }
+
+    /// Marks from the last reload, until the document is edited.
+    pub(crate) fn changes(&self) -> Option<&ChangeMarks> {
+        self.changes
+            .as_ref()
+            .filter(|changes| changes.describes(&self.document))
+    }
+
+    pub(crate) fn set_changes(&mut self, changes: Option<ChangeMarks>, cx: &mut Context<Self>) {
+        self.changes = changes;
+        cx.notify();
     }
 
     pub fn disclosure_revision(&self) -> u64 {
@@ -306,6 +321,7 @@ impl SourceEditor {
 
     pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
         self.document = document;
+        self.changes = None;
         self.syntax_revision = None;
         self.syntax = Syntax::default();
         self.syntax_task = None;

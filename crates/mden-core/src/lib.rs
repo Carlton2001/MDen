@@ -2,6 +2,7 @@
 
 mod ast;
 mod autolinks;
+mod changes;
 mod disclosure;
 mod document;
 pub mod html;
@@ -11,6 +12,7 @@ pub use ast::{
     BlockId, BlockKind, BlockNode, DocumentAst, Frontmatter, FrontmatterKind, OutlineItem,
     SpannedEvent,
 };
+pub use changes::{BlockChange, DocumentChanges};
 pub use disclosure::{Disclosure, Disclosures};
 pub use document::{Document, DocumentId, EditError, LineEnding};
 pub use search::{SearchMatch, SearchQuery};

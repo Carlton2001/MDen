@@ -208,6 +208,15 @@ messages! {
     FileRemoved => "file-removed",
     FileUnreadable => "file-unreadable",
     ReloadFailed => "reload-failed",
+    KeepMyVersion => "keep-my-version",
+    TryAgain => "try-again",
+    ReloadedFromDisk => "reloaded-from-disk",
+    ReloadedAt => "reloaded-at",
+    ChangeCount => "change-count",
+    ChangePosition => "change-position",
+    PreviousChange => "previous-change",
+    NextChange => "next-change",
+    HideChanges => "hide-changes",
     ExportDialogFailed => "export-dialog-failed",
     ExportFailed => "export-failed",
     InsertImageFailed => "insert-image-failed",
@@ -314,8 +323,10 @@ mod tests {
             ("column", 3),
             ("columns", 4),
             ("rows", 5),
+            ("index", 1),
         ]);
         args.set("ending", "LF");
+        args.set("time", "14:32");
         for message in Message::ALL {
             for (locale, bundle) in [("fr", &catalogs.french), ("en", &catalogs.english)] {
                 assert!(

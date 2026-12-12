@@ -134,6 +134,7 @@ struct Tab {
     disclosure_revision: u64,
     pending_reader: Option<BlockAnchor>,
     disk: Option<disk::ExternalChange>,
+    reload: Option<disk::Reload>,
     auto_save_task: Option<Task<()>>,
     _subscriptions: [Subscription; 6],
 }
@@ -247,6 +248,7 @@ impl Tab {
             disclosure_revision: 0,
             pending_reader: None,
             disk: None,
+            reload: None,
             auto_save_task: None,
             _subscriptions: [
                 observer,
@@ -761,6 +763,9 @@ impl Workspace {
         self.table_grid = None;
         self.tab_menu = None;
         self.selected = index;
+        if let Some(reload) = &mut self.tabs[index].reload {
+            reload.unseen = false;
+        }
         self.reveal_selected_tab();
         self.focus_panel(window, cx);
         self.reset_outline_scroll(cx);

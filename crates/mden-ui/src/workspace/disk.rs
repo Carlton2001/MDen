@@ -5,10 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::Context;
+use chrono::{DateTime, Local};
+use gpui::{Context, Window};
 use mden_core::Document;
 
-use crate::scroll;
+use crate::{changes::ChangeMarks, scroll};
 
 use super::Workspace;
 
@@ -36,7 +37,22 @@ pub(super) struct ExternalChange {
     pub visible: bool,
 }
 
+/// A document reloaded from disk whose changes are still marked.
+pub(super) struct Reload {
+    /// Text displayed before the first reload since the marks were hidden or edited away.
+    baseline: String,
+    pub at: DateTime<Local>,
+    /// Whether the reload happened while another tab was displayed.
+    pub unseen: bool,
+    /// The change last reached with the previous and next commands.
+    pub current: Option<usize>,
+}
+
 impl ExternalChange {
+    pub fn is_missing(&self) -> bool {
+        self.version == Version::Unavailable(io::ErrorKind::NotFound)
+    }
+
     pub fn message(&self) -> Message {
         match self.version {
             Version::Text(_) => Message::FileChanged,
@@ -187,6 +203,52 @@ impl Workspace {
         }
     }
 
+    pub(super) fn retry_disk(&mut self, cx: &mut Context<Self>) {
+        let path = self
+            .active()
+            .editor
+            .read(cx)
+            .document()
+            .path()
+            .map(Path::to_owned);
+        if let Some(path) = path {
+            self.inspect_disk(self.selected, &path, cx);
+        }
+    }
+
+    pub(super) fn hide_changes(&mut self, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[self.selected];
+        tab.reload = None;
+        tab.editor
+            .update(cx, |editor, cx| editor.set_changes(None, cx));
+        cx.notify();
+    }
+
+    /// Moves to the next change, or the previous one when `step` is negative.
+    pub(super) fn step_change(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[self.selected];
+        let Some(targets) = tab
+            .editor
+            .read(cx)
+            .changes()
+            .map(|changes| changes.targets.clone())
+        else {
+            return;
+        };
+        let Some(reload) = tab.reload.as_mut() else {
+            return;
+        };
+        let count = targets.len() as isize;
+        let next = match reload.current {
+            Some(current) => (current as isize + step).rem_euclid(count),
+            None if step < 0 => count - 1,
+            None => 0,
+        } as usize;
+        reload.current = Some(next);
+        self.go_to_document_line(targets[next], window, cx);
+        cx.notify();
+    }
+
     pub(super) fn ignore_external_change(&mut self, cx: &mut Context<Self>) {
         if let Some(change) = &mut self.tabs[self.selected].disk {
             change.visible = false;
@@ -195,9 +257,23 @@ impl Workspace {
     }
 
     fn reload_tab(&mut self, index: usize, next: Document, cx: &mut Context<Self>) {
+        let unseen = index != self.selected;
         let tab = &mut self.tabs[index];
         let editor = tab.editor.read(cx);
         let old = editor.document();
+        // Accumulate the changes since the marks were last hidden or invalidated by an edit.
+        let baseline = tab
+            .reload
+            .take()
+            .filter(|_| editor.changes().is_some())
+            .map_or_else(|| old.rope().to_string(), |reload| reload.baseline);
+        let changes = ChangeMarks::compare(&baseline, &next);
+        tab.reload = changes.is_some().then(|| Reload {
+            baseline,
+            at: Local::now(),
+            unseen,
+            current: None,
+        });
         let source_line = scroll::after_reload(old, &next, editor.top_line());
         let reader_line = scroll::for_block(old, tab.reader_anchor())
             .map_or(source_line, |line| scroll::after_reload(old, &next, line));
@@ -210,6 +286,7 @@ impl Workspace {
         }
         tab.editor.update(cx, |editor, cx| {
             editor.set_document(next, cx);
+            editor.set_changes(changes, cx);
             editor.scroll_to_line(source_line, cx);
         });
         cx.notify();

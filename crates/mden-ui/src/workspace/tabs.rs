@@ -24,6 +24,8 @@ const LABEL_LEFT: Rems = rems(0.75);
 const LABEL_RIGHT: Rems = rems(0.25);
 const DIRTY_SIZE: Rems = rems(0.375);
 const DIRTY_GAP: Rems = rems(0.5);
+const ALERT_SIZE: Rems = rems(0.875);
+const RELOADED_BORDER: Rems = rems(0.09375);
 pub(super) const DEFAULT_TAB_SIDEBAR_WIDTH: f32 = 12.5;
 pub(super) const MIN_TAB_SIDEBAR_WIDTH: f32 = 5.;
 pub(super) const MAX_TAB_SIDEBAR_FRACTION: f32 = 0.65;
@@ -43,9 +45,39 @@ pub(super) struct TabMenu {
     position: Point<Pixels>,
 }
 
+/// The indicator after a tab title, by decreasing priority.
+#[derive(Clone, Copy, PartialEq)]
+enum TabMarker {
+    /// The file changed on disk with unsaved edits, or became unreadable.
+    Alert,
+    /// The file was removed from disk.
+    Missing,
+    Dirty,
+    /// The file was reloaded from disk while another tab was displayed.
+    Reloaded,
+    None,
+}
+
+impl TabMarker {
+    fn width(self) -> Rems {
+        match self {
+            Self::Alert | Self::Missing => ALERT_SIZE + DIRTY_GAP,
+            Self::Dirty | Self::Reloaded => DIRTY_SIZE + DIRTY_GAP,
+            Self::None => rems(0.),
+        }
+    }
+
+    fn message(self) -> Option<Message> {
+        match self {
+            Self::Reloaded => Some(Message::ReloadedFromDisk),
+            _ => None,
+        }
+    }
+}
+
 struct TabPreview {
     title: SharedString,
-    dirty: bool,
+    marker: TabMarker,
     width: Pixels,
     theme: Palette,
 }
@@ -66,11 +98,12 @@ impl Render for TabPreview {
             .text_color(rgb(self.theme.foreground))
             .text_size(LABEL_SIZE)
             .shadow_md()
-            .child(tab_label(self.title.clone(), self.dirty, self.theme))
+            .child(tab_label(self.title.clone(), self.marker, self.theme))
     }
 }
 
-fn tab_label(title: SharedString, dirty: bool, theme: Palette) -> gpui::Div {
+fn tab_label(title: SharedString, marker: TabMarker, theme: Palette) -> gpui::Div {
+    let dot = || div().size(DIRTY_SIZE).flex_shrink_0().rounded_full();
     div()
         .flex()
         .flex_1()
@@ -80,15 +113,24 @@ fn tab_label(title: SharedString, dirty: bool, theme: Palette) -> gpui::Div {
         .gap(DIRTY_GAP)
         .pl(LABEL_LEFT)
         .pr(LABEL_RIGHT)
-        .child(div().min_w_0().truncate().child(title))
-        .when(dirty, |label| {
-            label.child(
-                div()
-                    .size(DIRTY_SIZE)
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(rgb(theme.accent)),
-            )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .when(marker == TabMarker::Missing, |title| title.line_through())
+                .child(title),
+        )
+        .map(|label| match marker {
+            TabMarker::Alert | TabMarker::Missing => {
+                label.child(Icon::TriangleAlert.sized(theme.danger, ALERT_SIZE))
+            }
+            TabMarker::Dirty => label.child(dot().bg(rgb(theme.accent))),
+            TabMarker::Reloaded => label.child(
+                dot()
+                    .border(RELOADED_BORDER)
+                    .border_color(rgb(theme.accent)),
+            ),
+            TabMarker::None => label,
         })
 }
 
@@ -104,6 +146,17 @@ pub(super) fn tab_title(document: &Document, welcome: bool, i18n: &I18n) -> Shar
 }
 
 impl Workspace {
+    fn tab_marker(&self, index: usize, cx: &App) -> TabMarker {
+        let tab = &self.tabs[index];
+        match &tab.disk {
+            Some(change) if change.is_missing() => TabMarker::Missing,
+            Some(_) => TabMarker::Alert,
+            None if tab.editor.read(cx).document().is_dirty() => TabMarker::Dirty,
+            None if tab.reload.as_ref().is_some_and(|reload| reload.unseen) => TabMarker::Reloaded,
+            None => TabMarker::None,
+        }
+    }
+
     /// Width that shows a tab's whole title, its dirty indicator and its close button.
     fn tab_content_width(&self, index: usize, window: &Window, cx: &App) -> Pixels {
         let rem = window.rem_size();
@@ -121,12 +174,8 @@ impl Workspace {
         let text = window
             .text_system()
             .shape_line(title, LABEL_SIZE.to_pixels(rem), &[run], None);
-        let dirty = if document.is_dirty() {
-            DIRTY_SIZE + DIRTY_GAP
-        } else {
-            rems(0.)
-        };
-        text.width + (LABEL_LEFT + LABEL_RIGHT + dirty + BAR_HEIGHT).to_pixels(rem)
+        let marker = self.tab_marker(index, cx).width();
+        text.width + (LABEL_LEFT + LABEL_RIGHT + marker + BAR_HEIGHT).to_pixels(rem)
     }
 
     /// Fits horizontal tabs to their titles within the minimum and maximum tab widths.
@@ -195,10 +244,10 @@ impl Workspace {
             let width = widths.get(index).copied();
             let id = self.tabs[index].id();
             let document = self.tabs[index].editor.read(cx).document();
-            let dirty = document.is_dirty();
+            let marker = self.tab_marker(index, cx);
             let active = index == self.selected && !self.home_open;
             let title = tab_title(document, self.tabs[index].welcome, &i18n);
-            let tooltip = document.path().map_or_else(
+            let path = document.path().map_or_else(
                 || title.clone(),
                 |path| {
                     std::path::absolute(path)
@@ -208,9 +257,18 @@ impl Workspace {
                         .into()
                 },
             );
+            let status = self.tabs[index]
+                .disk
+                .as_ref()
+                .map(|change| change.message())
+                .or(marker.message());
+            let tooltip: SharedString = match status {
+                Some(message) => format!("{path} · {}", i18n.text(message)).into(),
+                None => path,
+            };
             let owner = cx.weak_entity();
             let label = attach_tooltip(
-                tab_label(title.clone(), dirty, theme)
+                tab_label(title.clone(), marker, theme)
                     .text_color(rgb(if active {
                         theme.foreground
                     } else {
@@ -241,7 +299,7 @@ impl Workspace {
                             .flatten();
                         cx.new(|_| TabPreview {
                             title: title.clone(),
-                            dirty,
+                            marker,
                             width: preview
                                 .or(width)
                                 .unwrap_or_else(|| MIN_TAB_WIDTH.to_pixels(window.rem_size())),

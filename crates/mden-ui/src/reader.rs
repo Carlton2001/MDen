@@ -18,6 +18,7 @@ use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLev
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
+    changes::{ChangeMarks, mark_row},
     dimensions::RULE_WIDTH,
     i18n::{I18n, Message},
     icons::Icon,
@@ -48,9 +49,9 @@ pub(crate) fn reader(
         if let Some(frontmatter) = &ast.frontmatter
             && index == 0
         {
-            return center_column(
-                column(width_limit).child(metadata(&frontmatter.contents, theme)),
-            );
+            let row = column(width_limit).child(metadata(&frontmatter.contents, theme));
+            let mark = source.changes().and_then(ChangeMarks::frontmatter);
+            return center_column(mark_row(row, mark, false, false, (0.5, 0.5), theme));
         }
         let offset = usize::from(ast.frontmatter.is_some());
         let block_index = index.saturating_sub(offset);
@@ -80,11 +81,34 @@ pub(crate) fn reader(
         let row = column(width_limit)
             .when(index == 0, |row| row.pt_8())
             .child(body);
+        let row = mark_block(row, source.changes(), block_index, index == 0, theme);
         #[cfg(test)]
         let row = paint_probe::observe(row, index);
         center_column(row)
     })
     .size_full()
+}
+
+/// Marks a block row that changed in the last reload.
+fn mark_block(
+    row: Div,
+    changes: Option<&ChangeMarks>,
+    block: usize,
+    first: bool,
+    theme: Palette,
+) -> Div {
+    let Some(changes) = changes else {
+        return row;
+    };
+    let top = if first { 2. } else { 0.5 };
+    mark_row(
+        row,
+        changes.block(block),
+        changes.removed_before(block),
+        changes.removed_after(block),
+        (top, 0.5),
+        theme,
+    )
 }
 
 pub(crate) fn preview(
@@ -102,6 +126,7 @@ pub(crate) fn preview(
         let Some(row) = live.rows.get(index) else {
             return div().into_any_element();
         };
+        let content = row.content;
         let document = source.document();
         let rem_size = window.rem_size();
         let active = focused && live.editing && index == live.active;
@@ -205,6 +230,14 @@ pub(crate) fn preview(
             .py(ROW_PADDING)
             .when(index == 0, |row| row.pt(FIRST_ROW_TOP_PADDING))
             .child(body);
+        let row = match content {
+            Content::Block(block) => mark_block(row, source.changes(), block, index == 0, theme),
+            Content::Frontmatter => {
+                let mark = source.changes().and_then(ChangeMarks::frontmatter);
+                mark_row(row, mark, false, false, (2., 0.5), theme)
+            }
+            Content::Source => row,
+        };
         #[cfg(test)]
         let row = paint_probe::observe(row, index);
         center_column(row)

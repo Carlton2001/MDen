@@ -103,6 +103,7 @@ lucide_icons! {
     SquareCode => "square-code",
     Strikethrough => "strikethrough",
     Sun => "sun",
+    TriangleAlert => "triangle-alert",
     X => "x",
 }
 

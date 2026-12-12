@@ -3971,3 +3971,110 @@ fn the_tab_menu_saves_its_document_only_when_dirty() -> Result<(), Box<dyn std::
     });
     outcome.replace(Ok(())).map_err(Into::into)
 }
+
+#[test]
+#[ignore = "requires a native display server"]
+fn reloads_mark_changes_and_flag_background_and_removed_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let folder = dunce::canonicalize(directory.path())?;
+    let (first, second) = (folder.join("first.md"), folder.join("second.md"));
+    fs::write(&first, "# First\n\nUnchanged\n")?;
+    fs::write(&second, "# Second\n\nOne\n\nTwo\n\nThree\n")?;
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                let result = root.update(cx, |workspace, cx| {
+                    let changes = |workspace: &Workspace, index: usize, cx: &App| {
+                        workspace.tabs[index]
+                            .editor
+                            .read(cx)
+                            .changes()
+                            .map(|changes| changes.targets.clone())
+                    };
+                    workspace.open_path(first.clone(), window, cx);
+                    workspace.open_path(second.clone(), window, cx);
+                    let (background, active) = (workspace.selected - 1, workspace.selected);
+                    fs::write(&first, "# First\n\nUnchanged\n\nAdded\n")
+                        .map_err(|e| e.to_string())?;
+                    fs::write(&second, "# Second\n\nOne\n\nEdited\n\nThree\n")
+                        .map_err(|e| e.to_string())?;
+                    workspace.files_changed(vec![first.clone(), second.clone()], cx);
+                    if changes(workspace, active, cx) != Some(vec![4])
+                        || workspace.tabs[active]
+                            .reload
+                            .as_ref()
+                            .is_none_or(|r| r.unseen)
+                        || workspace.tabs[background]
+                            .reload
+                            .as_ref()
+                            .is_none_or(|r| !r.unseen)
+                    {
+                        return Err("the reloads were not marked or flagged".to_owned());
+                    }
+
+                    // A second reload keeps the earlier changes marked.
+                    fs::write(&second, "# Second\n\nEdited\n\nThree\n\nFour\n")
+                        .map_err(|e| e.to_string())?;
+                    workspace.files_changed(vec![second.clone()], cx);
+                    let targets = changes(workspace, active, cx).unwrap_or_default();
+                    if targets.len() != 2 {
+                        return Err(format!("the changes did not accumulate: {targets:?}"));
+                    }
+                    workspace.step_change(-1, window, cx);
+                    let last = workspace.tabs[active]
+                        .reload
+                        .as_ref()
+                        .and_then(|r| r.current);
+                    workspace.step_change(1, window, cx);
+                    let first_change = workspace.tabs[active]
+                        .reload
+                        .as_ref()
+                        .and_then(|r| r.current);
+                    if (last, first_change) != (Some(1), Some(0)) {
+                        return Err("the change navigation did not wrap around".to_owned());
+                    }
+                    workspace.hide_changes(cx);
+                    if changes(workspace, active, cx).is_some() {
+                        return Err("hiding the changes left them marked".to_owned());
+                    }
+
+                    workspace.select_tab(background, window, cx);
+                    if workspace.tabs[background]
+                        .reload
+                        .as_ref()
+                        .is_none_or(|r| r.unseen)
+                    {
+                        return Err("selecting the reloaded tab left it flagged".to_owned());
+                    }
+
+                    fs::remove_file(&second).map_err(|e| e.to_string())?;
+                    workspace.files_changed(vec![second.clone()], cx);
+                    let tab = &workspace.tabs[active];
+                    if tab.disk.as_ref().is_none_or(|change| !change.is_missing())
+                        || tab.editor.read(cx).document().path() != Some(second.as_path())
+                    {
+                        return Err("the removed file was not kept open with a warning".to_owned());
+                    }
+                    Ok(())
+                });
+                *finished.borrow_mut() = result;
+                cx.quit();
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
