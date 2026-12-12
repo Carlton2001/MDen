@@ -190,6 +190,7 @@ impl Workspace {
                     .overflow_x_scroll()
                     .track_scroll(&self.markdown_toolbar_scroll)
                     .items_center()
+                    // Auto margins center the tools and collapse to zero when they overflow.
                     .children(TOOLS.iter().flat_map(|&(id, label, icon, action)| {
                         let shortcut = match action {
                             Markdown::Inline(Inline::Bold) => Some("Ctrl+B"),
@@ -200,6 +201,7 @@ impl Workspace {
                         };
                         let button = icon
                             .bar_button(id, (i18n.text(label), shortcut), false, false, theme)
+                            .when(id == TOOLS[0].0, |button| button.ml_auto())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.apply_markdown(action, window, cx);
                             }));
@@ -277,6 +279,7 @@ impl Workspace {
         div()
             .relative()
             .flex_shrink_0()
+            .mr_auto()
             .h_full()
             .child(
                 Icon::Grid
@@ -463,7 +466,8 @@ mod tests {
         let finished = outcome.clone();
         let app = gpui_platform::application().with_assets(IconAssets);
         app.run(move |cx| {
-            let bounds = WindowBounds::centered(None, size(px(1000.), px(600.)), cx);
+            // Wide enough for the picker to open beside the centered grid button without snapping.
+            let bounds = WindowBounds::centered(None, size(px(1400.), px(600.)), cx);
             let Ok(handle) = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(bounds),
