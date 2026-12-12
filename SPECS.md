@@ -129,6 +129,7 @@ pub struct BlockNode {
 4. **Fenced Code Blocks:**
    * Highlight the code with syntect in the background, never while rendering. Source, the Code pane in Split, Reader and Visual Editing share the same spans, resolved against the active theme's token palette at render time so that switching themes needs no new analysis.
    * Select the grammar from the first word of the fence's info string, case-insensitively. Read TypeScript, TSX and JSX with the JavaScript grammar, and XAML and MSBuild projects with XML. Leave unknown languages, blocks over 2 MiB and the rest of a block after a line over 16 KiB uncoloured.
+   * Load each grammar on first use and keep at most two in memory. Release a grammar after 30 seconds without analysis, independently of the others.
    * Keep the spans of code blocks whose content is unchanged. While a block is being edited, keep its previous spans around the changed bytes until the new analysis arrives 75 ms after the last edit.
    * A code block has a language label and a Lucide copy icon with a **Copy code** tooltip. Clicking the icon copies the code to the clipboard.
 5. **Local Image Handling:**

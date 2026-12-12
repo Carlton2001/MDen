@@ -1,7 +1,8 @@
 //! Bounded syntax analysis, performed in the background, never during render.
 use std::{
     ops::Range,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 use syntect::{
     easy::HighlightLines,
@@ -43,6 +44,10 @@ const ALIASES: &[(&str, &str)] = &[
 const BAT_FIRST: &[&str] = &["sass", "fish"];
 /// Never chosen, even through a first line or a fence name.
 const EXCLUDED: &[&str] = &["TypeScript", "TypeScriptReact"];
+/// Each regex compiles on its first use, up to tens of MiB for a rich grammar.
+/// They stay compiled between files, then are freed once unused this long.
+const IDLE_RELEASE: Duration = Duration::from_secs(30);
+
 fn canonical(language: &str) -> String {
     let key = language.trim_start_matches('.').to_ascii_lowercase();
     ALIASES
@@ -109,8 +114,58 @@ impl Grammar {
     }
 }
 
+struct Entry {
+    key: String,
+    grammar: Option<Arc<Grammar>>,
+    used: Instant,
+}
+
+const CAPACITY: usize = 2;
+static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+
+fn expire(entries: &mut Vec<Entry>, now: Instant) {
+    entries.retain(|entry| now.duration_since(entry.used) < IDLE_RELEASE);
+}
+
 fn grammar(language: &str) -> Option<Arc<Grammar>> {
-    Grammar::load(&canonical(language)).map(Arc::new)
+    let key = canonical(language);
+    let mut entries = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(index) = entries.iter().position(|entry| entry.key == key) {
+        let mut entry = entries.remove(index);
+        entry.used = Instant::now();
+        let grammar = entry.grammar.clone();
+        entries.push(entry);
+        return grammar;
+    }
+    if entries.len() == CAPACITY {
+        entries.remove(0);
+    }
+    let grammar = Grammar::load(&key).map(Arc::new);
+    if entries.is_empty()
+        && std::thread::Builder::new()
+            .name("syntax-release".into())
+            .spawn(|| {
+                loop {
+                    let wait = {
+                        let mut entries = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+                        let now = Instant::now();
+                        expire(&mut entries, now);
+                        let Some(first) = entries.first() else { return };
+                        IDLE_RELEASE.saturating_sub(now.duration_since(first.used))
+                    };
+                    std::thread::sleep(wait);
+                }
+            })
+            .is_err()
+    {
+        return grammar;
+    }
+    entries.push(Entry {
+        key,
+        grammar: grammar.clone(),
+        used: Instant::now(),
+    });
+    grammar
 }
 
 #[derive(Clone)]
@@ -229,5 +284,27 @@ mod tests {
         assert_eq!(grammar("ts").unwrap().syntax().name, "JavaScript");
         assert_eq!(grammar("powershell").unwrap().syntax().name, "PowerShell");
         assert!(grammar("mden-unknown").is_none());
+    }
+
+    #[test]
+    fn idle_grammars_expire_independently() {
+        let start = Instant::now();
+        let mut entries = vec![
+            Entry {
+                key: "js".into(),
+                grammar: None,
+                used: start,
+            },
+            Entry {
+                key: "rust".into(),
+                grammar: None,
+                used: start + Duration::from_secs(8),
+            },
+        ];
+        expire(&mut entries, start + IDLE_RELEASE);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].key, "rust");
+        expire(&mut entries, start + IDLE_RELEASE + Duration::from_secs(8));
+        assert!(entries.is_empty());
     }
 }
