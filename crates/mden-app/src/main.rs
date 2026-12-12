@@ -154,11 +154,21 @@ fn launch(
                 Ok(mut watcher) => {
                     let (requests, pending) = async_channel::unbounded();
                     cx.background_spawn(async move {
+                        let mut last_error = None;
                         while let Ok(request) = pending.recv().await {
                             let event = match watcher.set_paths(request) {
-                                Ok(true) => FileEvent::Recheck,
-                                Ok(false) => continue,
-                                Err(error) => FileEvent::Error(error),
+                                Ok(added) => {
+                                    last_error = None;
+                                    if !added {
+                                        continue;
+                                    }
+                                    FileEvent::Recheck
+                                }
+                                Err(error) if last_error.as_ref() == Some(&error) => continue,
+                                Err(error) => {
+                                    last_error = Some(error.clone());
+                                    FileEvent::Error(error)
+                                }
                             };
                             if sender.send(event).await.is_err() {
                                 break;

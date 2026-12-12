@@ -106,6 +106,7 @@ maximize = Agrandir
 close-window = Fermer la fenêtre
 discard-document-edits = Abandonner les modifications de ce document ?
 cancel = Annuler
+ok = OK
 discard = Abandonner
 unsaved-changes = Modifications non enregistrées
 save-session-failed = Impossible d’enregistrer la session

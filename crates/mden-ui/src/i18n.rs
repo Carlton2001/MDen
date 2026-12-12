@@ -36,7 +36,7 @@ impl Language {
 
 macro_rules! messages {
     ($($(#[$attr:meta])* $variant:ident => $key:literal,)*) => {
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, PartialEq, Eq)]
         pub(crate) enum Message {
             $($(#[$attr])* $variant,)*
         }
@@ -164,6 +164,7 @@ messages! {
     CloseWindow => "close-window",
     DiscardDocumentEdits => "discard-document-edits",
     Cancel => "cancel",
+    Ok => "ok",
     Discard => "discard",
     UnsavedChanges => "unsaved-changes",
     SaveSessionFailed => "save-session-failed",

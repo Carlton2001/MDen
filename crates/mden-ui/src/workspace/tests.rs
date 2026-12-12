@@ -641,6 +641,82 @@ fn closing_the_window_keeps_drafts_after_canceling_a_tab_close()
 
 #[test]
 #[ignore = "requires a native display server"]
+fn workspace_errors_wait_for_the_open_dialog() -> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let escape = Keystroke::parse("escape")?;
+    let enter = Keystroke::parse("enter")?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                let draft = Document::from_draft("Untitled draft", "", None);
+                Workspace::new(Some(draft), None, themes, None, window, cx)
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.request_close_tab(workspace.active().id(), window, cx);
+            workspace.watch_failed("Permission denied".into(), cx);
+            workspace.watch_failed("Permission denied".into(), cx);
+            workspace.session_load_failed("Invalid session".into(), cx);
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                if !window.has_active_prompt() || root.read(cx).notices.len() != 2 {
+                    *finished.borrow_mut() =
+                        Err("errors did not queue behind the close prompt".into());
+                    cx.quit();
+                    return;
+                }
+                window.dispatch_keystroke(escape.clone(), cx);
+                after_draw(window, move |window, cx| {
+                    let workspace = root.read(cx);
+                    if !window.has_active_prompt() || workspace.notices.len() != 2 {
+                        *finished.borrow_mut() = Err("the watcher error modal did not open".into());
+                        cx.quit();
+                        return;
+                    }
+                    window.dispatch_keystroke(escape, cx);
+                    after_draw(window, move |window, cx| {
+                        if !window.has_active_prompt() || root.read(cx).notices.len() != 1 {
+                            *finished.borrow_mut() =
+                                Err("the second error modal did not open".into());
+                            cx.quit();
+                            return;
+                        }
+                        window.dispatch_keystroke(enter.clone(), cx);
+                        window.dispatch_event(
+                            PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }),
+                            cx,
+                        );
+                        after_draw(window, move |window, cx| {
+                            let workspace = root.read(cx);
+                            *finished.borrow_mut() = (!workspace.dialog_open
+                                && !window.has_active_prompt()
+                                && workspace.notices.is_empty()
+                                && workspace.focus.is_focused(window)
+                                && workspace.active().editor.read(cx).document().is_dirty())
+                            .then_some(())
+                            .ok_or_else(|| {
+                                "OK did not dismiss the last error and restore focus".into()
+                            });
+                            cx.quit();
+                        });
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn switching_tab_layout_keeps_an_overflowing_selection_visible()
 -> Result<(), Box<dyn std::error::Error>> {
     fn tab_is_visible(workspace: &Workspace) -> bool {

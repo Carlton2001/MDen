@@ -116,7 +116,7 @@ impl Workspace {
                 let result = result.await;
                 let _ = cx.update(|_, cx| {
                     weak.update(cx, |workspace, cx| {
-                        workspace.dialog_open = false;
+                        workspace.finish_dialog(cx);
                         if let Ok(Err(error)) = &result {
                             workspace.show_error(Message::ExportDialogFailed, error, cx);
                         }

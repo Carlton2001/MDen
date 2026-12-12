@@ -106,6 +106,7 @@ maximize = Maximize
 close-window = Close window
 discard-document-edits = Discard edits to this document?
 cancel = Cancel
+ok = OK
 discard = Discard
 unsaved-changes = Unsaved changes
 save-session-failed = Could not save the session
