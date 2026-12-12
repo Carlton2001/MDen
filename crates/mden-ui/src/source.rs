@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fs, ops::Range, path::PathBuf, rc::Rc};
+use std::{collections::HashMap, fs, ops::Range, path::PathBuf};
 
 use gpui::{
     AnyElement, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementInputHandler,
@@ -48,6 +48,9 @@ pub(crate) struct OpenMarkdownLink {
 
 pub(crate) struct SourceEditor {
     document: Document,
+    pub(crate) syntax: Syntax,
+    syntax_revision: Option<u64>,
+    syntax_task: Option<gpui::Task<()>>,
     theme: Palette,
     focus: FocusHandle,
     anchor: usize,
@@ -102,6 +105,9 @@ impl SourceEditor {
     pub fn new(document: Document, theme: Palette, cx: &mut Context<Self>) -> Self {
         Self {
             document,
+            syntax: Syntax::default(),
+            syntax_revision: None,
+            syntax_task: None,
             theme,
             focus: cx.focus_handle(),
             anchor: 0,
@@ -151,13 +157,13 @@ impl SourceEditor {
 
     pub fn set_live(
         &mut self,
-        syntax: Option<Rc<Syntax>>,
+        enabled: bool,
         line: usize,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        match (self.live.is_some(), syntax) {
-            (false, Some(syntax)) => {
+        match (self.live.is_some(), enabled) {
+            (false, true) => {
                 let rope = self.document.rope();
                 let restored = self.restored_preview.take();
                 let line = if restored.is_some() {
@@ -169,7 +175,7 @@ impl SourceEditor {
                     self.caret = rope.line_to_byte(line);
                     self.anchor = self.caret;
                 }
-                let mut live = LivePreview::new(&self.document, syntax, line, window.rem_size());
+                let mut live = LivePreview::new(&self.document, line, window.rem_size());
                 if let Some(position) = restored {
                     live.restore_position(position);
                 }
@@ -183,7 +189,7 @@ impl SourceEditor {
                 self.live = Some(live);
                 self.reveal_disclosures_at(line);
             }
-            (true, None) => self.live = None,
+            (true, false) => self.live = None,
             _ => return,
         }
         self.layout = None;
@@ -300,6 +306,9 @@ impl SourceEditor {
 
     pub fn set_document(&mut self, document: Document, cx: &mut Context<Self>) {
         self.document = document;
+        self.syntax_revision = None;
+        self.syntax = Syntax::default();
+        self.syntax_task = None;
         self.disclosure_states.clear();
         self.disclosures_changed();
         self.anchor = 0;
@@ -853,7 +862,45 @@ impl SourceEditor {
         ))
     }
 
+    pub fn needs_syntax(&self) -> bool {
+        self.syntax_revision != Some(self.document.revision())
+    }
+    pub fn prepare_syntax(&mut self, cx: &mut Context<Self>) {
+        let revision = self.document.revision();
+        self.syntax_revision = Some(revision);
+        self.syntax_task = None;
+        let jobs = self.syntax.prepare(self.document.ast());
+        if jobs.is_empty() {
+            return;
+        }
+        self.syntax_task = Some(cx.spawn(async move |editor, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(75))
+                .await;
+            let syntax = cx
+                .background_spawn(
+                    async move { jobs.into_iter().map(|job| job.analyse()).collect() },
+                )
+                .await;
+            let _ = editor.update(cx, |editor, cx| {
+                if editor.document.revision() == revision {
+                    editor.syntax.finish(editor.document.ast(), syntax);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     fn shape(&self, value: &str, color: u32, window: &Window) -> ShapedLine {
+        self.shape_at(value, color, None, window)
+    }
+    fn shape_at(
+        &self,
+        value: &str,
+        color: u32,
+        offset: Option<usize>,
+        window: &Window,
+    ) -> ShapedLine {
         let family = if self.query {
             INTERFACE_FONT
         } else {
@@ -867,10 +914,15 @@ impl SourceEditor {
             underline: None,
             strikethrough: None,
         };
+        let runs = if let Some(offset) = offset.filter(|_| !self.needs_syntax()) {
+            self.syntax.runs(offset, value, run, self.theme)
+        } else {
+            vec![run]
+        };
         window.text_system().shape_line(
             value.to_owned().into(),
             FONT_SIZE.to_pixels(window.rem_size()),
-            &[run],
+            &runs,
             None,
         )
     }
@@ -883,7 +935,7 @@ impl SourceEditor {
             .map(|block| block.kind)
         {
             Some(BlockKind::Heading) => self.theme.accent,
-            Some(BlockKind::CodeBlock) => self.theme.string,
+            Some(BlockKind::CodeBlock) => self.theme.foreground,
             Some(BlockKind::BlockQuote | BlockKind::Callout(_)) => self.theme.muted,
             _ => self.theme.foreground,
         }
@@ -941,7 +993,12 @@ impl SourceEditor {
                     offset: offset + segment.start,
                     origin: point(bounds.left() + gutter, origin + line_height * row),
                     ends_at_wrap: segment.end < text.len(),
-                    content: self.shape(&text[segment], color, window),
+                    content: self.shape_at(
+                        &text[segment.clone()],
+                        color,
+                        Some(offset + segment.start),
+                        window,
+                    ),
                     line_number: (row == start).then(|| {
                         self.shape(&(number + 1).to_string(), self.theme.line_number, window)
                     }),
@@ -990,7 +1047,7 @@ impl SourceEditor {
             let offset = rope.line_to_byte(row);
             let text = rope.line(row).to_string();
             let text = text.trim_end_matches(['\r', '\n']);
-            let content = self.shape(text, self.line_color(offset), window);
+            let content = self.shape_at(text, self.line_color(offset), Some(offset), window);
             if (offset..=offset + text.len()).contains(&self.caret) {
                 let caret_x = content.x_for_index(self.caret - offset);
                 inline_scroll_x =
@@ -1118,7 +1175,6 @@ impl Render for SourceEditor {
             reader::preview(
                 entity.clone(),
                 live.list.clone(),
-                live.syntax.clone(),
                 self.theme,
                 self.focus.is_focused(window),
                 (!live.full_width).then_some(reader::READING_COLUMN_WIDTH),

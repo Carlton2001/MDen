@@ -23,20 +23,8 @@ tempfile = "3"
 toml.workspace = true
 unicode-segmentation.workspace = true
 unicode-width = "0.2"
-tree-sitter-highlight = "0.26"
-tree-sitter-bash = "0.25"
-tree-sitter-c = "0.24"
-tree-sitter-cpp = "0.23"
-tree-sitter-css = "0.25"
-tree-sitter-html = "0.23"
-tree-sitter-javascript = "0.25"
-tree-sitter-json = "0.24"
-tree-sitter-python = "0.25"
-tree-sitter-rust = "0.24"
-tree-sitter-sqlite3 = "0.1"
-tree-sitter-toml-ng = "0.7"
-tree-sitter-typescript = "0.23"
-tree-sitter-yaml = "0.7"
+syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 
 [dev-dependencies]
 gpui_platform.workspace = true

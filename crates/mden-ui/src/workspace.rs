@@ -25,7 +25,6 @@ use crate::{
     source::{
         FilesDropped, ImageError, NavigateToLine, OpenMarkdownLink, SourceEditor, SourceScrolled,
     },
-    syntax::Syntax,
     theme::{Palette, Themes},
 };
 
@@ -412,7 +411,6 @@ pub struct Workspace {
     recent_folders: Vec<PathBuf>,
     recent_errors: HashMap<(bool, PathBuf), io::ErrorKind>,
     recent_check: Option<Task<()>>,
-    syntax: Rc<Syntax>,
     assets_dir: PathBuf,
     themes: Themes,
     dark: bool,
@@ -533,7 +531,6 @@ impl Workspace {
             recent_folders: Vec::new(),
             recent_errors: HashMap::new(),
             recent_check: None,
-            syntax: Rc::new(Syntax::default()),
             assets_dir,
             themes,
             dark: true,
@@ -629,9 +626,9 @@ impl Workspace {
             self.refresh_recent_paths(cx);
             return;
         }
-        let syntax = (self.mode == Mode::LivePreview).then(|| self.syntax.clone());
+        let live = self.mode == Mode::LivePreview;
         self.active().editor.update(cx, |editor, cx| {
-            editor.set_live(syntax, line, window, cx);
+            editor.set_live(live, line, window, cx);
             editor.set_preview_full_width(self.full_width, cx);
         });
         self.configure_editor_completion(cx);

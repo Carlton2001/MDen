@@ -25,6 +25,8 @@ Source: "..\..\target\release\mden.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\assets\fonts\inter\OFL.txt"; DestDir: "{app}\licenses"; DestName: "Inter-OFL.txt"; Flags: ignoreversion
 Source: "..\..\assets\fonts\jetbrains-mono\OFL.txt"; DestDir: "{app}\licenses"; DestName: "JetBrainsMono-OFL.txt"; Flags: ignoreversion
 Source: "..\..\assets\icons\lucide\LICENSE"; DestDir: "{app}\licenses"; DestName: "Lucide-LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\assets\syntaxes\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\..\assets\syntaxes\*.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Mden"; Filename: "{app}\mden.exe"

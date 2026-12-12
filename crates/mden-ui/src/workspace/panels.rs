@@ -897,7 +897,6 @@ impl Workspace {
             .child(reader(
                 tab.editor.clone(),
                 tab.reader.clone(),
-                self.syntax.clone(),
                 self.palette(),
                 width_limit,
             ))
@@ -1173,9 +1172,14 @@ impl Render for Workspace {
         }
         let theme = self.palette();
         let i18n = I18n::get(cx);
+        let welcome = self.showing_welcome();
+        if !welcome && self.active().editor.read(cx).needs_syntax() {
+            self.active()
+                .editor
+                .update(cx, |editor, cx| editor.prepare_syntax(cx));
+        }
         let editor = self.active().editor.read(cx);
         let document = editor.document();
-        let welcome = self.showing_welcome();
         let mut status = (!welcome && self.mode != Mode::Reader).then(|| {
             let (line, col) = editor.position();
             let ending = match document.line_ending() {

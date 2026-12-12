@@ -26,6 +26,7 @@ mden/
 ├── assets/
 │   ├── fonts/                  # Embedded application fonts and their licenses
 │   ├── icons/                  # SVG vector icons (UI chrome, callouts, app icon)
+│   ├── syntaxes/               # Precompiled extra grammars and their licenses
 │   └── themes/                 # Built-in TOML themes (dark.toml, light.toml, sepia.toml)
 └── crates/
     ├── mden-core/              # Pure Rust: Rope buffer, Markdown AST, search, outline, undo/redo
@@ -47,7 +48,7 @@ mden/
 | **GPU UI, Text Shaping & Windowing** | `gpui`, `gpui_platform` | Use Git dependencies from the [upstream Zed repository](https://github.com/zed-industries/zed) with `default-features = false` on both. Enable the `wayland` feature of `gpui_platform` in the Linux target dependencies. |
 | **Text Buffer** | `ropey` | $O(\log N)$ edits, UTF-8 byte/char/line conversions. |
 | **Markdown Parser** | `pulldown-cmark` | Event-based CommonMark parser with exact source byte offsets (`into_offset_iter`) and extensions as specified in §4. |
-| **Code Highlighting** | `tree-sitter` + language crates | Incremental syntax highlighting for fenced code blocks (Rust, Python, JS/TS, Bash, JSON, TOML, YAML, C/C++, SQL, HTML/CSS). |
+| **Code Highlighting** | `syntect` + `two-face` | Background highlighting of fenced code blocks with the Sublime grammars of syntect and bat, plus a precompiled PowerShell grammar. |
 | **Search / Regex** | `regex` | Fast literal and regex search across the rope buffer. |
 | **File Watching** | `notify` | `ReadDirectoryChangesW` (Windows) and `inotify` (Linux). |
 | **Native File Dialogs** | GPUI path prompts | Use GPUI for open and save dialogs. Add `rfd` only if a required behavior, such as extension filtering, needs a separate dialog implementation. Enable its `xdg-portal` backend on Linux if used. |
@@ -126,7 +127,9 @@ pub struct BlockNode {
 3. **Admonitions / Callouts:**
    * Parses GitHub/Obsidian blockquote syntax: `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]` with distinct accent border and vector icon.
 4. **Fenced Code Blocks:**
-   * Syntax highlighted via `tree-sitter` using the active theme's token palette.
+   * Highlight the code with syntect in the background, never while rendering. Source, the Code pane in Split, Reader and Visual Editing share the same spans, resolved against the active theme's token palette at render time so that switching themes needs no new analysis.
+   * Select the grammar from the first word of the fence's info string, case-insensitively. Read TypeScript, TSX and JSX with the JavaScript grammar, and XAML and MSBuild projects with XML. Leave unknown languages, blocks over 2 MiB and the rest of a block after a line over 16 KiB uncoloured.
+   * Keep the spans of code blocks whose content is unchanged. While a block is being edited, keep its previous spans around the changed bytes until the new analysis arrives 75 ms after the last edit.
    * A code block has a language label and a Lucide copy icon with a **Copy code** tooltip. Clicking the icon copies the code to the clipboard.
 5. **Local Image Handling:**
    * Relative image paths resolve against `document.path.parent()`.
@@ -144,7 +147,7 @@ Users switch modes instantly via status bar buttons or keyboard shortcuts (`Ctrl
 | Shortcut | Mode | Behavior |
 | :--- | :--- | :--- |
 | `Ctrl+1` | **Reader** | Centered reading column, zero editing chrome. |
-| `Ctrl+2` | **Source** | Raw Markdown editor with optional muted line numbers, active line highlight, soft wrap, and syntax coloring. |
+| `Ctrl+2` | **Source** | Raw Markdown editor with optional muted line numbers, active line highlight, soft wrap, and syntax coloring: headings and link text in the accent color, bold and italic text in their weight and style with muted delimiters, inline code in the string color, raw HTML in the keyword color, and fenced code highlighted by language. |
 | `Ctrl+3` | **Split** | Side-by-side `Source` (left by default) and `Reader` (right by default) with **AST-anchored bidirectional scroll sync** (interpolating scroll offset via matching `BlockNode.line_range` rather than naive percentage). |
 | `Ctrl+4` | **Visual Editing (WYSIWYM)** | Renders the document as formatted blocks; when the caret enters a `BlockNode` (or inline span), that specific element reveals its raw Markdown delimiters (`#`, `**`, `` ` ``, `[text](url)`) in-place for editing without shifting surrounding blocks. |
 
@@ -267,7 +270,7 @@ Execute milestones sequentially. Do not proceed to the next milestone until all 
 ### Milestone 2 — GPUI Window, Theme Engine & Reader/Source Views
 * Open a window through `gpui_platform::application()` and implement the title bar specified in §5.2.
 * Implement `Theme` loader (`dark.toml`, `light.toml`).
-* Build virtualized `Reader` view (headings, paragraphs, lists, blockquotes, callouts, images, `tree-sitter` code blocks) and `Source` view (cursor movement, selection, copy/paste, keyboard shortcuts).
+* Build virtualized `Reader` view (headings, paragraphs, lists, blockquotes, callouts, images, highlighted code blocks) and `Source` view (cursor movement, selection, copy/paste, keyboard shortcuts).
 * **Verification.** Run `cargo check --workspace` on Windows 11 and Linux. Inspect the resolved Linux Cargo features to ensure GPUI builds with Wayland alone, then launch in a native Wayland session. Measure startup, peak memory, scrolling, typing, and binary size against §1 using the standard and large-file corpus as specified there.
 * Verify on Windows 11 and native Wayland that the title bar moves the window from the app label and empty space, the system buttons remain clickable, and double-click maximizes or restores where supported. Repeat at minimum window width.
 * Verify that changing a distant link reference updates the rendered block, that supported HTML images render, that HTML export sanitizes raw HTML, and that `Ctrl+B` applies bold to the current editor selection.

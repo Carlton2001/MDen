@@ -1,9 +1,9 @@
-use std::{ops::Range, rc::Rc};
+use std::ops::Range;
 
 use gpui::{ListAlignment, ListOffset, ListState, Pixels, Rems, px, rems};
 use mden_core::Document;
 
-use crate::{dimensions::LIST_OVERDRAW, scrollbar::LIST_ROW_HINT, syntax::Syntax};
+use crate::{dimensions::LIST_OVERDRAW, scrollbar::LIST_ROW_HINT};
 
 pub(crate) const ROW_PADDING: Rems = rems(0.5);
 pub(crate) const FIRST_ROW_TOP_PADDING: Rems = rems(2.);
@@ -29,7 +29,6 @@ pub(crate) struct PreviewPosition {
 
 pub struct LivePreview {
     pub list: ListState,
-    pub syntax: Rc<Syntax>,
     pub rows: Vec<Row>,
     pub active: usize,
     pub editing: bool,
@@ -40,7 +39,7 @@ pub struct LivePreview {
 }
 
 impl LivePreview {
-    pub fn new(document: &Document, syntax: Rc<Syntax>, line: usize, rem_size: Pixels) -> Self {
+    pub fn new(document: &Document, line: usize, rem_size: Pixels) -> Self {
         let mut rows = Vec::new();
         rebuild_rows(document, &mut rows);
         let active = row_at(&rows, line);
@@ -56,7 +55,6 @@ impl LivePreview {
         });
         Self {
             list,
-            syntax,
             rows,
             active,
             editing: document.rope().len_bytes() == 0,

@@ -19,6 +19,7 @@ install -Dm644 packaging/linux/mden-markdown.xml "$stage/share/mime/packages/mde
 install -Dm644 assets/fonts/inter/OFL.txt "$stage/share/licenses/mden/Inter-OFL.txt"
 install -Dm644 assets/fonts/jetbrains-mono/OFL.txt "$stage/share/licenses/mden/JetBrainsMono-OFL.txt"
 install -Dm644 assets/icons/lucide/LICENSE "$stage/share/licenses/mden/Lucide-LICENSE.txt"
+install -Dm644 assets/syntaxes/*.txt assets/syntaxes/*.md -t "$stage/share/licenses/mden/"
 mkdir -p target/dist
 archive="target/dist/mden-$version-linux-$(uname -m).tar.gz"
 tar -czf "$archive" -C "$stage" bin share

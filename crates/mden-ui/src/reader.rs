@@ -38,7 +38,6 @@ const READING_FONT_SIZE: Rems = rems(1.);
 pub(crate) fn reader(
     editor: gpui::Entity<SourceEditor>,
     state: ListState,
-    syntax: std::rc::Rc<Syntax>,
     theme: Palette,
     width_limit: Option<Rems>,
 ) -> impl IntoElement {
@@ -68,7 +67,7 @@ pub(crate) fn reader(
                 block,
                 document.path(),
                 theme,
-                &syntax,
+                &source.syntax,
                 &Interaction {
                     editor: editor.clone(),
                     revision: document.revision(),
@@ -91,7 +90,6 @@ pub(crate) fn reader(
 pub(crate) fn preview(
     editor: Entity<SourceEditor>,
     state: ListState,
-    syntax: std::rc::Rc<Syntax>,
     theme: Palette,
     focused: bool,
     width_limit: Option<Rems>,
@@ -153,7 +151,7 @@ pub(crate) fn preview(
                 &document.ast().blocks[block],
                 document.path(),
                 theme,
-                &syntax,
+                &source.syntax,
                 &Interaction {
                     editor: editor.clone(),
                     revision: document.revision(),
@@ -358,7 +356,7 @@ fn render_block(
             }
         }
         let source = source.strip_suffix('\n').unwrap_or(&source);
-        let highlights = syntax.highlight(language, source, theme);
+        let highlights = syntax.highlight(block.id, source, theme);
         let content: SharedString = source.to_owned().into();
         let copy = content.clone();
         return div()
