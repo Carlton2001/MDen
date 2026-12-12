@@ -1207,17 +1207,26 @@ impl Render for Workspace {
         frame.configure(window);
         let content_width = frame.content_bounds(window).size.width;
         let show_status_labels = content_width >= rems(45.).to_pixels(self.rem_size);
-        let folder_maximum = content_width * MAX_FOLDER_FRACTION;
+        let tab_sidebar_width = |available: Pixels| {
+            rems(self.tab_sidebar_width)
+                .to_pixels(self.rem_size)
+                .min(available * MAX_TAB_SIDEBAR_FRACTION)
+        };
+        // Left tabs precede the folder panel, which follows the active document.
+        let panes_width = if self.tab_position == TabPosition::Left {
+            content_width - tab_sidebar_width(content_width)
+        } else {
+            content_width
+        };
+        let folder_maximum = panes_width * MAX_FOLDER_FRACTION;
         let folder_width = self.sidebar_open.then(|| {
             rems(self.folder_width)
                 .to_pixels(self.rem_size)
                 .min(folder_maximum)
         });
-        let mut document_width = content_width - folder_width.unwrap_or_default();
-        if self.tab_position.is_vertical() {
-            document_width -= rems(self.tab_sidebar_width)
-                .to_pixels(self.rem_size)
-                .min(document_width * MAX_TAB_SIDEBAR_FRACTION);
+        let mut document_width = panes_width - folder_width.unwrap_or_default();
+        if self.tab_position == TabPosition::Right {
+            document_width -= tab_sidebar_width(document_width);
         }
         let overlay_outline = document_width < rems(30.).to_pixels(self.rem_size);
         let outline_maximum = document_width
@@ -1238,9 +1247,6 @@ impl Render for Workspace {
             .min_w_0()
             .min_h_0()
             .w_full()
-            .when(self.tab_position == TabPosition::Left, |pane| {
-                pane.child(self.tab_bar(cx))
-            })
             .child(
                 div()
                     .relative()
@@ -1271,14 +1277,11 @@ impl Render for Workspace {
                     }),
             )
             .when(self.tab_position == TabPosition::Right, |pane| {
-                pane.child(self.tab_bar(cx))
-            })
-            .when(self.tab_position.is_vertical(), |pane| {
-                pane.child(Divider {
+                pane.child(self.tab_bar(cx)).child(Divider {
                     owner: cx.weak_entity(),
                     position: DividerPosition::Tabs {
                         width: self.tab_sidebar_width,
-                        right: self.tab_position == TabPosition::Right,
+                        right: true,
                     },
                     theme,
                 })
@@ -1441,17 +1444,39 @@ impl Render for Workspace {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .when_some(folder_width, |pane, width| {
-                        pane.child(self.folder_panel(width, cx))
+                    .when(self.tab_position == TabPosition::Left, |pane| {
+                        pane.child(self.tab_bar(cx))
                     })
-                    .child(document_column)
-                    .when_some(folder_width, |pane, width| {
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .when_some(folder_width, |pane, width| {
+                                pane.child(self.folder_panel(width, cx))
+                            })
+                            .child(document_column)
+                            .when_some(folder_width, |pane, width| {
+                                pane.child(Divider {
+                                    owner: cx.weak_entity(),
+                                    position: DividerPosition::Navigation {
+                                        panel: NavigationPanel::Folder,
+                                        width,
+                                        maximum: folder_maximum,
+                                    },
+                                    theme,
+                                })
+                            }),
+                    )
+                    .when(self.tab_position == TabPosition::Left, |pane| {
                         pane.child(Divider {
                             owner: cx.weak_entity(),
-                            position: DividerPosition::Navigation {
-                                panel: NavigationPanel::Folder,
-                                width,
-                                maximum: folder_maximum,
+                            position: DividerPosition::Tabs {
+                                width: self.tab_sidebar_width,
+                                right: false,
                             },
                             theme,
                         })
