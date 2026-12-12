@@ -260,10 +260,10 @@ impl Workspace {
     fn folder_panel(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
-        let close = Icon::X
+        let hide = Icon::ChevronLeft
             .bar_button(
-                "close-folder-panel",
-                (i18n.text(Message::CloseFolderPanel), "Ctrl+Shift+B"),
+                "hide-folder-panel",
+                (i18n.text(Message::HideFolderPanel), "Ctrl+Shift+B"),
                 false,
                 false,
                 theme,
@@ -279,7 +279,7 @@ impl Workspace {
 
         let Some(folder) = &self.folder else {
             return panel
-                .child(navigation_header(i18n.text(Message::Folder), theme).child(close))
+                .child(navigation_header(i18n.text(Message::Folder), theme).child(hide))
                 .child(
                     div().h(BAR_HEIGHT).text_xs().child(
                         Icon::FolderOpen
@@ -316,7 +316,7 @@ impl Workspace {
                                 this.choose_paths(true, false, window, cx);
                             })),
                     )
-                    .child(close),
+                    .child(hide),
             )
             .child(attach_tooltip(
                 navigation_name().id("folder-name").child(name.clone()),
@@ -446,10 +446,10 @@ impl Workspace {
             })
             .child(
                 navigation_header(i18n.text(Message::Outline), theme).child(
-                    Icon::X
+                    Icon::ChevronRight
                         .bar_button(
-                            "close-outline",
-                            i18n.text(Message::CloseOutline),
+                            "hide-outline",
+                            i18n.text(Message::HideOutline),
                             false,
                             false,
                             theme,

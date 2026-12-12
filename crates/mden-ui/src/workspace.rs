@@ -456,7 +456,6 @@ impl Workspace {
             document.mark_saved(path);
         }
         let show_folder = folder.is_some();
-        let folder = folder.or_else(|| document.as_ref()?.path()?.parent().map(Path::to_owned));
         let (assets_dir, error) = match assets::directory() {
             Ok(directory) => (directory, None),
             Err(error) => (
@@ -1038,11 +1037,6 @@ impl Workspace {
         }
         let text = std::fs::read_to_string(&path)?;
         welcome::remember_path(&mut self.recent_files, path.clone());
-        if self.folder.is_none()
-            && let Some(parent) = path.parent()
-        {
-            self.set_folder(parent.to_path_buf(), cx);
-        }
         let mode = match self.mode {
             Mode::Split | Mode::LivePreview => self.mode,
             _ => Mode::Reader,
