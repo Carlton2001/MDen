@@ -1277,7 +1277,7 @@ impl Render for Workspace {
                     }),
             )
             .when(self.tab_position == TabPosition::Right, |pane| {
-                pane.child(self.tab_bar(cx)).child(Divider {
+                pane.child(self.tab_bar(window, cx)).child(Divider {
                     owner: cx.weak_entity(),
                     position: DividerPosition::Tabs {
                         width: self.tab_sidebar_width,
@@ -1293,7 +1293,7 @@ impl Render for Workspace {
             .min_w_0()
             .h_full()
             .when(self.tab_position == TabPosition::Top, |column| {
-                column.child(self.tab_bar(cx))
+                column.child(self.tab_bar(window, cx))
             })
             .when_some(
                 self.active()
@@ -1328,7 +1328,7 @@ impl Render for Workspace {
             )
             .child(document_area)
             .when(self.tab_position == TabPosition::Bottom, |column| {
-                column.child(self.tab_bar(cx))
+                column.child(self.tab_bar(window, cx))
             });
         let content = div()
             .relative()
@@ -1445,7 +1445,7 @@ impl Render for Workspace {
                     .w_full()
                     .overflow_hidden()
                     .when(self.tab_position == TabPosition::Left, |pane| {
-                        pane.child(self.tab_bar(cx))
+                        pane.child(self.tab_bar(window, cx))
                     })
                     .child(
                         div()

@@ -3792,6 +3792,22 @@ fn tabs_can_be_reordered_and_the_vertical_sidebar_fits_its_labels()
             window.on_next_frame(move |window, _| {
                 window.on_next_frame(move |window, cx| {
                     let workspace = root.read(cx);
+                    let rem = window.rem_size();
+                    let width = |index| {
+                        workspace
+                            .tab_scroll
+                            .bounds_for_item(index)
+                            .unwrap()
+                            .size
+                            .width
+                    };
+                    if width(0) != rems(9.75).to_pixels(rem) || width(1) != rems(16.).to_pixels(rem)
+                    {
+                        *finished.borrow_mut() =
+                            Err("horizontal tabs did not fit their titles within the width limits");
+                        cx.quit();
+                        return;
+                    }
                     let from = tab_point(workspace, 0);
                     let to = tab_point(workspace, 1) + gpui::point(px(10.), Pixels::ZERO);
                     drag(from, to, window, cx);

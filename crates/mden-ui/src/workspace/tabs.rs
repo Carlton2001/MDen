@@ -1,9 +1,9 @@
 use std::path::Path;
 
 use gpui::{
-    AnimationExt, Context, DispatchPhase, DragMoveEvent, EntityId, HitboxBehavior, Pixels, Point,
-    Rems, Render, ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringConfig, TextRun,
-    Window, anchored, canvas, deferred, div, point, prelude::*, px, rems, rgb,
+    AnimationExt, App, Context, DispatchPhase, DragMoveEvent, EntityId, HitboxBehavior, Pixels,
+    Point, Rems, Render, ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringConfig,
+    TextRun, Window, anchored, canvas, deferred, div, point, prelude::*, px, rems, rgb,
 };
 use mden_core::Document;
 
@@ -17,7 +17,8 @@ use crate::{
 
 use super::{TabPosition, Workspace};
 
-const TAB_WIDTH: Rems = rems(9.75);
+const MIN_TAB_WIDTH: Rems = rems(9.75);
+const MAX_TAB_WIDTH: Rems = rems(16.);
 const LABEL_SIZE: Rems = rems(0.875);
 const LABEL_LEFT: Rems = rems(0.75);
 const LABEL_RIGHT: Rems = rems(0.25);
@@ -103,10 +104,53 @@ pub(super) fn tab_title(document: &Document, welcome: bool, i18n: &I18n) -> Shar
 }
 
 impl Workspace {
-    pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Width that shows a tab's whole title, its dirty indicator and its close button.
+    fn tab_content_width(&self, index: usize, window: &Window, cx: &App) -> Pixels {
+        let rem = window.rem_size();
+        let tab = &self.tabs[index];
+        let document = tab.editor.read(cx).document();
+        let title = tab_title(document, tab.welcome, &I18n::get(cx));
+        let run = TextRun {
+            len: title.len(),
+            font: gpui::font(INTERFACE_FONT),
+            color: Default::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text = window
+            .text_system()
+            .shape_line(title, LABEL_SIZE.to_pixels(rem), &[run], None);
+        let dirty = if document.is_dirty() {
+            DIRTY_SIZE + DIRTY_GAP
+        } else {
+            rems(0.)
+        };
+        text.width + (LABEL_LEFT + LABEL_RIGHT + dirty + BAR_HEIGHT).to_pixels(rem)
+    }
+
+    /// Fits horizontal tabs to their titles within the minimum and maximum tab widths.
+    fn horizontal_tab_widths(&self, window: &Window, cx: &App) -> Vec<Pixels> {
+        let rem = window.rem_size();
+        let (minimum, maximum) = (MIN_TAB_WIDTH.to_pixels(rem), MAX_TAB_WIDTH.to_pixels(rem));
+        (0..self.tabs.len())
+            .map(|index| {
+                self.tab_content_width(index, window, cx)
+                    .ceil()
+                    .clamp(minimum, maximum)
+            })
+            .collect()
+    }
+
+    pub(super) fn tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
         let vertical = self.tab_position.is_vertical();
+        let widths = if vertical {
+            Vec::new()
+        } else {
+            self.horizontal_tab_widths(window, cx)
+        };
         let axis = if vertical {
             Axis::Vertical
         } else {
@@ -122,14 +166,15 @@ impl Workspace {
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DraggedTab>, window, cx| {
                     let id = event.drag(cx).0;
-                    let target = this.tab_destination(id, event.event.position, window);
+                    let target = this.tab_destination(id, event.event.position, window, cx);
                     this.tab_drag = Some(TabDrag { id, target });
                     cx.notify();
                 }),
             )
             .on_drop(cx.listener(|this, drag: &DraggedTab, window, cx| {
                 this.tab_drag = None;
-                if let Some(target) = this.tab_destination(drag.0, window.mouse_position(), window)
+                if let Some(target) =
+                    this.tab_destination(drag.0, window.mouse_position(), window, cx)
                 {
                     this.move_tab(drag.0, target);
                 }
@@ -141,8 +186,13 @@ impl Workspace {
             let from = self.tabs.iter().position(|tab| tab.id() == drag.id)?;
             Some((from, drag.target?))
         });
-        let stride = if vertical { BAR_HEIGHT } else { TAB_WIDTH };
+        // Shifted tabs make room for the dragged tab, so they move by its size.
+        let stride = match gap {
+            Some((from, _)) if !vertical => widths[from],
+            _ => BAR_HEIGHT.to_pixels(window.rem_size()),
+        };
         for index in 0..self.tabs.len() {
+            let width = widths.get(index).copied();
             let id = self.tabs[index].id();
             let document = self.tabs[index].editor.read(cx).document();
             let dirty = document.is_dirty();
@@ -193,7 +243,8 @@ impl Workspace {
                             title: title.clone(),
                             dirty,
                             width: preview
-                                .unwrap_or_else(|| TAB_WIDTH.to_pixels(window.rem_size())),
+                                .or(width)
+                                .unwrap_or_else(|| MIN_TAB_WIDTH.to_pixels(window.rem_size())),
                             theme,
                         })
                     }),
@@ -265,7 +316,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .h(BAR_HEIGHT)
                     .when(vertical, |slot| slot.w_full())
-                    .when(!vertical, |slot| slot.w(TAB_WIDTH))
+                    .when_some(width, |slot, width| slot.w(width))
                     .child(tab.with_spring(
                         ("tab-shift", id),
                         SpringAnimation::new(SpringConfig::new(700., 53., 1.)).to(shift),
@@ -542,7 +593,7 @@ impl Workspace {
                                 point(next, Pixels::ZERO)
                             });
                             let target =
-                                this.tab_destination(drag.id, window.mouse_position(), window);
+                                this.tab_destination(drag.id, window.mouse_position(), window, cx);
                             this.tab_drag = Some(TabDrag { target, ..drag });
                             cx.notify();
                         }
@@ -571,6 +622,7 @@ impl Workspace {
         id: EntityId,
         pointer: Point<Pixels>,
         window: &Window,
+        cx: &App,
     ) -> Option<usize> {
         let from = self.tabs.iter().position(|tab| tab.id() == id)?;
         let scroll = &self.tab_scroll;
@@ -579,13 +631,21 @@ impl Workspace {
             return None;
         }
         let point = pointer - bounds.origin - scroll.offset();
-        let (position, step) = if self.tab_position.is_vertical() {
-            (point.y, BAR_HEIGHT)
+        // Insert at the slot boundary nearest to the pointer.
+        let slot = if self.tab_position.is_vertical() {
+            let step = BAR_HEIGHT.to_pixels(window.rem_size());
+            (((point.y / step) + 0.5) as usize).min(self.tabs.len())
         } else {
-            (point.x, TAB_WIDTH)
+            let mut start = px(0.);
+            self.horizontal_tab_widths(window, cx)
+                .into_iter()
+                .take_while(|&width| {
+                    let center = start + width / 2.;
+                    start += width;
+                    center < point.x
+                })
+                .count()
         };
-        let slot =
-            (((position / step.to_pixels(window.rem_size())) + 0.5) as usize).min(self.tabs.len());
         Some(slot - usize::from(slot > from))
     }
 
@@ -601,33 +661,8 @@ impl Workspace {
 
     pub(super) fn fit_tab_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         let rem = window.rem_size();
-        let i18n = I18n::get(cx);
-        let font = gpui::font(INTERFACE_FONT);
-        let width = self
-            .tabs
-            .iter()
-            .map(|tab| {
-                let document = tab.editor.read(cx).document();
-                let title = tab_title(document, tab.welcome, &i18n);
-                let run = TextRun {
-                    len: title.len(),
-                    font: font.clone(),
-                    color: Default::default(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let text =
-                    window
-                        .text_system()
-                        .shape_line(title, LABEL_SIZE.to_pixels(rem), &[run], None);
-                let dirty = if document.is_dirty() {
-                    DIRTY_SIZE + DIRTY_GAP
-                } else {
-                    rems(0.)
-                };
-                text.width + (LABEL_LEFT + LABEL_RIGHT + dirty + BAR_HEIGHT).to_pixels(rem)
-            })
+        let width = (0..self.tabs.len())
+            .map(|index| self.tab_content_width(index, window, cx))
             .max()
             .unwrap_or_default();
         self.tab_sidebar_width = (width.as_f32().ceil() / rem.as_f32()).max(MIN_TAB_SIDEBAR_WIDTH);
