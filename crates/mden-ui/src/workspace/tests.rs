@@ -917,7 +917,7 @@ fn overflowing_tabs_scroll_with_arrows_and_the_wheel_in_each_position()
                     timer.timer(settle).await;
                     let vertical = position.is_vertical();
                     let along = |offset: Point<Pixels>| if vertical { offset.y } else { offset.x };
-                    let expected = handle.update(cx, |workspace, window, cx| {
+                    let (back, forward, expected) = handle.update(cx, |workspace, window, _| {
                         let viewport = workspace.tab_scroll.bounds();
                         let half_button = BAR_HEIGHT.to_pixels(window.rem_size()) / 2.;
                         let (length, back, forward) = if vertical {
@@ -933,25 +933,33 @@ fn overflowing_tabs_scroll_with_arrows_and_the_wheel_in_each_position()
                                 point(viewport.right() + half_button, viewport.center().y),
                             )
                         };
+                        let step = (length * 0.75).max(rems(5.).to_pixels(window.rem_size()));
+                        (
+                            back,
+                            forward,
+                            -((step * 2.).min(along(workspace.tab_scroll.max_offset()))),
+                        )
+                    })?;
+                    // Dispatch outside the workspace update so that listeners can update it.
+                    cx.update_window(handle.into(), |_, window, cx| {
                         click_at(back, MouseButton::Left, window, cx);
                         click_at(forward, MouseButton::Left, window, cx);
                         click_at(forward, MouseButton::Left, window, cx);
-                        let step = (length * 0.75).max(rems(5.).to_pixels(window.rem_size()));
-                        -((step * 2.).min(along(workspace.tab_scroll.max_offset())))
                     })?;
                     timer.timer(settle).await;
-                    let offset = handle.update(cx, |workspace, window, cx| {
+                    let (offset, center) = handle.update(cx, |workspace, _, _| {
                         let scroll = &workspace.tab_scroll;
-                        let offset = scroll.offset();
+                        (scroll.offset(), scroll.bounds().center())
+                    })?;
+                    cx.update_window(handle.into(), |_, window, cx| {
                         window.dispatch_event(
                             PlatformInput::Scroll(ScrollEvent {
-                                position: scroll.bounds().center(),
+                                position: center,
                                 delta: ScrollDelta::Pixels(point(px(0.), px(40.))),
                                 ..Default::default()
                             }),
                             cx,
                         );
-                        offset
                     })?;
                     if expected >= px(0.) || (along(offset) - expected).abs() > px(1.) {
                         return Err(format!(
