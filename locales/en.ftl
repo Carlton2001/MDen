@@ -106,6 +106,7 @@ pdf-previous = Previous
 pdf-next = Next
 insert-note-template = Insert Markdown note callout
 toggle-word-count = Toggle word count
+metadata = Metadata
 plain-text = Plain text
 details = Details
 copy-code = Copy code

@@ -386,3 +386,50 @@ fn pdf_respects_intrinsic_and_html_image_widths_and_alignment() -> io::Result<()
     }
     Ok(())
 }
+
+#[test]
+fn demo_alerts_have_distinct_colors_and_embedded_icons() -> io::Result<()> {
+    use mden_export::presentation::ALERTS;
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("demo.html");
+    let document = Document::new(include_str!("../../../DEMO_MARKDOWN.md"), None);
+    Format::Html.write(&document, &output)?;
+    let html = fs::read_to_string(output)?;
+    assert_eq!(
+        html.matches("--icon: url(data:image/svg+xml;base64,")
+            .count(),
+        5
+    );
+    for (index, style) in ALERTS.iter().enumerate() {
+        let class = format!("markdown-alert-{}", style.label.to_ascii_lowercase());
+        assert!(html.contains(&format!("<blockquote class=\"{class}\">")));
+        assert!(html.contains(&format!(
+            ".{class} {{ --accent: #{:06x}; background: #{:06x};",
+            style.accent, style.tint
+        )));
+        for other in &ALERTS[..index] {
+            assert_ne!(style.accent, other.accent);
+            assert_ne!(style.dark_accent, other.dark_accent);
+            assert_ne!(style.svg, other.svg);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "pdf-export")]
+#[test]
+fn pdf_alerts_use_the_shared_palette() -> io::Result<()> {
+    let source = "> [!NOTE]\n> A\n\n> [!TIP]\n> B\n\n> [!IMPORTANT]\n> C\n\n> [!WARNING]\n> D\n\n> [!CAUTION]\n> E";
+    let pdf = mden_export::Pdf::compile(&Document::new(source, None))?;
+    let page = pdf.page(0).unwrap();
+    for style in mden_export::presentation::ALERTS {
+        for color in [style.accent, style.tint] {
+            assert!(
+                page.pixels()
+                    .any(|pixel| pixel.0[..3] == color.to_be_bytes()[1..]),
+                "missing {color:06x}"
+            );
+        }
+    }
+    Ok(())
+}

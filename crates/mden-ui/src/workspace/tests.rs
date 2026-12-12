@@ -1723,6 +1723,26 @@ fn raw_html_styles_render_and_links_jump_to_custom_anchors()
         .ast()
         .anchor_line("destination")
         .ok_or("missing named anchor")?;
+    check_reader_navigation(document, 1, line)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn reader_navigates_from_a_callout_to_a_footnote() -> Result<(), Box<dyn std::error::Error>> {
+    let text = format!(
+        "> [!TIP]\n> See this[^ref].\n>\n> ### Heading\n>\n> | A | B |\n> | --- | --- |\n> | 1 | 2 |\n>\n> ```rust\n> fn run() {{}}\n> ```\n\n{}[^ref]: Definition.\n",
+        "More text.\n\n".repeat(45)
+    );
+    let document = Document::new(&text, None);
+    let line = document.ast().blocks.last().unwrap().line_range.start;
+    check_reader_navigation(document, text.find("[^ref]").unwrap(), line)
+}
+
+fn check_reader_navigation(
+    document: Document,
+    offset: usize,
+    line: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
     let themes = Themes::load()?;
     let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
     let finished = outcome.clone();
@@ -1742,7 +1762,7 @@ fn raw_html_styles_render_and_links_jump_to_custom_anchors()
             paint_probe::clear_hits();
             let weak = cx.weak_entity();
             after_draw(window, move |window, cx| {
-                let Some(hit) = paint_probe::hit(1) else {
+                let Some(hit) = paint_probe::hit(offset) else {
                     *finished.borrow_mut() = Err("the reader did not paint the link");
                     cx.quit();
                     return;
@@ -1757,7 +1777,7 @@ fn raw_html_styles_render_and_links_jump_to_custom_anchors()
                             if editor.position().0 == line && top.is_some_and(|top| top > 40.) {
                                 Ok(())
                             } else {
-                                Err("the reader did not navigate to the custom anchor")
+                                Err("the reader did not navigate to the target line")
                             }
                         })
                         .unwrap_or(Err("the workspace closed before navigation"));

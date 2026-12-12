@@ -22,6 +22,12 @@ pub(crate) struct Palette {
     pub function: u32,
 }
 
+impl Palette {
+    pub fn is_dark(self) -> bool {
+        gpui::Hsla::from(gpui::rgb(self.background)).l < 0.5
+    }
+}
+
 pub struct Themes {
     pub(crate) dark: Palette,
     pub(crate) light: Palette,

@@ -11,6 +11,7 @@ use mden_core::Document;
 mod html;
 #[cfg(feature = "pdf-export")]
 mod pdf;
+pub mod presentation;
 #[cfg(feature = "pdf-export")]
 pub use pdf::{Pdf, PdfSource, PdfStyle};
 
@@ -66,17 +67,6 @@ fn write_output(
     file.write_all(&contents)?;
     file.persist(destination).map_err(|error| error.error)?;
     Ok(())
-}
-
-fn alert_label(kind: pulldown_cmark::BlockQuoteKind) -> &'static str {
-    use pulldown_cmark::BlockQuoteKind::*;
-    match kind {
-        Note => "Note",
-        Tip => "Tip",
-        Important => "Important",
-        Warning => "Warning",
-        Caution => "Caution",
-    }
 }
 
 fn title(document: &Document) -> &str {

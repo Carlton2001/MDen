@@ -241,3 +241,20 @@ fn searches_unicode_words_and_maps_matches_back_to_the_document() -> Result<(), 
     assert!(query.find_all(&document).is_err());
     Ok(())
 }
+
+#[test]
+fn footnotes_keep_their_number_and_follow_edits() {
+    let mut doc = Document::new("One[^b] two[^a] again[^b].\n\n[^a]: A\n\n[^b]: B", None);
+    for line in [4, 6] {
+        let ast = doc.ast();
+        assert_eq!(ast.footnotes["b"].number, 1);
+        assert_eq!(ast.footnotes["a"].number, 2);
+        assert_eq!(
+            ast.blocks[ast.footnotes["b"].definition.unwrap()]
+                .line_range
+                .start,
+            line
+        );
+        doc.apply_edit(0..0, "Intro\n\n").unwrap();
+    }
+}

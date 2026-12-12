@@ -15,7 +15,7 @@ use typst::{
     utils::LazyHash,
 };
 
-use crate::{alert_label, image, safe_link, title};
+use crate::{image, presentation, safe_link, title};
 
 static LIBRARY: LazyLock<LazyHash<Library>> = LazyLock::new(|| LazyHash::new(Library::default()));
 mod fonts;
@@ -104,19 +104,31 @@ impl PdfSource {
             quoted(title(document))
         )
         .ok();
+        use presentation::{
+            BORDER, QUOTE_BACKGROUND, QUOTE_RULE, SURFACE, TABLE_HEADER, TABLE_TEXT,
+        };
+        writeln!(
+            conversion.output,
+            r#"
+#let border = 0.6pt + rgb("{BORDER:06x}")
+#let surface = rgb("{SURFACE:06x}")
+#let quote-rule = rgb("{QUOTE_RULE:06x}")
+#let quote-background = rgb("{QUOTE_BACKGROUND:06x}")
+#let table-header = rgb("{TABLE_HEADER:06x}")
+#let table-text = rgb("{TABLE_TEXT:06x}")"#
+        )
+        .unwrap();
         conversion.output.push_str(
             r#"
 #set page(paper: "a4", margin: 20mm)
 #set par(justify: false)
 #show link: set text(fill: rgb("245a96"))
-#let border = 0.6pt + rgb("b6c4d5")
-#let surface = rgb("f5f7fa")
 #set table(
   stroke: border,
   inset: (x: 0.65em, y: 0.4em),
-  fill: (_, y) => if y == 0 { rgb("dce9f8") } else if calc.even(y) { surface },
+  fill: (_, y) => if y == 0 { table-header } else if calc.even(y) { surface },
 )
-#show table.cell.where(y: 0): set text(weight: "bold", fill: rgb("193d66"))
+#show table.cell.where(y: 0): set text(weight: "bold", fill: table-text)
 #let content-height = 297mm - 2 * 20mm
 #let panel(body, background: surface, accent: none) = layout(size => {
   let frame = block.with(
@@ -126,21 +138,14 @@ impl PdfSource {
   let height = measure(frame(body)).height
   frame(breakable: height > content-height, body)
 })
-#let callout(label, body) = {
-  let (accent, tint) = (
-    Note: ("245592", "f1f6fd"),
-    Tip: ("14674b", "eff9f4"),
-    Important: ("70419b", "f7f3fc"),
-    Warning: ("915609", "fff8e9"),
-    Caution: ("a12e42", "fff3f4"),
-  ).at(label)
+#let callout(label, accent, tint, icon, body) = {
   panel(accent: rgb(accent), background: rgb(tint))[
-    #block(sticky: true, below: 0.55em, text(fill: rgb(accent), weight: "bold", label))
+    #block(sticky: true, below: 0.55em, [ #box(baseline: 15%, image(icon, width: 1.1em)) #text(fill: rgb(accent), weight: "bold", label)])
     #body
   ]
 }
 #show raw.where(block: true): it => panel(it)
-#show quote.where(block: true): it => panel(it.body, accent: rgb("607995"), background: rgb("fafbfd"))
+#show quote.where(block: true): it => panel(it.body, accent: quote-rule, background: quote-background)
 #let picture(src, alt, width, position) = layout(size => {
   let requested = if width == auto {
     measure(image(src)).width
@@ -379,7 +384,18 @@ impl<'a> Conversion<'a> {
             Tag::Strikethrough => "#strike[".into(),
             Tag::BlockQuote(None) => "#quote(block: true)[".into(),
             Tag::BlockQuote(Some(kind)) => {
-                format!("#callout({})[", quoted(alert_label(*kind)))
+                let style = presentation::alert(*kind);
+                let path = format!("alert-{}.svg", style.label);
+                self.images
+                    .entry(file_id(&path))
+                    .or_insert_with(|| Bytes::new(style.colored_svg().into_bytes()));
+                format!(
+                    "#callout({}, \"{:06x}\", \"{:06x}\", {})[",
+                    quoted(style.label),
+                    style.accent,
+                    style.tint,
+                    quoted(&path)
+                )
             }
             Tag::Link { dest_url, .. } => {
                 if let Some(name) = dest_url.strip_prefix('#')
@@ -570,10 +586,9 @@ impl<'a> Conversion<'a> {
             write!(self.output, "#footnote(<mden-note-{number}>)").ok();
             return;
         }
-        if let Some(block) = self.document.ast().blocks.iter().find(|block| {
-            matches!(block.events.first().map(|span| &span.event),
-                Some(Event::Start(Tag::FootnoteDefinition(name))) if name.as_ref() == label)
-        }) {
+        let ast = self.document.ast();
+        if let Some(index) = ast.footnotes.get(label).and_then(|note| note.definition) {
+            let block = &ast.blocks[index];
             let number = self.notes.len() + 1;
             self.notes.insert(label, number);
             self.output.push_str("#footnote[");

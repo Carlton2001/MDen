@@ -5,14 +5,40 @@ mod engine;
 use crate::theme::Palette;
 use engine::Span;
 use gpui::{HighlightStyle, TextRun, rgb};
-use mden_core::{BlockId, BlockKind, DocumentAst};
+use mden_core::{BlockId, DocumentAst, SpannedEvent};
 use pulldown_cmark::{CodeBlockKind, Event, Tag};
 use std::{collections::HashMap, ops::Range};
+
+// An outer Markdown block can contain several fenced code blocks.
+type CodeId = (BlockId, usize);
+
+fn fences(ast: &DocumentAst) -> impl Iterator<Item = (CodeId, &[SpannedEvent])> {
+    ast.blocks.iter().flat_map(|block| {
+        block
+            .events
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, span)| {
+                if !matches!(
+                    span.event,
+                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+                ) {
+                    return None;
+                }
+                let events = &block.events[index..];
+                let end = events.iter().position(|event| {
+                    matches!(event.event, Event::End(pulldown_cmark::TagEnd::CodeBlock))
+                })?;
+                Some(((block.id, index), &events[..=end]))
+            })
+    })
+}
 
 #[derive(Default)]
 pub(crate) struct Syntax {
     source: Vec<Span>,
-    blocks: HashMap<BlockId, Tokens>,
+    inline: Vec<Span>,
+    blocks: HashMap<CodeId, Tokens>,
 }
 
 /// Spans of one code block, relative to its text. `fresh` is false while the
@@ -70,14 +96,14 @@ fn color(kind: u8, theme: Palette) -> u32 {
 }
 
 pub(crate) struct Job {
-    id: BlockId,
+    id: CodeId,
     start: usize,
     language: String,
     content: String,
 }
 
 impl Job {
-    pub fn analyse(self) -> (BlockId, Tokens) {
+    pub fn analyse(self) -> (CodeId, Tokens) {
         let spans = engine::analyse(&self.language, &self.content);
         (
             self.id,
@@ -97,15 +123,13 @@ impl Syntax {
     pub fn prepare(&mut self, ast: &DocumentAst) -> Vec<Job> {
         let mut jobs = Vec::new();
         let mut previous = std::mem::take(&mut self.blocks);
-        for block in &ast.blocks {
-            if block.kind == BlockKind::CodeBlock
-                && let Some(mut tokens) = previous.remove_entry(&block.id)
-            {
-                tokens.1.start = block.byte_range.start;
-                if tokens.1.fresh {
-                    self.blocks.insert(tokens.0, tokens.1);
+        for (id, events) in fences(ast) {
+            if let Some(mut tokens) = previous.remove(&id) {
+                tokens.start = events[0].byte_range.start;
+                if tokens.fresh {
+                    self.blocks.insert(id, tokens);
                 } else {
-                    previous.insert(tokens.0, tokens.1);
+                    previous.insert(id, tokens);
                 }
             }
         }
@@ -114,43 +138,42 @@ impl Syntax {
             .into_values()
             .map(|tokens| (tokens.start, tokens))
             .collect();
-        self.source.clear();
-        for block in &ast.blocks {
-            if block.kind == BlockKind::CodeBlock {
-                if !self.blocks.contains_key(&block.id)
-                    && block.byte_range.len() <= engine::MAX_BYTES
-                    && let Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))) =
-                        block.events.first().map(|s| &s.event)
-                    && let Some(language) = info.split_whitespace().next()
-                {
-                    let mut content = String::new();
-                    for span in &block.events {
-                        if let Event::Text(value) = &span.event {
-                            content.push_str(value);
-                        }
-                    }
-                    if let Some(old) = stale.remove(&block.byte_range.start) {
-                        self.blocks.insert(
-                            block.id,
-                            Tokens {
-                                start: block.byte_range.start,
-                                spans: old.shifted(&content),
-                                content: content.clone(),
-                                fresh: false,
-                            },
-                        );
-                    }
-                    if !content.is_empty() {
-                        jobs.push(Job {
-                            id: block.id,
-                            start: block.byte_range.start,
-                            language: language.to_owned(),
-                            content,
-                        });
+        self.inline.clear();
+        for (id, events) in fences(ast) {
+            if !self.blocks.contains_key(&id)
+                && events[0].byte_range.len() <= engine::MAX_BYTES
+                && let Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))) =
+                    events.first().map(|s| &s.event)
+                && let Some(language) = info.split_whitespace().next()
+            {
+                let mut content = String::new();
+                for span in events {
+                    if let Event::Text(value) = &span.event {
+                        content.push_str(value);
                     }
                 }
-                continue;
+                if let Some(old) = stale.remove(&events[0].byte_range.start) {
+                    self.blocks.insert(
+                        id,
+                        Tokens {
+                            start: events[0].byte_range.start,
+                            spans: old.shifted(&content),
+                            content: content.clone(),
+                            fresh: false,
+                        },
+                    );
+                }
+                if !content.is_empty() {
+                    jobs.push(Job {
+                        id,
+                        start: events[0].byte_range.start,
+                        language: language.to_owned(),
+                        content,
+                    });
+                }
             }
+        }
+        for block in &ast.blocks {
             let mut style = Vec::new();
             for span in &block.events {
                 let range = span.byte_range.clone();
@@ -165,11 +188,11 @@ impl Syntax {
                             _ => (parent, 0),
                         };
                         if delimiter > 0 && range.len() >= 2 * delimiter {
-                            self.source.push(Span {
+                            self.inline.push(Span {
                                 range: range.start..range.start + delimiter,
                                 kind: 1,
                             });
-                            self.source.push(Span {
+                            self.inline.push(Span {
                                 range: range.end - delimiter..range.end,
                                 kind: 1,
                             });
@@ -187,7 +210,7 @@ impl Syntax {
                     _ => 0,
                 };
                 if kind != 0 && !range.is_empty() {
-                    self.source.push(Span { range, kind });
+                    self.inline.push(Span { range, kind });
                 }
             }
         }
@@ -195,26 +218,20 @@ impl Syntax {
         jobs
     }
 
-    pub fn finish(&mut self, ast: &DocumentAst, results: Vec<(BlockId, Tokens)>) {
+    pub fn finish(&mut self, ast: &DocumentAst, results: Vec<(CodeId, Tokens)>) {
         self.blocks.extend(results);
         self.project(ast);
     }
 
     fn project(&mut self, ast: &DocumentAst) {
         // Keep inline spans when asynchronous code colours arrive.
-        self.source.retain(|span| {
-            !ast.block_at_byte(span.range.start)
-                .is_some_and(|block| block.kind == BlockKind::CodeBlock)
-        });
-        for block in &ast.blocks {
-            if block.kind != BlockKind::CodeBlock {
-                continue;
-            }
-            let Some(tokens) = self.blocks.get(&block.id).map(|tokens| &tokens.spans) else {
+        self.source.clone_from(&self.inline);
+        for (id, events) in fences(ast) {
+            let Some(tokens) = self.blocks.get(&id).map(|tokens| &tokens.spans) else {
                 continue;
             };
             let mut offset = 0;
-            for span in &block.events {
+            for span in events {
                 let Event::Text(value) = &span.event else {
                     continue;
                 };
@@ -243,7 +260,7 @@ impl Syntax {
 
     pub fn highlight(
         &self,
-        id: BlockId,
+        id: CodeId,
         source: &str,
         theme: Palette,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
@@ -311,6 +328,26 @@ impl Syntax {
 mod tests {
     use super::*;
     #[test]
+    fn nested_fences_keep_independent_tokens() {
+        let text = "> [!TIP]\n> ```sql\n> SELECT 1;\n> ```\n>\n> ```rust\n> fn run() {}\n> ```";
+        let doc = mden_core::Document::new(text, None);
+        let mut syntax = Syntax::default();
+        let jobs = syntax.prepare(doc.ast());
+        assert_eq!(jobs.len(), 2);
+        syntax.finish(doc.ast(), jobs.into_iter().map(Job::analyse).collect());
+        for word in ["SELECT", "fn"] {
+            assert!(
+                syntax
+                    .source
+                    .iter()
+                    .any(|span| &text[span.range.clone()] == word)
+            );
+        }
+        assert_eq!(syntax.blocks.len(), 2);
+        assert!(syntax.prepare(doc.ast()).is_empty());
+    }
+
+    #[test]
     fn source_and_reader_share_tokens_after_unicode_edits() {
         let text = "Résumé **fort** et *italique* [ici](url) `valeur`\r\n\r\n  ```sql extra\r\n  SELECT 'é';\r\n  ```\r\n";
         let mut doc = mden_core::Document::new(text, None);
@@ -328,7 +365,11 @@ mod tests {
             );
         }
         let block = &doc.ast().blocks[1];
-        let spans = syntax.highlight(block.id, "SELECT 'é';", crate::Themes::load().unwrap().dark);
+        let spans = syntax.highlight(
+            (block.id, 0),
+            "SELECT 'é';",
+            crate::Themes::load().unwrap().dark,
+        );
         assert!(spans.iter().any(|(r, _)| r == &(0..6)));
         assert!(
             syntax

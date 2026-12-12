@@ -174,6 +174,7 @@ messages! {
     PdfNext => "pdf-next",
     InsertNoteTemplate => "insert-note-template",
     ToggleWordCount => "toggle-word-count",
+    Metadata => "metadata",
     PlainText => "plain-text",
     Details => "details",
     CopyCode => "copy-code",

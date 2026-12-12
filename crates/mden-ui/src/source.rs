@@ -69,6 +69,7 @@ pub(crate) struct SourceEditor {
     query: bool,
     live: Option<LivePreview>,
     restored_preview: Option<PreviewPosition>,
+    pub(crate) metadata_open: bool,
     disclosure_states: HashMap<BlockId, bool>,
     disclosure_revision: u64,
     assets_dir: PathBuf,
@@ -127,6 +128,7 @@ impl SourceEditor {
             query: false,
             live: None,
             restored_preview: None,
+            metadata_open: false,
             disclosure_states: HashMap::new(),
             disclosure_revision: 0,
             assets_dir: assets::default_directory(),
@@ -214,6 +216,12 @@ impl SourceEditor {
 
     pub(crate) fn set_changes(&mut self, changes: Option<ChangeMarks>, cx: &mut Context<Self>) {
         self.changes = changes;
+        cx.notify();
+    }
+
+    pub fn toggle_metadata(&mut self, cx: &mut Context<Self>) {
+        self.metadata_open = !self.metadata_open;
+        self.disclosures_changed();
         cx.notify();
     }
 
@@ -325,6 +333,7 @@ impl SourceEditor {
         self.syntax_revision = None;
         self.syntax = Syntax::default();
         self.syntax_task = None;
+        self.metadata_open = false;
         self.disclosure_states.clear();
         self.disclosures_changed();
         self.anchor = 0;

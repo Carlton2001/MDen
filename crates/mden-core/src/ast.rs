@@ -80,6 +80,12 @@ pub struct OutlineItem {
     pub line: usize,
 }
 
+#[derive(Debug)]
+pub struct Footnote {
+    pub number: usize,
+    pub definition: Option<usize>,
+}
+
 #[derive(Debug, Default)]
 pub struct DocumentAst {
     pub blocks: Vec<BlockNode>,
@@ -87,6 +93,7 @@ pub struct DocumentAst {
     pub outline: Vec<OutlineItem>,
     pub frontmatter: Option<Frontmatter>,
     pub link_references: Vec<String>,
+    pub footnotes: HashMap<String, Footnote>,
     pub named_anchors: HashMap<String, usize>,
     next_id: u64,
 }
@@ -173,6 +180,7 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
         frontmatter: None,
         link_references: Vec::new(),
         named_anchors: HashMap::new(),
+        footnotes: HashMap::new(),
     };
     let mut unchanged = previous
         .blocks
@@ -290,6 +298,18 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
             crate::html::annotate_inline(&mut events);
         }
         for span in &events {
+            if let Event::FootnoteReference(label) | Event::Start(Tag::FootnoteDefinition(label)) =
+                &span.event
+            {
+                let number = ast.footnotes.len() + 1;
+                let note = ast.footnotes.entry(label.to_string()).or_insert(Footnote {
+                    number,
+                    definition: None,
+                });
+                if matches!(span.event, Event::Start(_)) {
+                    note.definition = Some(ast.blocks.len());
+                }
+            }
             if let Some(InlineHtml::Anchor(name)) = &span.html {
                 ast.named_anchors
                     .entry(name.clone())
