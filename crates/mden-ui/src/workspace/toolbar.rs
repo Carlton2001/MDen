@@ -195,6 +195,12 @@ impl Workspace {
                             _ => None,
                         };
                         icon.bar_button(id, (i18n.text(label), shortcut), false, false, theme)
+                            .when(
+                                matches!(id, "bold" | "inline-code" | "bullets" | "link"),
+                                |button| {
+                                    button.border_l(RULE_WIDTH).border_color(rgb(theme.border))
+                                },
+                            )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.apply_markdown(action, window, cx);
                             }))
