@@ -242,7 +242,13 @@ fn new_tabs_restore_the_welcome_page_and_open_recent_paths()
         };
         let _ = handle.update(cx, move |workspace, window, cx| {
             workspace.enable_session(session_path.clone(), None, window, cx);
-            workspace.open_paths(&[first.clone(), first_folder.clone(), second.clone(), second_folder.clone(), first.clone()], window, cx);
+            workspace.open_path(first.clone(), window, cx);
+            if workspace.folder.is_some() || workspace.sidebar_open {
+                *finished.borrow_mut() = Err("opening a file selected its parent folder or showed the panel".to_owned());
+                cx.quit();
+                return;
+            }
+            workspace.open_paths(&[first_folder.clone(), second.clone(), second_folder.clone(), first.clone()], window, cx);
             workspace.close_tab(workspace.active().id(), window, cx);
             workspace.change_mode(Mode::Source, window, cx);
             let root = cx.entity();
