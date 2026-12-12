@@ -14,6 +14,7 @@ use crate::{files::is_markdown, icons::attach_tooltip, theme::Palette};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum LinkAction {
     Anchor(String),
+    Footnote(usize),
     External(SharedString),
     Local {
         path: PathBuf,

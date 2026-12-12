@@ -11,9 +11,10 @@ use gpui::{
 };
 
 use mden_core::{
-    BlockKind, BlockNode, Disclosure, SpannedEvent,
+    BlockKind, BlockNode, Disclosure, Document, SpannedEvent,
     html::{ColorScheme, InlineHtml, InlineStyle},
 };
+use mden_export::presentation;
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -48,9 +49,12 @@ pub(crate) fn reader(
         if let Some(frontmatter) = &ast.frontmatter
             && index == 0
         {
-            return center_column(
-                column(width_limit).child(metadata(&frontmatter.contents, theme)),
-            );
+            return center_column(column(width_limit).child(metadata(
+                &frontmatter.contents,
+                theme,
+                &editor,
+                cx,
+            )));
         }
         let offset = usize::from(ast.frontmatter.is_some());
         let block_index = index.saturating_sub(offset);
@@ -65,7 +69,7 @@ pub(crate) fn reader(
             DisclosureRow::Content => render_block(
                 index,
                 block,
-                document.path(),
+                document,
                 theme,
                 &source.syntax,
                 &Interaction {
@@ -144,12 +148,12 @@ pub(crate) fn preview(
                 .ast()
                 .frontmatter
                 .as_ref()
-                .map_or_else(|| div(), |value| metadata(&value.contents, theme))
+                .map_or_else(|| div(), |value| metadata_contents(&value.contents, theme))
                 .into_any_element(),
             Content::Block(block) => render_block(
                 index,
                 &document.ast().blocks[block],
-                document.path(),
+                document,
                 theme,
                 &source.syntax,
                 &Interaction {
@@ -274,7 +278,37 @@ fn disclosure_header(
         .into_any_element()
 }
 
-fn metadata(contents: &str, theme: Palette) -> Div {
+fn metadata(contents: &str, theme: Palette, editor: &Entity<SourceEditor>, cx: &App) -> Div {
+    let open = editor.read(cx).metadata_open;
+    let icon = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let editor = editor.clone();
+    div()
+        .rounded_md()
+        .bg(rgb(theme.surface))
+        .child(
+            div()
+                .id("metadata")
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .child(icon.render(theme.muted))
+                .child(I18n::get(cx).text(Message::Metadata))
+                .on_click(move |_, _, cx| {
+                    editor.update(cx, |source, cx| source.toggle_metadata(cx))
+                }),
+        )
+        .when(open, |panel| {
+            panel.child(metadata_contents(contents, theme))
+        })
+}
+
+fn metadata_contents(contents: &str, theme: Palette) -> Div {
     div()
         .rounded_md()
         .bg(rgb(theme.surface))
@@ -314,18 +348,19 @@ struct Interaction {
 fn render_block(
     index: usize,
     block: &BlockNode,
-    path: Option<&Path>,
+    document: &Document,
     theme: Palette,
     syntax: &Syntax,
     interaction: &Interaction,
 ) -> AnyElement {
-    let scheme = if gpui::Hsla::from(rgb(theme.background)).l < 0.5 {
+    let scheme = if theme.is_dark() {
         ColorScheme::Dark
     } else {
         ColorScheme::Light
     };
     if block.kind == BlockKind::HtmlBlock
-        && let Some(image) = html_image::ReaderImage::from_block(block, path, scheme, theme)
+        && let Some(image) =
+            html_image::ReaderImage::from_block(block, document.path(), scheme, theme)
     {
         return image.into_any_element();
     }
@@ -364,100 +399,110 @@ fn render_block(
             .my_3()
             .into_any_element();
     }
-    if block.kind == BlockKind::CodeBlock {
-        let mut language = None;
-        let mut source = String::new();
-        for span in &block.events {
-            match &span.event {
-                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                    language = info.split_whitespace().next()
-                }
-                Event::Text(text) => source.push_str(text),
-                _ => {}
-            }
-        }
-        let source = source.strip_suffix('\n').unwrap_or(&source);
-        let highlights = syntax.highlight(block.id, source, theme);
-        let content: SharedString = source.to_owned().into();
-        let copy = content.clone();
-        return div()
-            .id(("code-block", index))
-            .group("code-block")
-            .rounded_md()
-            .border(RULE_WIDTH)
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.surface))
-            .text_sm()
-            .px_4()
-            .py_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .mb_2()
-                    .text_xs()
-                    .text_color(rgb(theme.muted))
-                    .child(language.map_or_else(
-                        || interaction.i18n.text(Message::PlainText),
-                        |language| language.to_owned().into(),
-                    ))
-                    .child(
-                        Icon::Copy
-                            .button(
-                                "copy-code",
-                                interaction.i18n.text(Message::CopyCode),
-                                false,
-                                false,
-                                theme,
-                            )
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
-                                cx.stop_propagation();
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .font_family(MONOSPACE)
-                    .child(StyledText::new(content).with_highlights(highlights)),
-            )
-            .into_any_element();
-    }
-    if block.kind == BlockKind::Table {
-        return render_table(index, block, path, theme, interaction).into_any_element();
-    }
-
-    let mut body = div().text_size(READING_FONT_SIZE).line_height(rems(1.625));
-    if let Some(Event::Start(Tag::Heading { level, .. })) =
-        block.events.first().map(|span| &span.event)
-    {
-        let size = match level {
-            HeadingLevel::H1 => 2.125,
-            HeadingLevel::H2 => 1.6875,
-            HeadingLevel::H3 => 1.375,
-            HeadingLevel::H4 => 1.1875,
-            HeadingLevel::H5 => 1.0625,
-            HeadingLevel::H6 => 1.,
-        };
-        body = body
-            .text_size(rems(size))
-            .line_height(rems(size * 1.25))
-            .font_weight(FontWeight::SEMIBOLD)
-            .when(*level == HeadingLevel::H6, |heading| heading.italic())
-            .pt_2();
-    }
+    let body = div().text_size(READING_FONT_SIZE).line_height(rems(1.625));
     div()
         .id(("markdown-block", index))
-        .child(render_flow(block, path, body, theme, interaction))
+        .child(render_flow(
+            block,
+            document,
+            body,
+            theme,
+            syntax,
+            interaction,
+        ))
         .into_any_element()
+}
+
+fn render_code(
+    block: &BlockNode,
+    index: usize,
+    events: &[SpannedEvent],
+    theme: Palette,
+    syntax: &Syntax,
+    interaction: &Interaction,
+) -> AnyElement {
+    let mut language = None;
+    let mut source = String::new();
+    for span in events {
+        match &span.event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                language = info.split_whitespace().next()
+            }
+            Event::Text(text) => source.push_str(text),
+            _ => {}
+        }
+    }
+    let source = source.strip_suffix('\n').unwrap_or(&source);
+    let highlights = syntax.highlight((block.id, index), source, theme);
+    let content: SharedString = source.to_owned().into();
+    let copy = content.clone();
+    div()
+        .id(("code-block", index))
+        .group("code-block")
+        .rounded_md()
+        .border(RULE_WIDTH)
+        .border_color(rgb(theme.border))
+        .bg(rgb(theme.surface))
+        .text_sm()
+        .px_4()
+        .py_3()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .mb_2()
+                .text_xs()
+                .text_color(rgb(theme.muted))
+                .child(language.map_or_else(
+                    || interaction.i18n.text(Message::PlainText),
+                    |language| language.to_owned().into(),
+                ))
+                .child(
+                    Icon::Copy
+                        .button(
+                            "copy-code",
+                            interaction.i18n.text(Message::CopyCode),
+                            false,
+                            false,
+                            theme,
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
+                            cx.stop_propagation();
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .font_family(MONOSPACE)
+                .child(StyledText::new(content).with_highlights(highlights)),
+        )
+        .into_any_element()
+}
+
+fn heading(body: Div, level: HeadingLevel) -> Div {
+    let size = match level {
+        HeadingLevel::H1 => 2.125,
+        HeadingLevel::H2 => 1.6875,
+        HeadingLevel::H3 => 1.375,
+        HeadingLevel::H4 => 1.1875,
+        HeadingLevel::H5 => 1.0625,
+        HeadingLevel::H6 => 1.,
+    };
+    body.text_size(rems(size))
+        .line_height(rems(size * 1.25))
+        .font_weight(FontWeight::SEMIBOLD)
+        .when(level == HeadingLevel::H6, |heading| heading.italic())
+        .pt_2()
 }
 
 fn render_flow(
     block: &BlockNode,
-    path: Option<&Path>,
+    document: &Document,
     mut body: Div,
     theme: Palette,
+    syntax: &Syntax,
     interaction: &Interaction,
 ) -> Div {
     let mut inline = Inline::new(theme, interaction.rem_size);
@@ -467,6 +512,47 @@ fn render_flow(
     let mut events = block.events.iter().enumerate();
     while let Some((index, span)) = events.next() {
         match &span.event {
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                if let Some(note) = document.ast().footnotes.get(label.as_ref()) {
+                    body = body
+                        .border_t(RULE_WIDTH)
+                        .border_color(rgb(theme.border))
+                        .pt_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(theme.accent))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("[{}]", note.number)),
+                        );
+                }
+            }
+            Event::Start(Tag::Heading { level, .. }) => {
+                containers.push(inline.append_to(body, ("before-heading", index), interaction));
+                body = heading(div(), *level);
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                let content = inline.append_to(body, ("heading", index), interaction);
+                body = containers.pop().expect("heading parent").child(content);
+            }
+            Event::Start(tag @ (Tag::Table(_) | Tag::CodeBlock(_))) => {
+                body = inline.append_to(body, ("before-panel", index), interaction);
+                let close = tag.to_end();
+                let (end, _) = events
+                    .find(|(_, event)| matches!(event.event,Event::End(end) if end == close))
+                    .expect("matched panel");
+                let panel = &block.events[index..=end];
+                body = if matches!(tag, Tag::Table(_)) {
+                    body.child(render_table(index, panel, document, theme, interaction))
+                } else {
+                    body.child(render_code(block, index, panel, theme, syntax, interaction))
+                };
+            }
+            Event::Rule => {
+                body = inline
+                    .append_to(body, ("before-rule", index), interaction)
+                    .child(div().w_full().h(RULE_WIDTH).bg(rgb(theme.border)).my_3());
+            }
             Event::Start(Tag::BlockQuote(kind)) => {
                 let id = ("quote-before", index);
                 body = inline.append_to(body, id, interaction);
@@ -549,46 +635,53 @@ fn render_flow(
                     .append_to(body, ("image-before", index), interaction)
                     .child(html_image::ReaderImage::markdown(
                         span.byte_range.start,
-                        image_resource(path, dest_url),
+                        image_resource(document.path(), dest_url),
                         alt,
                         title.to_string(),
                         theme,
                     ));
             }
-            _ => inline.mapped_event(span, interaction.live, path.is_some()),
+            _ => inline.mapped_event(span, interaction.live, document),
         }
     }
     inline.append_to(body, "block-text", interaction)
 }
 
 fn quote(kind: Option<BlockQuoteKind>, theme: Palette, interaction: &Interaction) -> Div {
-    let label = kind.map(|kind| match kind {
-        BlockQuoteKind::Note => Message::Note,
-        BlockQuoteKind::Tip => Message::Tip,
-        BlockQuoteKind::Important => Message::Important,
-        BlockQuoteKind::Warning => Message::Warning,
-        BlockQuoteKind::Caution => Message::Caution,
-    });
-    div()
-        .border_l(rems(0.125))
-        .border_color(rgb(if kind.is_some() {
-            theme.accent
+    let panel = div().pl_4().pr_2().py_2().rounded_md().border_l(rems(0.25));
+    let Some(kind) = kind else {
+        let (rule, background) = if theme.is_dark() {
+            (theme.muted, theme.surface)
         } else {
-            theme.muted
-        }))
-        .pl_4()
-        .pr_2()
-        .py_1()
-        .bg(rgb(theme.surface))
-        .when_some(label, |quote, label| {
-            quote.child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme.accent))
-                    .child(interaction.i18n.text(label)),
-            )
-        })
+            (presentation::QUOTE_RULE, presentation::QUOTE_BACKGROUND)
+        };
+        return panel.border_color(rgb(rule)).bg(rgb(background));
+    };
+    let style = presentation::alert(kind);
+    let (accent, tint) = if theme.is_dark() {
+        (style.dark_accent, style.dark_tint)
+    } else {
+        (style.accent, style.tint)
+    };
+    let (label, icon) = match kind {
+        BlockQuoteKind::Note => (Message::Note, Icon::Info),
+        BlockQuoteKind::Tip => (Message::Tip, Icon::Lightbulb),
+        BlockQuoteKind::Important => (Message::Important, Icon::MessageSquareMore),
+        BlockQuoteKind::Warning => (Message::Warning, Icon::TriangleAlert),
+        BlockQuoteKind::Caution => (Message::Caution, Icon::OctagonAlert),
+    };
+    panel.border_color(rgb(accent)).bg(rgb(tint)).child(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .mb_1()
+            .text_sm()
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(accent))
+            .child(icon.sized(accent, rems(1.)))
+            .child(interaction.i18n.text(label)),
+    )
 }
 
 fn image_resource(path: Option<&Path>, destination: &str) -> Option<Resource> {
@@ -627,11 +720,16 @@ fn local_image(path: Option<&Path>, destination: &str) -> Option<PathBuf> {
 
 fn render_table(
     index: usize,
-    block: &BlockNode,
-    path: Option<&Path>,
+    events: &[SpannedEvent],
+    document: &Document,
     theme: Palette,
     interaction: &Interaction,
 ) -> impl IntoElement {
+    let (header, text) = if theme.is_dark() {
+        (theme.raised, theme.accent)
+    } else {
+        (presentation::TABLE_HEADER, presentation::TABLE_TEXT)
+    };
     let mut table = div()
         .id(("table", index))
         .border(RULE_WIDTH)
@@ -642,17 +740,25 @@ fn render_table(
     let mut cell = Inline::new(theme, interaction.rem_size);
     let mut align = &[][..];
     let mut column = 0;
-    let mut row_number = 0;
-    for span in &block.events {
+    let mut row_number: usize = 0;
+    for span in events {
         match &span.event {
             Event::Start(Tag::Table(alignments)) => align = alignments,
             Event::Start(Tag::TableHead | Tag::TableRow) => {
                 row = div().flex().w_full();
                 column = 0;
                 if matches!(span.event, Event::Start(Tag::TableHead)) {
-                    row = row.bg(rgb(theme.surface)).font_weight(FontWeight::SEMIBOLD);
+                    row = row
+                        .bg(rgb(header))
+                        .text_color(rgb(text))
+                        .font_weight(FontWeight::BOLD);
                 } else {
-                    row = row.border_t(RULE_WIDTH).border_color(rgb(theme.border));
+                    row = row
+                        .border_t(RULE_WIDTH)
+                        .border_color(rgb(theme.border))
+                        .when(row_number.is_multiple_of(2), |row| {
+                            row.bg(rgb(theme.surface))
+                        });
                 }
             }
             Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
@@ -668,6 +774,9 @@ fn render_table(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .when(column > 0, |cell| {
+                            cell.border_l(RULE_WIDTH).border_color(rgb(theme.border))
+                        })
                         .px_3()
                         .py_2()
                         .when(align.get(column) == Some(&Alignment::Center), |cell| {
@@ -680,7 +789,7 @@ fn render_table(
                 );
                 column += 1;
             }
-            _ => cell.mapped_event(span, interaction.live, path.is_some()),
+            _ => cell.mapped_event(span, interaction.live, document),
         }
     }
     table
@@ -808,7 +917,7 @@ impl Inline {
                 self.push(text, false)
             }
             Event::Code(text) => self.push(text, true),
-            Event::FootnoteReference(label) => self.push(&format!("[{label}]"), false),
+
             Event::SoftBreak if !self.text.ends_with('\n') => self.push(" ", false),
             Event::HardBreak => self.explicit_break(),
             Event::Start(Tag::Strong) => self.strong += 1,
@@ -859,8 +968,34 @@ impl Inline {
         }
     }
 
-    fn mapped_event(&mut self, span: &SpannedEvent, live: bool, has_document_path: bool) {
+    fn mapped_event(&mut self, span: &SpannedEvent, live: bool, document: &Document) {
         let start = self.text.len();
+        if let Event::FootnoteReference(label) = &span.event
+            && let Some(note) = document.ast().footnotes.get(label.as_ref())
+        {
+            self.link += 1;
+            self.html_style(InlineStyle::Superscript, true);
+            self.push(&note.number.to_string(), false);
+            self.html_style(InlineStyle::Superscript, false);
+            self.link -= 1;
+            let range = start..self.text.len();
+            if let Some(index) = note.definition {
+                self.links.push(links::Link {
+                    range: range.clone(),
+                    destination: format!("[^{label}]").into(),
+                    action: Some(LinkAction::Footnote(
+                        document.ast().blocks[index].line_range.start,
+                    )),
+                });
+            }
+            self.targets.push(Target {
+                text: range,
+                source: span.byte_range.clone(),
+                task: None,
+                link: note.definition.is_some(),
+            });
+            return;
+        }
         match &span.html {
             Some(InlineHtml::Break) => self.explicit_break(),
             Some(InlineHtml::Rule) => self.line_break(),
@@ -882,7 +1017,7 @@ impl Inline {
                 previous.range.end = range.end;
                 clickable = previous.action.is_some();
             } else {
-                let action = LinkAction::parse(destination, live, has_document_path);
+                let action = LinkAction::parse(destination, live, document.path().is_some());
                 clickable = action.is_some();
                 self.links.push(links::Link {
                     range,
@@ -1037,6 +1172,7 @@ impl Interaction {
                 return;
             }
             match link {
+                LinkAction::Footnote(line) => cx.emit(NavigateToLine(*line)),
                 LinkAction::Anchor(name) => {
                     if let Some(line) = source.document().ast().anchor_line(name) {
                         cx.emit(NavigateToLine(line));

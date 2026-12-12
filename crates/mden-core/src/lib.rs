@@ -8,8 +8,8 @@ pub mod html;
 mod search;
 
 pub use ast::{
-    BlockId, BlockKind, BlockNode, DocumentAst, Frontmatter, FrontmatterKind, OutlineItem,
-    SpannedEvent,
+    BlockId, BlockKind, BlockNode, DocumentAst, Footnote, Frontmatter, FrontmatterKind,
+    OutlineItem, SpannedEvent,
 };
 pub use disclosure::{Disclosure, Disclosures};
 pub use document::{Document, DocumentId, EditError, LineEnding};

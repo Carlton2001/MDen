@@ -23,3 +23,7 @@ typst = { version = "0.13.1", optional = true }
 ttf-parser = { version = "0.24.1", optional = true }
 typst-pdf = { version = "0.13.1", optional = true }
 typst-render = { version = "0.13.1", optional = true }
+
+[[example]]
+name = "refresh_demo"
+required-features = ["pdf-export"]

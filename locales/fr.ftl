@@ -106,6 +106,7 @@ pdf-previous = Précédente
 pdf-next = Suivante
 insert-note-template = Insérer un encadré de note Markdown
 toggle-word-count = Afficher ou masquer le nombre de mots
+metadata = Métadonnées
 plain-text = Texte brut
 details = Détails
 copy-code = Copier le code

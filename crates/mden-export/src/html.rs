@@ -7,7 +7,7 @@ use mden_core::{
 };
 use pulldown_cmark::{Event, Tag, TagEnd, html::push_html};
 
-use crate::{alert_label, image, safe_link, title};
+use crate::{image, presentation, safe_link, title};
 
 const HEADER: &str = r#"<!doctype html>
 <html>
@@ -18,27 +18,18 @@ const HEADER: &str = r#"<!doctype html>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 "#;
 
-const STYLE: &str = r#"<style>
+const STYLE: &str = r#"
 body { max-width: 76ch; margin: 3rem auto; padding: 0 1.25rem; color: #24292f; background: #fff; font: 1rem/1.65 system-ui, sans-serif; overflow-wrap: anywhere; }
 img { max-width: 100%; height: auto; }
 .image-center { text-align: center; }
 .image-right { text-align: right; }
-pre, blockquote { margin: 1em 0; padding: .8em 1em; border: 1px solid #b6c4d5; border-radius: .4em; background: #f5f7fa; }
 pre { white-space: pre-wrap; line-height: 1.5; tab-size: 4; }
-blockquote { --accent: #607995; border-inline-start: .25em solid var(--accent); background: #fafbfd; }
 blockquote > :first-child { margin-top: 0; }
 blockquote > :last-child { margin-bottom: 0; }
-.markdown-alert-note { --accent: #245592; background: #f1f6fd; }
-.markdown-alert-tip { --accent: #14674b; background: #eff9f4; }
-.markdown-alert-important { --accent: #70419b; background: #f7f3fc; }
-.markdown-alert-warning { --accent: #915609; background: #fff8e9; }
-.markdown-alert-caution { --accent: #a12e42; background: #fff3f4; }
+.markdown-alert-title::before { content: ""; display: inline-block; vertical-align: -.15em; width: 1.1em; height: 1.1em; margin-inline-end: .4em; background: var(--icon) center / contain no-repeat; }
 .markdown-alert-title { font-weight: 700; color: var(--accent); }
 .markdown-alert-title + * { margin-top: .3em; }
 table { border-collapse: collapse; }
-td, th { border: 1px solid #b6c4d5; padding: .35em .65em; }
-th { background: #dce9f8; color: #193d66; font-weight: 700; }
-tbody tr:nth-child(even) { background: #f5f7fa; }
 .footnote-definition { margin-block: .6em; padding-inline-start: 1.5em; }
 .footnote-definition-label { float: left; margin-inline-start: -1.5em; }
 .footnote-definition > p { margin-block: .3em; }
@@ -144,6 +135,17 @@ pub fn render(document: &Document) -> String {
         [Event::Text(title(document).into())].into_iter(),
     );
     output.push_str("</title>\n");
+    use presentation::{BORDER, QUOTE_BACKGROUND, QUOTE_RULE, SURFACE, TABLE_HEADER, TABLE_TEXT};
+    writeln!(output, r#"<style>
+pre, blockquote {{ margin: 1em 0; padding: .8em 1em; border: 1px solid #{BORDER:06x}; border-radius: .4em; background: #{SURFACE:06x}; }}
+blockquote {{ --accent: #{QUOTE_RULE:06x}; border-inline-start: .25em solid var(--accent); background: #{QUOTE_BACKGROUND:06x}; }}
+td, th {{ border: 1px solid #{BORDER:06x}; padding: .35em .65em; }}
+th {{ background: #{TABLE_HEADER:06x}; color: #{TABLE_TEXT:06x}; font-weight: 700; }}
+tbody tr:nth-child(even) {{ background: #{SURFACE:06x}; }}"#).unwrap();
+    for style in &presentation::ALERTS {
+        writeln!(output, ".markdown-alert-{} {{ --accent: #{:06x}; background: #{:06x}; --icon: url(data:image/svg+xml;base64,{}); }}",
+            style.label.to_ascii_lowercase(), style.accent, style.tint, STANDARD.encode(style.colored_svg())).unwrap();
+    }
     output.push_str(STYLE);
     let ast = document.ast();
     let mut grouped = false;
@@ -220,7 +222,7 @@ pub fn render(document: &Document) -> String {
             Event::Start(Tag::BlockQuote(Some(kind))) => Some(Event::Html(
                 format!(
                     "<div class=\"markdown-alert-title\">{}</div>\n",
-                    alert_label(*kind)
+                    presentation::alert(*kind).label
                 )
                 .into(),
             )),

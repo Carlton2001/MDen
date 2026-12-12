@@ -60,6 +60,11 @@ macro_rules! lucide_icons {
 }
 
 lucide_icons! {
+    OctagonAlert => "octagon-alert",
+    TriangleAlert => "triangle-alert",
+    MessageSquareMore => "message-square-more",
+    Lightbulb => "lightbulb",
+    Info => "info",
     ArrowLeftRight => "arrow-left-right",
     Bold => "bold",
     BookOpen => "book-open",
