@@ -1159,6 +1159,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.dialog_open && !self.notices.is_empty() {
+            cx.defer_in(window, Self::show_pending_notice);
+        }
         if self.rem_size != window.rem_size() {
             self.rem_size = window.rem_size();
             for tab in &self.tabs {
@@ -1292,20 +1295,6 @@ impl Render for Workspace {
             .when(self.tab_position == TabPosition::Top, |column| {
                 column.child(self.tab_bar(cx))
             })
-            .when_some(
-                self.error.as_ref().map(|error| error.text(&i18n)),
-                |column, message| {
-                    column.child(
-                        div()
-                            .bg(rgb(theme.surface))
-                            .px_4()
-                            .py_2()
-                            .text_sm()
-                            .text_color(rgb(theme.danger))
-                            .child(message),
-                    )
-                },
-            )
             .when_some(
                 self.active()
                     .disk

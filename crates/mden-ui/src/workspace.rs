@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -8,9 +8,9 @@ use std::{
 
 use gpui::{
     App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, KeyBinding, ListAlignment,
-    ListOffset, ListState, MouseButton, PathPromptOptions, Pixels, PromptButton, ScrollHandle,
-    SharedString, Stateful, Subscription, Task, UniformListScrollHandle, Window, WindowControlArea,
-    actions, div, prelude::*, rems, rgb,
+    ListOffset, ListState, MouseButton, PathPromptOptions, Pixels, PromptButton, PromptLevel,
+    ScrollHandle, SharedString, Stateful, Subscription, Task, UniformListScrollHandle, Window,
+    WindowControlArea, actions, div, prelude::*, rems, rgb,
 };
 use mden_core::Document;
 
@@ -340,11 +340,13 @@ impl Tab {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Notice {
     title: Message,
     detail: NoticeDetail,
 }
 
+#[derive(PartialEq, Eq)]
 enum NoticeDetail {
     Error(String),
     Message(Message),
@@ -359,17 +361,15 @@ impl Notice {
         }
     }
 
-    fn text(&self, i18n: &I18n) -> SharedString {
-        let title = i18n.text(self.title);
-        let detail = match &self.detail {
-            NoticeDetail::Error(error) => return format!("{title}. {error}").into(),
+    fn detail(&self, i18n: &I18n) -> SharedString {
+        match &self.detail {
+            NoticeDetail::Error(error) => error.clone().into(),
             NoticeDetail::Message(message) => i18n.text(*message),
             NoticeDetail::MissingTabs(count) => {
                 let args = FluentArgs::from_iter([("count", *count)]);
                 i18n.format(Message::MissingTabs, Some(&args))
             }
-        };
-        format!("{title}. {detail}").into()
+        }
     }
 }
 
@@ -419,7 +419,7 @@ pub struct Workspace {
     dialog_open: bool,
     drag_pending: bool,
     tab_menu: Option<tabs::TabMenu>,
-    error: Option<Notice>,
+    notices: VecDeque<Notice>,
     watch: Option<WatchPaths>,
     sidebar_open: bool,
     folder_width: f32,
@@ -466,16 +466,17 @@ impl Workspace {
             document.mark_saved(path);
         }
         let show_folder = folder.is_some();
-        let (assets_dir, error) = match assets::directory() {
-            Ok(directory) => (directory, None),
-            Err(error) => (
-                assets::default_directory(),
-                Some(Notice::error(Message::LoadConfigurationFailed, error)),
-            ),
+        let mut notices = VecDeque::new();
+        let assets_dir = match assets::directory() {
+            Ok(directory) => directory,
+            Err(error) => {
+                notices.push_back(Notice::error(Message::LoadConfigurationFailed, error));
+                assets::default_directory()
+            }
         };
-        let error = error.or(crate::theme::load_fonts(cx)
-            .err()
-            .map(|error| Notice::error(Message::LoadFontsFailed, error)));
+        if let Err(error) = crate::theme::load_fonts(cx) {
+            notices.push_back(Notice::error(Message::LoadFontsFailed, error));
+        }
         let tab = Tab::new(document, themes.dark, assets_dir.clone(), window, cx);
         let query = cx.new(|cx| SourceEditor::query(themes.dark, cx));
         let query_observer = cx.observe(&query, |workspace, _, cx| {
@@ -539,7 +540,7 @@ impl Workspace {
             dialog_open: false,
             drag_pending: false,
             tab_menu: None,
-            error,
+            notices,
             watch,
             sidebar_open: show_folder,
             folder_width: split::DEFAULT_NAVIGATION_WIDTH,
@@ -748,7 +749,6 @@ impl Workspace {
         self.tab_menu = None;
         self.selected = index;
         self.reveal_selected_tab();
-        self.error = None;
         self.focus_panel(window, cx);
         self.reset_outline_scroll(cx);
         cx.notify();
@@ -845,6 +845,7 @@ impl Workspace {
         let i18n = I18n::get(cx);
         let answer = prompt::show(
             self.palette(),
+            PromptLevel::Warning,
             &i18n.text(Message::UnsavedChanges),
             Some(&i18n.text(Message::DiscardDocumentEdits)),
             &[
@@ -860,7 +861,7 @@ impl Workspace {
                 let answer = answer.await;
                 let _ = cx.update(|window, cx| {
                     weak.update(cx, |this, cx| {
-                        this.dialog_open = false;
+                        this.finish_dialog(cx);
                         if answer == Some(1) {
                             this.close_tab(id, window, cx);
                         } else if resume_auto_save
@@ -957,7 +958,7 @@ impl Workspace {
                 let result = paths.await;
                 let _ = cx.update(|window, cx| {
                     weak.update(cx, |this, cx| {
-                        this.dialog_open = false;
+                        this.finish_dialog(cx);
                         match result {
                             Ok(Ok(Some(paths))) if folder => {
                                 if let Some(path) = paths.into_iter().next() {
@@ -1241,7 +1242,7 @@ impl Workspace {
                 let result = result.await;
                 let _ = cx.update(|_, cx| {
                     weak.update(cx, |workspace, cx| {
-                        workspace.dialog_open = false;
+                        workspace.finish_dialog(cx);
                         match result {
                             Ok(Ok(Some(path))) => workspace.save_to(id, path, cx),
                             Ok(Err(error)) => {
@@ -1275,7 +1276,6 @@ impl Workspace {
         if !self.check_before_save(index, &path, true, cx) {
             return;
         }
-        self.error = None;
         self.write_tab(index, path, cx);
     }
 
@@ -1380,8 +1380,45 @@ impl Workspace {
     }
 
     fn show_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
-        self.error = Some(notice);
-        cx.notify();
+        if !self.notices.contains(&notice) {
+            self.notices.push_back(notice);
+            cx.notify();
+        }
+    }
+
+    fn show_pending_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open {
+            return;
+        }
+        let Some(notice) = self.notices.front() else {
+            return;
+        };
+        let i18n = I18n::get(cx);
+        self.dialog_open = true;
+        let answer = prompt::show(
+            self.palette(),
+            PromptLevel::Critical,
+            &i18n.text(notice.title),
+            Some(&notice.detail(&i18n)),
+            &[PromptButton::ok(i18n.text(Message::Ok))],
+            window,
+            cx,
+        );
+        cx.spawn(async move |weak, cx| {
+            answer.await;
+            let _ = weak.update(cx, |workspace, cx| {
+                workspace.notices.pop_front();
+                workspace.finish_dialog(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog_open = false;
+        if !self.notices.is_empty() {
+            cx.notify();
+        }
     }
 
     fn toggle_full_width(&mut self, cx: &mut Context<Self>) {

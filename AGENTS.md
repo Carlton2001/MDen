@@ -13,6 +13,7 @@
 - Utiliser le logo MDen pour la barre de titre et les icônes système de l’application. Afficher le logo de la barre de titre à 1,25 rem. Conserver les déclinaisons dans `assets/icons/mden/`.
 - Donner une infobulle aux commandes affichées uniquement sous forme d’icône et conserver la licence Lucide dans les distributions.
 - Ajouter les libellés de l’interface aux catalogues Fluent `locales/fr.ftl` et `locales/en.ftl`, et les résoudre au moment de l’affichage.
+- Afficher les erreurs de l’espace de travail dans une fenêtre modale avec un titre localisé et le détail de l’erreur.
 - Utiliser le curseur par défaut pour les commandes, le curseur de texte pour l’éditeur et les curseurs de redimensionnement pour les séparateurs.
 - Afficher les raccourcis existants à droite du libellé de l’infobulle, en texte atténué.
 - Centrer chaque infobulle sous son contrôle parent. La placer au-dessus si elle touche le bord inférieur de la fenêtre.
