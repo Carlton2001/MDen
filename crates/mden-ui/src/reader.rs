@@ -442,6 +442,7 @@ fn render_flow(
     let mut inline = Inline::new(theme, interaction.rem_size);
     let mut containers = Vec::new();
     let mut lists = Vec::new();
+    let mut markers = Vec::new();
     let mut events = block.events.iter().enumerate();
     while let Some((index, span)) = events.next() {
         match &span.event {
@@ -462,23 +463,35 @@ fn render_flow(
                 lists.pop();
             }
             Event::Start(Tag::Item) => {
-                inline.line_break();
-                let indentation = "\u{2003}".repeat(lists.len().saturating_sub(1));
-                inline.push(&indentation, false);
+                containers.push(inline.append_to(body, ("before-item", index), interaction));
+                body = div().flex_1().min_w_0();
                 let task = block.events[index + 1..]
                     .iter()
                     .find(|span| !matches!(span.event, Event::Start(Tag::Paragraph)))
                     .is_some_and(|span| matches!(span.event, Event::TaskListMarker(_)));
-                if let Some(Some(number)) = lists.last_mut() {
-                    if !task {
-                        inline.push(&format!("{number}.  "), false);
-                    }
+                let label = if let Some(Some(number)) = lists.last_mut() {
+                    let label = format!("{number}.");
                     *number = number.saturating_add(1);
-                } else if !task {
-                    inline.push("•  ", false);
-                }
+                    label
+                } else {
+                    "•".to_owned()
+                };
+                markers.push((!task).then(|| div().child(label).into_any_element()));
             }
-            Event::End(TagEnd::Item | TagEnd::Paragraph) => inline.line_break(),
+            Event::End(TagEnd::Item) => {
+                let content = inline.append_to(body, ("item", index), interaction);
+                let marker = markers.pop().expect("matched item");
+                body = containers.pop().expect("item parent").child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .gap_2()
+                        .py_0p5()
+                        .child(div().flex_shrink_0().min_w(rems(0.75)).children(marker))
+                        .child(content),
+                );
+            }
+            Event::End(TagEnd::Paragraph) => inline.line_break(),
             Event::TaskListMarker(checked) => {
                 let start = inline.text.len();
                 inline.push("\u{2003}", false);
@@ -488,7 +501,8 @@ fn render_flow(
                     task: Some(*checked),
                     link: false,
                 });
-                inline.push("\u{00a0}", false);
+                let marker = inline.append_to(div(), ("task-marker", index), interaction);
+                *markers.last_mut().expect("task in list") = Some(marker.into_any_element());
             }
             Event::Start(Tag::Image {
                 dest_url, title, ..
