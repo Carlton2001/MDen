@@ -2,6 +2,7 @@ settings = Réglages
 document-commands = Document
 mden-settings = Menu MDen
 markdown-completion = Complétion Markdown
+code-minimap = Minimap du code
 auto-save = Enregistrement automatique
 language = Langue
 folder = Dossier

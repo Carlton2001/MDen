@@ -746,7 +746,7 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
     let directory = tempfile::tempdir()?;
     let folder = directory.path().to_owned();
     let themes = Themes::load()?;
-    let choose_right = ["tab", "tab", "tab", "enter", "down", "down", "enter"]
+    let choose_right = ["tab", "tab", "tab", "tab", "enter", "down", "down", "enter"]
         .map(Keystroke::parse)
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
@@ -1293,10 +1293,21 @@ fn the_document_wheel_animates_notches_and_leaves_precise_input_direct()
 #[test]
 #[ignore = "requires a native display server"]
 fn split_divider_and_wrapped_source_are_interactive() -> Result<(), Box<dyn std::error::Error>> {
+    exercise_split_source(false)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn compact_minimap_tracks_wrapped_source() -> Result<(), Box<dyn std::error::Error>> {
+    exercise_split_source(true)
+}
+
+fn exercise_split_source(minimap: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let (words, paragraphs) = if minimap { (40, 50) } else { (180, 150) };
     let text = format!(
         "{}\n\n{}",
-        "groupe 👩‍💻 mot ".repeat(180),
-        "A short paragraph.\n\n".repeat(150),
+        "groupe 👩‍💻 mot ".repeat(words),
+        "A short paragraph.\n\n".repeat(paragraphs),
     );
     let document = Document::new(&text, None);
     let themes = Themes::load()?;
@@ -1321,6 +1332,7 @@ fn split_divider_and_wrapped_source_are_interactive() -> Result<(), Box<dyn std:
             return;
         };
         let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.code_minimap = minimap;
             workspace.change_mode(Mode::Split, window, cx);
             let root = cx.entity();
             let editor = workspace.active().editor.clone();
@@ -1351,6 +1363,36 @@ fn split_divider_and_wrapped_source_are_interactive() -> Result<(), Box<dyn std:
                         if editor.read(cx).top_line() <= 0. {
                             return Err("clicking the Source rail did not scroll".to_owned());
                         }
+                        if minimap {
+                        let map = scrollbar - px(36.);
+                        let source = editor.read(cx);
+                        let viewport = source.viewport_bounds().unwrap();
+                        let height = source.minimap_height(viewport.size.height);
+                        if height >= viewport.size.height {
+                            return Err("the minimap stretched to fill the viewport".to_owned());
+                        }
+                        let before = source.top_line();
+                        let map_center = viewport.top() + height / 2.;
+                        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                            position: gpui::point(map, map_center),
+                            button: MouseButton::Left,
+                            click_count: 1,
+                            ..Default::default()
+                        }), cx);
+                        window.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: gpui::point(map, map_center + height * 0.25),
+                                pressed_button: Some(MouseButton::Left),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        window.dispatch_event(release(map), cx);
+                        if editor.read(cx).top_line() <= before {
+                            return Err("dragging the minimap did not scroll Source".to_owned());
+                        }
+                            return Ok(None);
+                        }
                         for key in ["end", "up"] {
                             window.dispatch_keystroke(
                                 Keystroke::parse(key).map_err(|error| error.to_string())?,
@@ -1379,10 +1421,15 @@ fn split_divider_and_wrapped_source_are_interactive() -> Result<(), Box<dyn std:
                         if (root.read(cx).split_ratio - 0.68).abs() > 0.01 {
                             return Err("dragging did not resize both panes".to_owned());
                         }
-                        Ok(target)
+                        Ok(Some(target))
                     })();
                     let target = match result {
-                        Ok(target) => target,
+                        Ok(Some(target)) => target,
+                        Ok(None) => {
+                            *finished.borrow_mut() = Ok(());
+                            cx.quit();
+                            return;
+                        }
                         Err(error) => {
                             *finished.borrow_mut() = Err(error);
                             cx.quit();
@@ -2167,8 +2214,8 @@ fn the_title_bar_settings_switch_accepts_mouse_and_keyboard()
                         Err("the settings row did not disable completion")
                     } else {
                         window.dispatch_keystroke(space.clone(), cx);
-                        window.dispatch_keystroke(tab, cx);
-                        window.dispatch_keystroke(space, cx);
+                        window.dispatch_keystroke(tab.clone(), cx);
+                        window.dispatch_keystroke(space.clone(), cx);
                         if root.read(cx).auto_save {
                             *finished.borrow_mut() = Err("keyboard activation did not disable auto-save");
                             cx.quit();
@@ -2176,6 +2223,13 @@ fn the_title_bar_settings_switch_accepts_mouse_and_keyboard()
                         }
                         let auto_save_row = gpui::point(trigger.x, row.y + rems(2.).to_pixels(window.rem_size()));
                         click_at(auto_save_row, MouseButton::Left, window, cx);
+                        window.dispatch_keystroke(tab, cx);
+                        window.dispatch_keystroke(space, cx);
+                        if !root.read(cx).code_minimap {
+                            *finished.borrow_mut() = Err("keyboard activation did not enable the minimap");
+                            cx.quit();
+                            return;
+                        }
                         window.dispatch_keystroke(escape, cx);
                         let workspace = root.read(cx);
                         if !workspace.markdown_completion || !workspace.auto_save || workspace.settings_open || !workspace.focus.is_focused(window) {
@@ -2312,8 +2366,8 @@ fn the_language_dropdown_switches_and_restores_the_interface_language()
                         menu_top + rems(offset).to_pixels(window.rem_size()),
                     )
                 };
-                let option = row(8.5);
-                click_at(row(6.375), MouseButton::Left, window, cx);
+                let option = row(10.5);
+                click_at(row(8.375), MouseButton::Left, window, cx);
                 if root.read(cx).settings_selection
                     != Some(settings::SettingsChoice::Language(Language::English))
                 {

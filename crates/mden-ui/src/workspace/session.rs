@@ -41,6 +41,7 @@ pub struct Session {
     tab_sidebar_width: f32,
     markdown_toolbar: bool,
     markdown_completion: bool,
+    code_minimap: bool,
     auto_save: bool,
     language: Option<Language>,
     split_ratio: f32,
@@ -71,6 +72,7 @@ impl Default for Session {
             tab_sidebar_width: DEFAULT_TAB_SIDEBAR_WIDTH,
             markdown_toolbar: true,
             markdown_completion: true,
+            code_minimap: false,
             auto_save: true,
             language: None,
             split_ratio: 0.5,
@@ -304,6 +306,7 @@ impl Workspace {
         };
         self.markdown_toolbar = session.markdown_toolbar;
         self.markdown_completion = session.markdown_completion;
+        self.code_minimap = session.code_minimap;
         self.auto_save = session.auto_save;
         self.reset_tab_scroll();
         self.split_ratio = if session.split_ratio.is_finite() {
@@ -448,6 +451,7 @@ impl Workspace {
             tab_sidebar_width: self.tab_sidebar_width,
             markdown_toolbar: self.markdown_toolbar,
             markdown_completion: self.markdown_completion,
+            code_minimap: self.code_minimap,
             auto_save: self.auto_save,
             language: Some(I18n::get(cx).language()),
             split_ratio: self.split_ratio,
@@ -513,6 +517,7 @@ mod tests {
             tab_sidebar_width: 17.5,
             markdown_toolbar: false,
             markdown_completion: false,
+            code_minimap: true,
             language: Some(Language::French),
             split_reversed: true,
             sidebar_open: true,
@@ -539,6 +544,7 @@ mod tests {
         assert_eq!(restored.tab_sidebar_width, 17.5);
         assert!(!restored.markdown_toolbar);
         assert!(!restored.markdown_completion);
+        assert!(restored.code_minimap);
         assert_eq!(restored.language, Some(Language::French));
         assert!(restored.split_reversed);
         assert_eq!(restored.panel_visibility(), (true, true));
@@ -577,6 +583,7 @@ mod tests {
         assert_eq!(session.tab_sidebar_width, DEFAULT_TAB_SIDEBAR_WIDTH);
         assert!(session.markdown_toolbar);
         assert!(session.markdown_completion);
+        assert!(!session.code_minimap);
         assert!(session.auto_save);
         assert_eq!(session.language, None);
         assert!(!session.split_reversed);

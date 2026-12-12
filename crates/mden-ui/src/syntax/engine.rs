@@ -11,7 +11,7 @@ use syntect::{
 };
 
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
-const MAX_LINE_BYTES: usize = 16 * 1024;
+pub(super) const MAX_LINE_BYTES: usize = 16 * 1024;
 const MAX_SPANS: usize = 1_000_000;
 /// PowerShell compiled by Oxyde’s scripts/syntax-dump
 /// so that no YAML parser ships; two-face leaves it out with the Rust regex backend.
@@ -192,6 +192,22 @@ pub(super) fn analyse(language: &str, text: &str) -> Vec<Span> {
         ("entity.name, support", 5),
         ("variable", 7),
         ("invalid", 6),
+        (
+            "markup.heading, markup.list.numbered.bullet, markup.list.unnumbered.bullet, punctuation.definition.blockquote",
+            8,
+        ),
+        ("markup.bold", 9),
+        ("markup.italic", 10),
+        ("markup.raw.inline", 2),
+        ("meta.link, meta.image, markup.underline.link", 4),
+        (
+            "punctuation.definition.bold, punctuation.definition.italic, punctuation.definition.raw.code-fence",
+            1,
+        ),
+        ("entity.name.section.markdown", 8),
+        ("text.html.markdown meta.tag", 1),
+        ("text.html.markdown entity.name.tag", 4),
+        ("text.html.markdown entity.other.attribute-name", 7),
     ] {
         theme.scopes.push(ThemeItem {
             scope: scope.parse().expect("static syntax selector"),
@@ -222,7 +238,7 @@ pub(super) fn analyse(language: &str, text: &str) -> Vec<Span> {
             let end = offset + part.len();
             if style.foreground.g == 0
                 && style.foreground.b == 0
-                && (1..=7).contains(&style.foreground.r)
+                && (1..=10).contains(&style.foreground.r)
             {
                 if spans.len() == MAX_SPANS {
                     return spans;

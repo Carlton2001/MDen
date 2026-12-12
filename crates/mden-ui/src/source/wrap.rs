@@ -110,6 +110,11 @@ impl WrapMap {
         self.revision = Some(document.revision());
     }
 
+    pub fn columns(&self) -> usize {
+        self.ascii_width
+            .map_or(0, |width| (self.width / width).ceil() as usize)
+    }
+
     pub fn visual_rows(&self) -> usize {
         self.starts.last().copied().unwrap_or_default()
     }

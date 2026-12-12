@@ -19,6 +19,7 @@ use super::{TabPosition, Workspace, export::Command};
 enum SettingsSwitch {
     MarkdownCompletion,
     AutoSave,
+    CodeMinimap,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -167,6 +168,7 @@ impl Workspace {
             )
             .child(self.settings_switch(SettingsSwitch::MarkdownCompletion, cx))
             .child(self.settings_switch(SettingsSwitch::AutoSave, cx))
+            .child(self.settings_switch(SettingsSwitch::CodeMinimap, cx))
             .child(self.settings_dropdown(
                 SettingsChoice::Language(i18n.language()),
                 &self.language_focus,
@@ -237,6 +239,13 @@ impl Workspace {
                 self.markdown_completion,
                 &self.settings_focus,
             ),
+            SettingsSwitch::CodeMinimap => (
+                "code-minimap-setting",
+                Message::CodeMinimap,
+                Icon::Columns,
+                self.code_minimap,
+                &self.minimap_focus,
+            ),
             SettingsSwitch::AutoSave => (
                 "auto-save-setting",
                 Message::AutoSave,
@@ -279,6 +288,14 @@ impl Workspace {
     fn toggle_setting(&mut self, setting: SettingsSwitch, cx: &mut Context<Self>) {
         match setting {
             SettingsSwitch::MarkdownCompletion => self.toggle_markdown_completion(cx),
+            SettingsSwitch::CodeMinimap => {
+                self.code_minimap = !self.code_minimap;
+                self.active().editor.update(cx, |editor, cx| {
+                    editor.minimap = self.code_minimap;
+                    cx.notify();
+                });
+                cx.notify();
+            }
             SettingsSwitch::AutoSave => {
                 self.auto_save = !self.auto_save;
                 for index in 0..self.tabs.len() {
@@ -379,6 +396,7 @@ impl Workspace {
         let mut controls = vec![
             &self.settings_focus,
             &self.auto_save_focus,
+            &self.minimap_focus,
             &self.language_focus,
             &self.tab_position_focus,
         ];
@@ -433,6 +451,8 @@ impl Workspace {
                     .find(|(_, _, focus)| focus.is_focused(window))
                 {
                     self.run_menu_command(*command, window, cx);
+                } else if self.minimap_focus.is_focused(window) {
+                    self.toggle_setting(SettingsSwitch::CodeMinimap, cx);
                 } else if self.auto_save_focus.is_focused(window) {
                     self.toggle_setting(SettingsSwitch::AutoSave, cx);
                 } else {

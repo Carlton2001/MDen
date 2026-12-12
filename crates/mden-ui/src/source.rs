@@ -60,6 +60,7 @@ pub(crate) struct SourceEditor {
     caret: usize,
     marked: Option<Range<usize>>,
     completion: completion::Completion,
+    pub(crate) minimap: bool,
     top_line: f32,
     source_height: Pixels,
     source_rem_size: Pixels,
@@ -119,6 +120,7 @@ impl SourceEditor {
             caret: 0,
             marked: None,
             completion: completion::Completion::default(),
+            minimap: false,
             top_line: 0.,
             source_height: Pixels::ZERO,
             source_rem_size: DEFAULT_REM_SIZE,
@@ -896,19 +898,15 @@ impl SourceEditor {
         let revision = self.document.revision();
         self.syntax_revision = Some(revision);
         self.syntax_task = None;
-        let jobs = self.syntax.prepare(self.document.ast());
-        if jobs.is_empty() {
+        let analysis = self.syntax.prepare(&self.document);
+        if analysis.is_empty() {
             return;
         }
         self.syntax_task = Some(cx.spawn(async move |editor, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(75))
                 .await;
-            let syntax = cx
-                .background_spawn(
-                    async move { jobs.into_iter().map(|job| job.analyse()).collect() },
-                )
-                .await;
+            let syntax = cx.background_spawn(async move { analysis.analyse() }).await;
             let _ = editor.update(cx, |editor, cx| {
                 if editor.document.revision() == revision {
                     editor.syntax.finish(editor.document.ast(), syntax);
@@ -968,12 +966,82 @@ impl SourceEditor {
         }
     }
 
+    pub(crate) fn minimap_width(&self, width: Pixels, rem_size: Pixels) -> Pixels {
+        if self.minimap {
+            (width * 0.15).min(rems(6.5).to_pixels(rem_size))
+        } else {
+            Pixels::ZERO
+        }
+    }
+
+    pub(crate) fn minimap_height(&self, available: Pixels) -> Pixels {
+        available.min(rems(0.15625).to_pixels(self.source_rem_size) * self.wraps.visual_rows())
+    }
+
+    pub(crate) fn paint_minimap(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let rows = self.wraps.visual_rows();
+        let height = bounds.size.height;
+        if rows == 0 || height <= Pixels::ZERO || !self.wraps.matches(&self.document) {
+            return;
+        }
+        // Sample at most one wrapped row per pixel, even on very large documents.
+        let samples = rows.min((height / gpui::px(1.)).ceil() as usize);
+        let step = height / samples as f32;
+        let ink = (step * 0.62).max(gpui::px(1.));
+        let rope = self.document.rope();
+        let columns = self.wraps.columns().clamp(1, 256);
+        let column =
+            (bounds.size.width / (columns + 6) as f32).min(rems(0.07).to_pixels(window.rem_size()));
+        let highlighted = !self.needs_syntax();
+        for index in 0..samples {
+            let row = index * rows / samples;
+            let line = self.wraps.line_for_row(row);
+            let text = rope.line(line);
+            let segment = self.wraps.segment(line, row, text.len_bytes());
+            let line_start = rope.line_to_byte(line);
+            let offset = line_start + segment.start;
+            let base = self.line_color(line_start);
+            let mut colors = self.syntax.minimap_colors(offset, base, self.theme);
+            let y = bounds.top() + step * index as f32;
+            let mut run = None;
+            let mut byte = offset;
+            for (x, ch) in text
+                .byte_slice(segment)
+                .chars()
+                .take(columns)
+                .chain([' '])
+                .enumerate()
+            {
+                let color =
+                    (!ch.is_whitespace()).then(|| if highlighted { colors(byte) } else { base });
+                byte += ch.len_utf8();
+                if let Some((left, previous)) = run {
+                    if color == Some(previous) {
+                        continue;
+                    }
+                    let origin = point(bounds.left() + column * (left + 3), y);
+                    let opacity = if previous == self.theme.foreground {
+                        0.45
+                    } else {
+                        0.85
+                    };
+                    window.paint_quad(fill(
+                        Bounds::new(origin, size(column * (x - left), ink)),
+                        rgb(previous).opacity(opacity),
+                    ));
+                }
+                run = color.map(|value| (x, value));
+            }
+        }
+    }
+
     fn source_layout(&mut self, bounds: Bounds<Pixels>, window: &Window) -> EditorLayout {
         let rem_size = window.rem_size();
         let gutter = GUTTER.to_pixels(rem_size);
         let padding = TOP.to_pixels(rem_size);
         let line_height = LINE_HEIGHT.to_pixels(rem_size);
-        let right_inset = (TRACK_WIDTH + rems(0.3125)).to_pixels(rem_size);
+        let right_inset = (TRACK_WIDTH + rems(0.3125)).to_pixels(rem_size)
+            + self.minimap_width(bounds.size.width, rem_size);
         let width = (bounds.size.width - gutter - right_inset).max(RULE_WIDTH.to_pixels(rem_size));
         self.source_height = bounds.size.height;
         self.source_rem_size = rem_size;
@@ -1120,7 +1188,7 @@ impl SourceEditor {
                         point(layout.bounds.left(), line.origin.y),
                         size(layout.bounds.size.width, line_height),
                     ),
-                    rgb(self.theme.active_line),
+                    self.theme.active_line(),
                 ));
             }
             let start = line.offset;

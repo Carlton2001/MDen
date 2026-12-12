@@ -1,11 +1,11 @@
-//! Markdown owns the source offsets. Syntect analyses each embedded language once
-//! and both views use the same spans, even for indented fences.
+//! Syntect analyses the Markdown source and each embedded language separately.
+//! The document AST maps fenced tokens back to source offsets, even in nested lists.
 mod engine;
 
 use crate::theme::Palette;
 use engine::Span;
 use gpui::{HighlightStyle, TextRun, rgb};
-use mden_core::{BlockId, DocumentAst, SpannedEvent};
+use mden_core::{BlockId, Document, DocumentAst, SpannedEvent};
 use pulldown_cmark::{CodeBlockKind, Event, Tag};
 use std::{collections::HashMap, ops::Range};
 
@@ -37,7 +37,7 @@ fn fences(ast: &DocumentAst) -> impl Iterator<Item = (CodeId, &[SpannedEvent])> 
 #[derive(Default)]
 pub(crate) struct Syntax {
     source: Vec<Span>,
-    inline: Vec<Span>,
+    markdown: Option<Tokens>,
     blocks: HashMap<CodeId, Tokens>,
 }
 
@@ -86,8 +86,8 @@ fn color(kind: u8, theme: Palette) -> u32 {
     match kind {
         1 => theme.comment,
         2 => theme.string,
-        3 => theme.number,
-        4 => theme.keyword,
+        3 | 9 => theme.number,
+        4 | 10 => theme.keyword,
         5 => theme.function,
         6 => theme.danger,
         7 | 8 => theme.accent,
@@ -95,7 +95,36 @@ fn color(kind: u8, theme: Palette) -> u32 {
     }
 }
 
-pub(crate) struct Job {
+pub(crate) struct Analysis {
+    markdown: Option<String>,
+    jobs: Vec<Job>,
+}
+
+pub(crate) struct Highlights {
+    markdown: Option<Tokens>,
+    blocks: Vec<(CodeId, Tokens)>,
+}
+
+impl Analysis {
+    pub fn is_empty(&self) -> bool {
+        self.markdown.is_none() && self.jobs.is_empty()
+    }
+
+    pub fn analyse(self) -> Highlights {
+        let markdown = self.markdown.map(|content| Tokens {
+            start: 0,
+            spans: engine::analyse("md", &content),
+            content,
+            fresh: true,
+        });
+        Highlights {
+            markdown,
+            blocks: self.jobs.into_iter().map(Job::analyse).collect(),
+        }
+    }
+}
+
+struct Job {
     id: CodeId,
     start: usize,
     language: String,
@@ -120,7 +149,8 @@ impl Job {
 impl Syntax {
     // The parser preserves block IDs across unrelated edits, including moves
     // caused by inserting text before a fence.
-    pub fn prepare(&mut self, ast: &DocumentAst) -> Vec<Job> {
+    pub fn prepare(&mut self, document: &Document) -> Analysis {
+        let ast = document.ast();
         let mut jobs = Vec::new();
         let mut previous = std::mem::take(&mut self.blocks);
         for (id, events) in fences(ast) {
@@ -138,7 +168,6 @@ impl Syntax {
             .into_values()
             .map(|tokens| (tokens.start, tokens))
             .collect();
-        self.inline.clear();
         for (id, events) in fences(ast) {
             if !self.blocks.contains_key(&id)
                 && events[0].byte_range.len() <= engine::MAX_BYTES
@@ -173,6 +202,25 @@ impl Syntax {
                 }
             }
         }
+        let markdown = (document.rope().len_bytes() <= engine::MAX_BYTES)
+            .then(|| document.rope().to_string())
+            .filter(|text| {
+                !text.is_empty()
+                    && !syntect::util::LinesWithEndings::from(text)
+                        .any(|line| line.len() > engine::MAX_LINE_BYTES)
+            });
+        self.source.clear();
+        if let (Some(previous), Some(text)) = (&self.markdown, &markdown) {
+            self.source = previous.shifted(text);
+        } else {
+            // Provide immediate colours on open and cover documents beyond syntect's limits.
+            self.fallback(ast);
+        }
+        self.project(ast);
+        Analysis { markdown, jobs }
+    }
+
+    fn fallback(&mut self, ast: &DocumentAst) {
         for block in &ast.blocks {
             let mut style = Vec::new();
             for span in &block.events {
@@ -181,18 +229,19 @@ impl Syntax {
                     Event::Start(tag) => {
                         let parent = style.last().copied().unwrap_or(0);
                         let (kind, delimiter) = match tag {
-                            Tag::Link { .. } | Tag::Image { .. } | Tag::Heading { .. } => (8, 0),
+                            Tag::Link { .. } | Tag::Image { .. } => (4, 0),
+                            Tag::Heading { .. } => (8, 0),
                             Tag::Strong => (9, 2),
                             Tag::Emphasis => (10, 1),
                             Tag::Strikethrough => (parent, 2),
                             _ => (parent, 0),
                         };
                         if delimiter > 0 && range.len() >= 2 * delimiter {
-                            self.inline.push(Span {
+                            self.source.push(Span {
                                 range: range.start..range.start + delimiter,
                                 kind: 1,
                             });
-                            self.inline.push(Span {
+                            self.source.push(Span {
                                 range: range.end - delimiter..range.end,
                                 kind: 1,
                             });
@@ -210,22 +259,41 @@ impl Syntax {
                     _ => 0,
                 };
                 if kind != 0 && !range.is_empty() {
-                    self.inline.push(Span { range, kind });
+                    self.source.push(Span { range, kind });
                 }
             }
         }
-        self.project(ast);
-        jobs
+        self.source.sort_by_key(|s| s.range.start);
     }
 
-    pub fn finish(&mut self, ast: &DocumentAst, results: Vec<(CodeId, Tokens)>) {
-        self.blocks.extend(results);
+    pub fn finish(&mut self, ast: &DocumentAst, results: Highlights) {
+        self.blocks.extend(results.blocks);
+        self.markdown = results.markdown;
+        self.source.clear();
+        if let Some(markdown) = &self.markdown {
+            self.source.clone_from(&markdown.spans);
+        } else {
+            self.fallback(ast);
+        }
         self.project(ast);
     }
 
     fn project(&mut self, ast: &DocumentAst) {
-        // Keep inline spans when asynchronous code colours arrive.
-        self.source.clone_from(&self.inline);
+        // Embedded languages own their content, including fences nested in lists and quotes.
+        let mut content = fences(ast)
+            .flat_map(|(_, events)| events)
+            .filter(|span| matches!(span.event, Event::Text(_)))
+            .map(|span| &span.byte_range)
+            .peekable();
+        self.source.retain(|span| {
+            while content
+                .next_if(|range| range.end <= span.range.start)
+                .is_some()
+            {}
+            content
+                .peek()
+                .is_none_or(|range| range.start >= span.range.end)
+        });
         for (id, events) in fences(ast) {
             let Some(tokens) = self.blocks.get(&id).map(|tokens| &tokens.spans) else {
                 continue;
@@ -255,7 +323,9 @@ impl Syntax {
                 }
             }
         }
-        self.source.sort_by_key(|s| s.range.start);
+        if !self.blocks.is_empty() {
+            self.source.sort_by_key(|s| s.range.start);
+        }
     }
 
     pub fn highlight(
@@ -281,6 +351,28 @@ impl Syntax {
                 })
             })
             .collect()
+    }
+
+    /// Query successive source bytes without shaping tiny glyphs or scanning earlier spans.
+    pub fn minimap_colors(
+        &self,
+        offset: usize,
+        base: u32,
+        theme: Palette,
+    ) -> impl FnMut(usize) -> u32 + '_ {
+        let mut index = self.source.partition_point(|span| span.range.end <= offset);
+        move |byte| {
+            while let Some(span) = self.source.get(index) {
+                if byte < span.range.start {
+                    break;
+                }
+                if byte < span.range.end {
+                    return color(span.kind, theme);
+                }
+                index += 1;
+            }
+            base
+        }
     }
 
     pub fn runs(&self, offset: usize, text: &str, base: TextRun, theme: Palette) -> Vec<TextRun> {
@@ -328,13 +420,88 @@ impl Syntax {
 mod tests {
     use super::*;
     #[test]
+    fn markdown_and_minimap_share_syntect_colors() {
+        let text = "# Titre\n\n- Été **fort** et *italique* [lien](url) `code` <br>\n\n```rust\nfn run() {}\n```";
+        let doc = mden_core::Document::new(text, None);
+        let mut syntax = Syntax::default();
+        let jobs = syntax.prepare(&doc);
+        syntax.finish(doc.ast(), jobs.analyse());
+        let themes = crate::Themes::load().unwrap();
+        for theme in [themes.dark, themes.light] {
+            let mut paint = syntax.minimap_colors(0, theme.foreground, theme);
+            for (word, expected) in [
+                ("#", theme.accent),
+                ("Titre", theme.accent),
+                ("-", theme.accent),
+                ("Été", theme.foreground),
+                ("**", theme.comment),
+                ("fort", theme.number),
+                ("italique", theme.keyword),
+                ("lien", theme.keyword),
+                ("url", theme.keyword),
+                ("`code", theme.string),
+                ("br>", theme.keyword),
+                ("fn", theme.keyword),
+            ] {
+                let offset = text.find(word).unwrap();
+                assert_eq!(paint(offset), expected, "{word}");
+                let base = TextRun {
+                    len: word.len(),
+                    font: gpui::font(crate::theme::MONOSPACE),
+                    color: rgb(theme.foreground).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let runs = syntax.runs(offset, word, base, theme);
+                assert_eq!(runs[0].color, gpui::Hsla::from(rgb(expected)), "{word}");
+            }
+        }
+    }
+
+    #[test]
+    fn markdown_keeps_unedited_colors_until_reanalysis() {
+        let mut doc = Document::new("été [lien](url)", None);
+        let mut syntax = Syntax::default();
+        let initial = syntax.prepare(&doc);
+        syntax.finish(doc.ast(), initial.analyse());
+        doc.apply_edit(0..0, "新 ").unwrap();
+        let pending = syntax.prepare(&doc);
+        let theme = crate::Themes::load().unwrap().dark;
+        let url = "新 été [lien](".len();
+        assert_eq!(
+            syntax.minimap_colors(url, theme.foreground, theme)(url),
+            theme.keyword
+        );
+        syntax.finish(doc.ast(), pending.analyse());
+        assert_eq!(
+            syntax.minimap_colors(url, theme.foreground, theme)(url),
+            theme.keyword
+        );
+    }
+
+    #[test]
+    fn long_lines_fall_back_to_the_document_parser() {
+        let text = format!("**fort**\n\n{}", "x".repeat(engine::MAX_LINE_BYTES + 1));
+        let doc = Document::new(&text, None);
+        let mut syntax = Syntax::default();
+        assert!(syntax.prepare(&doc).is_empty());
+        assert!(
+            syntax
+                .source
+                .iter()
+                .any(|span| span.kind == 9 && &text[span.range.clone()] == "fort")
+        );
+    }
+
+    #[test]
     fn nested_fences_keep_independent_tokens() {
         let text = "> [!TIP]\n> ```sql\n> SELECT 1;\n> ```\n>\n> ```rust\n> fn run() {}\n> ```";
         let doc = mden_core::Document::new(text, None);
         let mut syntax = Syntax::default();
-        let jobs = syntax.prepare(doc.ast());
-        assert_eq!(jobs.len(), 2);
-        syntax.finish(doc.ast(), jobs.into_iter().map(Job::analyse).collect());
+        let jobs = syntax.prepare(&doc);
+        assert_eq!(jobs.jobs.len(), 2);
+        syntax.finish(doc.ast(), jobs.analyse());
         for word in ["SELECT", "fn"] {
             assert!(
                 syntax
@@ -344,7 +511,7 @@ mod tests {
             );
         }
         assert_eq!(syntax.blocks.len(), 2);
-        assert!(syntax.prepare(doc.ast()).is_empty());
+        assert!(syntax.prepare(&doc).jobs.is_empty());
     }
 
     #[test]
@@ -352,10 +519,10 @@ mod tests {
         let text = "Résumé **fort** et *italique* [ici](url) `valeur`\r\n\r\n  ```sql extra\r\n  SELECT 'é';\r\n  ```\r\n";
         let mut doc = mden_core::Document::new(text, None);
         let mut syntax = Syntax::default();
-        let jobs = syntax.prepare(doc.ast());
-        assert_eq!(jobs.len(), 1);
-        syntax.finish(doc.ast(), jobs.into_iter().map(Job::analyse).collect());
-        for (word, kind) in [("fort", 9), ("italique", 10), ("ici", 8), ("`valeur`", 2)] {
+        let jobs = syntax.prepare(&doc);
+        assert_eq!(jobs.jobs.len(), 1);
+        syntax.finish(doc.ast(), jobs.analyse());
+        for (word, kind) in [("fort", 9), ("italique", 10), ("ici", 4), ("valeur", 2)] {
             assert!(
                 syntax
                     .source
@@ -378,7 +545,7 @@ mod tests {
                 .any(|t| &text[t.range.clone()] == "SELECT")
         );
         doc.apply_edit(0..0, "新 ").unwrap();
-        assert!(syntax.prepare(doc.ast()).is_empty());
+        assert!(syntax.prepare(&doc).jobs.is_empty());
         let edited = doc.rope().to_string();
         assert!(
             syntax
@@ -388,8 +555,8 @@ mod tests {
         );
         let end = edited.find("'é';").unwrap() + "'é';".len();
         doc.apply_edit(end..end, " 1").unwrap();
-        let jobs = syntax.prepare(doc.ast());
-        assert_eq!(jobs.len(), 1);
+        let jobs = syntax.prepare(&doc);
+        assert_eq!(jobs.jobs.len(), 1);
         let edited = doc.rope().to_string();
         let shown = |syntax: &Syntax, word: &str| {
             syntax
@@ -398,7 +565,7 @@ mod tests {
                 .any(|t| edited.get(t.range.clone()) == Some(word))
         };
         assert!(shown(&syntax, "SELECT") && shown(&syntax, "é"));
-        syntax.finish(doc.ast(), jobs.into_iter().map(Job::analyse).collect());
+        syntax.finish(doc.ast(), jobs.analyse());
         assert!(shown(&syntax, "SELECT") && shown(&syntax, "1"));
     }
 }

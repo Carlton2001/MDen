@@ -7,7 +7,6 @@ pub(crate) struct Palette {
     pub background: u32,
     pub surface: u32,
     pub raised: u32,
-    pub active_line: u32,
     pub border: u32,
     pub foreground: u32,
     pub muted: u32,
@@ -25,6 +24,11 @@ pub(crate) struct Palette {
 }
 
 impl Palette {
+    pub fn active_line(self) -> gpui::Rgba {
+        let opacity = if self.is_dark() { 0.07 } else { 0.10 };
+        gpui::rgb(self.background).blend(gpui::rgb(self.accent).opacity(opacity))
+    }
+
     pub fn is_dark(self) -> bool {
         gpui::Hsla::from(gpui::rgb(self.background)).l < 0.5
     }

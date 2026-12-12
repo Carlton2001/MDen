@@ -398,11 +398,13 @@ pub struct Workspace {
     full_width: bool,
     markdown_toolbar: bool,
     markdown_completion: bool,
+    code_minimap: bool,
     auto_save: bool,
     settings_open: bool,
     settings_focus: FocusHandle,
     document_commands: Vec<(Message, export::Command, FocusHandle)>,
     auto_save_focus: FocusHandle,
+    minimap_focus: FocusHandle,
     language_focus: FocusHandle,
     tab_position_focus: FocusHandle,
     settings_selection: Option<settings::SettingsChoice>,
@@ -522,6 +524,7 @@ impl Workspace {
             full_width: false,
             markdown_toolbar: true,
             markdown_completion: true,
+            code_minimap: false,
             auto_save: true,
             settings_open: false,
             settings_focus: cx.focus_handle(),
@@ -537,6 +540,7 @@ impl Workspace {
                 .map(|(label, command)| (label, command, cx.focus_handle()))
                 .collect(),
             auto_save_focus: cx.focus_handle(),
+            minimap_focus: cx.focus_handle(),
             language_focus: cx.focus_handle(),
             tab_position_focus: cx.focus_handle(),
             settings_selection: None,
@@ -648,6 +652,7 @@ impl Workspace {
         }
         let live = self.mode == Mode::LivePreview;
         self.active().editor.update(cx, |editor, cx| {
+            editor.minimap = self.code_minimap;
             editor.set_live(live, line, window, cx);
             editor.set_preview_full_width(self.full_width, cx);
         });

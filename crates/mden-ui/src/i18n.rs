@@ -59,6 +59,7 @@ messages! {
     DocumentCommands => "document-commands",
     MdenSettings => "mden-settings",
     MarkdownCompletion => "markdown-completion",
+    CodeMinimap => "code-minimap",
     AutoSave => "auto-save",
     Language => "language",
     Folder => "folder",

@@ -135,10 +135,10 @@ struct Thumb {
 }
 
 impl Thumb {
-    fn new(track: Pixels, max: Pixels, rem_size: Pixels) -> Self {
+    fn new(track: Pixels, max: Pixels, minimum: Pixels) -> Self {
         let length = (track * (track / (track + max)))
             .clamp(Pixels::ZERO, track)
-            .max(rems(2.5).to_pixels(rem_size).min(track * 0.75));
+            .max(minimum.min(track * 0.75));
         Self {
             length,
             travel: track - length,
@@ -156,6 +156,7 @@ impl Thumb {
 }
 
 struct Drag {
+    scale: f32,
     grab: Pixels,
     list: Option<ListState>,
 }
@@ -318,25 +319,63 @@ impl RenderOnce for Scrollbar {
                 let (max, offset) = measure.position(axis, cx);
                 let length = axis.along(point(bounds.size.width, bounds.size.height));
                 let rem_size = window.rem_size();
-                if max <= rems(0.03125).to_pixels(rem_size) || length <= Pixels::ZERO {
-                    prepaint.drag.borrow_mut().take();
-                    prepaint.hover.set(false);
-                    prepaint.transition.set(None);
-                    return (viewport, None);
-                }
+                let map_width = match &measure {
+                    ScrollTarget::Source(editor) => {
+                        editor.read(cx).minimap_width(bounds.size.width, rem_size)
+                    }
+                    _ => Pixels::ZERO,
+                };
                 let rail = axis.bounds(
                     bounds,
                     Pixels::ZERO,
                     length,
                     Pixels::ZERO,
-                    TRACK_WIDTH.to_pixels(rem_size),
+                    TRACK_WIDTH.to_pixels(rem_size) + map_width,
                 );
-                let thumb = Thumb::new(length, max, rem_size);
+                if max <= rems(0.03125).to_pixels(rem_size) || length <= Pixels::ZERO {
+                    prepaint.drag.borrow_mut().take();
+                    prepaint.hover.set(false);
+                    prepaint.transition.set(None);
+                    if map_width > Pixels::ZERO {
+                        window.insert_hitbox(rail, HitboxBehavior::BlockMouse);
+                    }
+                    return (viewport, map_width, None);
+                }
+                let minimum = if map_width > Pixels::ZERO {
+                    rems(0.5)
+                } else {
+                    rems(2.5)
+                };
+                let thumb = Thumb::new(length, max, minimum.to_pixels(rem_size));
                 let start = thumb.start(offset);
                 let rail_hit = window.insert_hitbox(rail, HitboxBehavior::BlockMouse);
-                (viewport, Some((rail_hit, thumb, start)))
+                (viewport, map_width, Some((rail_hit, thumb, start)))
             },
-            move |_, (viewport, layout), window, cx| {
+            move |bounds, (viewport, map_width, layout), window, cx| {
+                let mut map_scale = 1.;
+                let track_left = bounds.right() - TRACK_WIDTH.to_pixels(window.rem_size());
+                if map_width > Pixels::ZERO
+                    && let ScrollTarget::Source(editor) = &target
+                    && bounds.size.height > Pixels::ZERO
+                {
+                    let editor = editor.read(cx);
+                    let height = editor.minimap_height(bounds.size.height);
+                    let map = Bounds::new(
+                        point(track_left - map_width, bounds.top()),
+                        size(map_width, height),
+                    );
+                    map_scale = height / bounds.size.height;
+                    editor.paint_minimap(map, window);
+                    if let Some((_, thumb, start)) = &layout {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(map.left(), map.top() + *start * map_scale),
+                                size(map_width, thumb.length * map_scale),
+                            ),
+                            rgb(theme.accent).opacity(0.10),
+                        ));
+                    }
+                }
                 let rem_size = window.rem_size();
                 if let ScrollTarget::List(list, _) = &target {
                     let dimensions = (list.viewport_bounds().size.width, rem_size);
@@ -442,7 +481,13 @@ impl RenderOnce for Scrollbar {
                     window.set_window_cursor_style(CursorStyle::Arrow);
                 }
                 window.paint_quad(fill(
-                    rail.bounds,
+                    axis.bounds(
+                        rail.bounds,
+                        Pixels::ZERO,
+                        thumb.travel + thumb.length,
+                        Pixels::ZERO,
+                        TRACK_WIDTH.to_pixels(rem_size),
+                    ),
                     rgb(theme.surface).opacity(0.85 * progress),
                 ));
                 let inset = rems(0.125).to_pixels(rem_size).min(thumb.length / 4.);
@@ -470,12 +515,16 @@ impl RenderOnce for Scrollbar {
                         return;
                     }
                     mouse.hover(rail_move.is_hovered(window), window);
-                    let grab = mouse.drag.borrow().as_ref().map(|drag| drag.grab);
-                    if let Some(grab) = grab {
+                    let grab = mouse
+                        .drag
+                        .borrow()
+                        .as_ref()
+                        .map(|drag| (drag.grab, drag.scale));
+                    if let Some((grab, scale)) = grab {
                         if event.dragging() {
                             target_move.set_position(
                                 axis,
-                                thumb.offset(axis.along(event.position) - origin - grab),
+                                thumb.offset((axis.along(event.position) - origin) / scale - grab),
                                 &mouse,
                                 window,
                                 cx,
@@ -511,7 +560,18 @@ impl RenderOnce for Scrollbar {
                         return;
                     }
                     if rail.is_hovered(window) && thumb.travel > Pixels::ZERO {
-                        let along = axis.along(event.position) - origin;
+                        let scale = if map_width > Pixels::ZERO && event.position.x < track_left {
+                            map_scale
+                        } else {
+                            1.
+                        };
+                        if scale <= 0. {
+                            return;
+                        }
+                        let along = (axis.along(event.position) - origin) / scale;
+                        if along > thumb.travel + thumb.length {
+                            return;
+                        }
                         let on_thumb = along >= start && along <= start + thumb.length;
                         let grab = if on_thumb {
                             along - start
@@ -524,7 +584,7 @@ impl RenderOnce for Scrollbar {
                         } else {
                             None
                         };
-                        state.drag.replace(Some(Drag { grab, list }));
+                        state.drag.replace(Some(Drag { scale, grab, list }));
                         if !on_thumb {
                             target.set_position(
                                 axis,

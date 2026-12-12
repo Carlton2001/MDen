@@ -1,7 +1,6 @@
 background = 0x171a20
 surface = 0x1e222a
 raised = 0x272d38
-active_line = 0x202631
 border = 0x333b49
 foreground = 0xe7ebf2
 muted = 0xa2adbe
