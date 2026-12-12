@@ -457,7 +457,7 @@ impl RenderOnce for Scrollbar {
                     rgb(theme.accent)
                 } else {
                     rgb(theme.muted)
-                        .opacity(0.62)
+                        .opacity(0.35 + progress * 0.27)
                         .blend(rgb(theme.foreground).opacity(progress * 0.75))
                 };
                 window.paint_quad(fill(grip, color).corner_radii(rems(0.3125).to_pixels(rem_size)));
