@@ -179,6 +179,19 @@ impl Icon {
             .when(!enabled, |button| button.opacity(0.45))
     }
 
+    /// One half of a full-height status bar command split horizontally.
+    pub(crate) fn half_bar_button(
+        self,
+        id: &'static str,
+        label: impl Into<ControlLabel>,
+        theme: Palette,
+    ) -> Stateful<Div> {
+        self.control(id, label, false, false, theme, rems(0.75))
+            .w_full()
+            .flex_1()
+            .hover(move |button| button.bg(rgb(theme.raised)))
+    }
+
     fn control(
         self,
         id: &'static str,
@@ -326,11 +339,8 @@ struct IconTooltip {
 
 impl Render for IconTooltip {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let max_width = if self.label.description.is_some() {
-            rems(24.)
-        } else {
-            rems(36.)
-        };
+        // Long labels wrap rather than stretch across the window.
+        let max_width = rems(24.);
         let heading = div()
             .flex()
             .items_baseline()

@@ -151,14 +151,21 @@ fn unavailable_tint(theme: Palette) -> gpui::Rgba {
     }
 }
 
-/// A danger-colored outline and tint over a tab whose file is missing or unreadable.
+/// A danger-colored tint and outline over a tab whose file is missing or unreadable.
 fn unavailable_overlay(theme: Palette) -> gpui::Div {
     div()
         .absolute()
         .inset_0()
-        .border(RULE_WIDTH)
-        .border_color(rgb(theme.danger))
         .bg(unavailable_tint(theme))
+        .child(
+            // Inset by a rule so that dividers and window edges drawn over the tab's edges
+            // leave the outline visible on every side.
+            div()
+                .absolute()
+                .inset(RULE_WIDTH)
+                .border(RULE_WIDTH)
+                .border_color(rgb(theme.danger)),
+        )
 }
 
 pub(super) fn tab_title(document: &Document, welcome: bool, i18n: &I18n) -> SharedString {
@@ -403,8 +410,9 @@ impl Workspace {
                 div()
                     .id(("tab-slot", index))
                     .flex_shrink_0()
-                    .h(BAR_HEIGHT)
-                    .when(vertical, |slot| slot.w_full())
+                    // Horizontal slots fill the bar inside its rule, which would clip their edge.
+                    .when(vertical, |slot| slot.h(BAR_HEIGHT).w_full())
+                    .when(!vertical, |slot| slot.h_full())
                     .when_some(width, |slot, width| slot.w(width))
                     .child(tab.with_spring(
                         ("tab-shift", id),
@@ -560,7 +568,8 @@ impl Workspace {
                         .id("tab-context-menu")
                         .role(gpui::Role::Menu)
                         .occlude()
-                        .w(rems(13.))
+                        // Grows with longer labels instead of squeezing the shortcuts.
+                        .min_w(rems(13.))
                         .p_1()
                         .rounded_lg()
                         .border(RULE_WIDTH)
@@ -597,6 +606,7 @@ impl Workspace {
                                         .flex()
                                         .items_baseline()
                                         .justify_between()
+                                        .gap(rems(1.5))
                                         .px_2()
                                         .py_1()
                                         .rounded_md()
@@ -606,9 +616,11 @@ impl Workspace {
                                         } else {
                                             theme.muted
                                         }))
-                                        .child(title)
+                                        .child(div().whitespace_nowrap().child(title))
                                         .child(
                                             div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
                                                 .text_xs()
                                                 .text_color(rgb(theme.muted))
                                                 .child(shortcut),

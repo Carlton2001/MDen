@@ -1,10 +1,11 @@
 use std::{path::Path, rc::Rc};
 
+use chrono::{DateTime, Local};
 use gpui::{
-    AnyElement, Context, Decorations, Div, EntityId, ExternalPaths, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, Pixels, Point, Rems, Role, ScrollStrategy, SharedString, Stateful,
-    TextRun, UniformList, UniformListScrollHandle, Window, canvas, div, prelude::*, rems, rgb,
-    uniform_list,
+    AnimationExt, AnyElement, App, Context, Decorations, Div, EntityId, ExternalPaths, Focusable,
+    FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Rems, Role, ScrollStrategy, SharedString,
+    SpringAnimation, SpringConfig, Stateful, TextRun, UniformList, UniformListScrollHandle, Window,
+    canvas, div, prelude::*, rems, rgb, uniform_list,
 };
 use mden_core::{Document, LineEnding};
 use unicode_segmentation::UnicodeSegmentation;
@@ -1120,8 +1121,6 @@ impl Workspace {
                     )
                 },
             )
-            .children(self.disk_status(cx))
-            .children(self.change_status(cx))
             .child(div().flex_1().min_w_0().when_some(status, |bar, status| {
                 bar.child(
                     div()
@@ -1151,16 +1150,114 @@ impl Workspace {
     }
 }
 
+/// The groups last shown by the reload notice.
+#[derive(Default)]
+pub(super) struct NoticeState {
+    disk: Option<Message>,
+    reload: Option<DateTime<Local>>,
+    /// Counts the groups that appeared or changed, to replay the entrance.
+    generation: usize,
+}
+
 impl Workspace {
+    /// Notes the groups of the reload notice so that each new one replays its entrance.
+    fn update_notice(&mut self, cx: &App) {
+        let tab = self.active();
+        let shown = !self.showing_welcome();
+        let disk = tab
+            .disk
+            .as_ref()
+            .filter(|change| shown && change.visible)
+            .map(|change| change.message());
+        let reload = tab
+            .reload
+            .as_ref()
+            .filter(|_| shown && tab.editor.read(cx).changes().is_some())
+            .map(|reload| reload.at);
+        if (disk.is_some() && disk != self.notice.disk)
+            || (reload.is_some() && reload != self.notice.reload)
+        {
+            self.notice.generation += 1;
+        }
+        self.notice.disk = disk;
+        self.notice.reload = reload;
+    }
+
+    /// Floats the disk warning and the change navigation at the bottom of the document.
+    fn reload_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.showing_welcome() {
+            return None;
+        }
+        let theme = self.palette();
+        let disk = self.disk_notice(cx);
+        let changes = self.change_notice(cx);
+        if disk.is_none() && changes.is_none() {
+            return None;
+        }
+        let both = disk.is_some() && changes.is_some();
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(NOTICE_MARGIN)
+                .flex()
+                .justify_center()
+                .px_2()
+                .child(
+                    div()
+                        .id("reload-notice")
+                        .occlude()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .max_w_full()
+                        .p_1()
+                        .rounded_lg()
+                        .border(RULE_WIDTH)
+                        .border_color(rgb(theme.border))
+                        .bg(rgb(theme.surface))
+                        .shadow_md()
+                        .text_xs()
+                        .children(disk)
+                        .when_some(changes, |notice, changes| {
+                            notice.child(
+                                div()
+                                    .when(both, |row| {
+                                        row.mt_1()
+                                            .pt_1()
+                                            .border_t(RULE_WIDTH)
+                                            .border_color(rgb(theme.border))
+                                    })
+                                    .child(changes),
+                            )
+                        })
+                        // Rises past its place and settles, so the eye catches it.
+                        .with_spring(
+                            ("reload-notice-entrance", self.notice.generation),
+                            SpringAnimation::new(SpringConfig::new(320., 14., 1.))
+                                .to(1.)
+                                .from(0.)
+                                .with_epsilon(0.005),
+                            |card, progress: f32| {
+                                card.relative()
+                                    .top(NOTICE_RISE * (1. - progress))
+                                    .opacity(progress.clamp(0., 1.))
+                            },
+                        ),
+                ),
+        )
+    }
+
     /// Reports a file that changed, disappeared or became unreadable on disk.
-    fn disk_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn disk_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
         let theme = self.palette();
         let i18n = I18n::get(cx);
         let change = self
             .active()
             .disk
             .as_ref()
-            .filter(|change| change.visible && !self.showing_welcome())?;
+            .filter(|change| change.visible)?;
         let message = change.message();
         let (primary, action): (_, fn(&mut Self, &mut Window, &mut Context<Self>)) = match message {
             Message::FileChanged => (Message::Reload, |this, _, cx| this.discard_and_reload(cx)),
@@ -1175,22 +1272,17 @@ impl Workspace {
             Message::Ignore
         };
         Some(
-            div()
-                .flex()
-                .min_w_0()
-                .h_full()
-                .items_center()
-                .child(bar_separator(theme))
+            notice_row()
                 .child(attach_tooltip(
                     div()
                         .id("disk-message")
                         .flex()
+                        .flex_1()
                         .min_w_0()
                         .h_full()
                         .items_center()
                         .gap_1p5()
-                        .pl_2()
-                        .pr_1()
+                        .px_1p5()
                         .text_color(rgb(theme.danger))
                         .child(Icon::TriangleAlert.sized(theme.danger, rems(0.875)))
                         .child(div().min_w_0().truncate().child(i18n.text(message))),
@@ -1198,21 +1290,18 @@ impl Workspace {
                     theme,
                 ))
                 .child(
-                    text_bar_button("disk-primary", i18n.text(primary), theme)
+                    notice_button("disk-primary", i18n.text(primary), theme)
                         .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx))),
                 )
                 .child(
-                    text_bar_button("disk-secondary", i18n.text(secondary), theme)
+                    notice_button("disk-secondary", i18n.text(secondary), theme)
                         .on_click(cx.listener(|this, _, _, cx| this.ignore_external_change(cx))),
                 ),
         )
     }
 
     /// Counts and navigates the changes marked by the last reload.
-    fn change_status(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.showing_welcome() {
-            return None;
-        }
+    fn change_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
         let theme = self.palette();
         let i18n = I18n::get(cx);
         let tab = self.active();
@@ -1242,67 +1331,83 @@ impl Workspace {
         time.set("time", reload.at.format("%H:%M").to_string());
         let tooltip = i18n.format(Message::ReloadedAt, Some(&time));
         Some(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .h_full()
-                .items_center()
-                .child(bar_separator(theme))
-                .child(
-                    Icon::ChevronUp
-                        .bar_button(
-                            "previous-change",
-                            i18n.text(Message::PreviousChange),
-                            false,
-                            false,
-                            theme,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.step_change(-1, window, cx)),
-                        ),
-                )
+            notice_row()
                 .child(attach_tooltip(
                     div()
                         .id("change-count")
                         .flex()
+                        .flex_1()
+                        // Room for the longest position keeps the commands in place while navigating.
+                        .min_w(rems(10.5))
                         .h_full()
                         .items_center()
                         .gap_1p5()
-                        .px_1()
+                        .px_1p5()
                         .child(div().size(rems(0.5)).rounded_full().bg(rgb(dot)))
                         .child(label),
                     tooltip,
                     theme,
                 ))
+                // One button split in two keeps both directions beside the counter.
                 .child(
-                    Icon::ChevronDown
-                        .bar_button(
-                            "next-change",
-                            i18n.text(Message::NextChange),
-                            false,
-                            false,
-                            theme,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .h_full()
+                        .w(rems(1.75))
+                        .child(
+                            Icon::ChevronUp
+                                .half_bar_button(
+                                    "previous-change",
+                                    i18n.text(Message::PreviousChange),
+                                    theme,
+                                )
+                                .rounded_t_md()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.step_change(-1, window, cx)
+                                })),
                         )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.step_change(1, window, cx)),
+                        .child(
+                            Icon::ChevronDown
+                                .half_bar_button(
+                                    "next-change",
+                                    i18n.text(Message::NextChange),
+                                    theme,
+                                )
+                                .rounded_b_md()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.step_change(1, window, cx)
+                                })),
                         ),
                 )
                 .child(attach_tooltip(
-                    text_bar_button(
-                        "mark-changes-seen",
-                        i18n.text(Message::MarkChangesSeen),
+                    notice_button(
+                        "acknowledge-changes",
+                        i18n.text(Message::AcknowledgeChanges),
                         theme,
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.hide_changes(cx))),
-                    i18n.text(Message::MarkChangesSeenHint),
+                    ControlLabel::from(i18n.text(Message::AcknowledgeChanges))
+                        .with_description(i18n.text(Message::AcknowledgeChangesHint)),
                     theme,
                 )),
         )
     }
 }
 
-/// A full-height text command for the status bar.
-fn text_bar_button(id: &'static str, label: SharedString, theme: Palette) -> Stateful<Div> {
+/// Space between the floating reload notice and the bottom of the document.
+const NOTICE_MARGIN: Rems = rems(0.5);
+/// Distance the reload notice rises from when it appears.
+const NOTICE_RISE: Rems = rems(2.);
+
+/// A row of the floating reload notice.
+fn notice_row() -> Div {
+    div().flex().items_center().gap_0p5().h(rems(2.)).min_w_0()
+}
+
+/// A text command of the floating reload notice.
+fn notice_button(id: &'static str, label: SharedString, theme: Palette) -> Stateful<Div> {
     div()
         .id(id)
         .role(gpui::Role::Button)
@@ -1311,6 +1416,7 @@ fn text_bar_button(id: &'static str, label: SharedString, theme: Palette) -> Sta
         .h_full()
         .items_center()
         .px_2()
+        .rounded_md()
         .cursor_default()
         .hover(move |button| button.bg(rgb(theme.raised)))
         .child(label)
@@ -1318,6 +1424,7 @@ fn text_bar_button(id: &'static str, label: SharedString, theme: Palette) -> Sta
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_notice(cx);
         if !self.dialog_open && !self.notices.is_empty() {
             cx.defer_in(window, Self::show_pending_notice);
         }
@@ -1373,16 +1480,7 @@ impl Render for Workspace {
         let frame = WindowFrame::new(window);
         frame.configure(window);
         let content_width = frame.content_bounds(window).size.width;
-        // Leave room for the disk warning and the change counter before the mode labels.
-        let reserved = if welcome {
-            0.
-        } else {
-            let tab = self.active();
-            let disk = tab.disk.as_ref().is_some_and(|change| change.visible);
-            let changes = tab.reload.is_some() && tab.editor.read(cx).changes().is_some();
-            f32::from(u8::from(disk)) * 26. + f32::from(u8::from(changes)) * 24.
-        };
-        let show_status_labels = content_width >= rems(45. + reserved).to_pixels(self.rem_size);
+        let show_status_labels = content_width >= rems(45.).to_pixels(self.rem_size);
         let tab_sidebar_width = |available: Pixels| {
             rems(self.tab_sidebar_width)
                 .to_pixels(self.rem_size)
@@ -1433,11 +1531,13 @@ impl Render for Workspace {
                     .overflow_hidden()
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .h_full()
                             .overflow_hidden()
-                            .child(self.body(cx)),
+                            .child(self.body(cx))
+                            .children(self.reload_notice(cx)),
                     )
                     .when_some(outline_width, |pane, width| {
                         pane.child(self.outline_panel(width, overlay_outline, cx))
