@@ -1617,6 +1617,16 @@ fn block_count(document: &Document) -> usize {
     document.ast().blocks.len() + usize::from(document.ast().frontmatter.is_some())
 }
 
+/// Vertical rule between groups of commands in the status bar and the Markdown toolbar.
+fn bar_separator(theme: Palette) -> gpui::Div {
+    div()
+        .w(RULE_WIDTH)
+        .h(rems(1.125))
+        .mx(rems(0.1875))
+        .flex_shrink_0()
+        .bg(rgb(theme.border))
+}
+
 fn button(
     id: &'static str,
     text: impl IntoElement,

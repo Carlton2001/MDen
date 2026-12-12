@@ -13,7 +13,10 @@ use crate::{
     source::markdown::{Inline, Markdown, TABLE_GRID_SIZE},
 };
 
-use super::Workspace;
+use super::{Workspace, bar_separator};
+
+/// Tools preceded by a separator, which the toolbar lays out as its own item.
+const GROUP_STARTS: [&str; 4] = ["bold", "inline-code", "bullets", "link"];
 
 const TOOLS: &[(&str, Message, Icon, Markdown)] = &[
     (
@@ -186,7 +189,8 @@ impl Workspace {
                     .h_full()
                     .overflow_x_scroll()
                     .track_scroll(&self.markdown_toolbar_scroll)
-                    .children(TOOLS.iter().map(|&(id, label, icon, action)| {
+                    .items_center()
+                    .children(TOOLS.iter().flat_map(|&(id, label, icon, action)| {
                         let shortcut = match action {
                             Markdown::Inline(Inline::Bold) => Some("Ctrl+B"),
                             Markdown::Inline(Inline::Italic) => Some("Ctrl+I"),
@@ -194,16 +198,19 @@ impl Workspace {
                             Markdown::Inline(Inline::Link) => Some("Ctrl+K"),
                             _ => None,
                         };
-                        icon.bar_button(id, (i18n.text(label), shortcut), false, false, theme)
-                            .when(
-                                matches!(id, "bold" | "inline-code" | "bullets" | "link"),
-                                |button| {
-                                    button.border_l(RULE_WIDTH).border_color(rgb(theme.border))
-                                },
-                            )
+                        let button = icon
+                            .bar_button(id, (i18n.text(label), shortcut), false, false, theme)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.apply_markdown(action, window, cx);
-                            }))
+                            }));
+                        [
+                            GROUP_STARTS
+                                .contains(&id)
+                                .then(|| bar_separator(theme).into_any_element()),
+                            Some(button.into_any_element()),
+                        ]
+                        .into_iter()
+                        .flatten()
                     }))
                     .child(self.table_grid_button(cx)),
             )
@@ -476,7 +483,7 @@ mod tests {
                 window.on_next_frame(move |window, _| {
                     window.on_next_frame(move |window, cx| {
                         let scroll = &root.read(cx).markdown_toolbar_scroll;
-                        let Some(trigger) = scroll.bounds_for_item(TOOLS.len()) else {
+                        let Some(trigger) = scroll.bounds_for_item(TOOLS.len() + GROUP_STARTS.len()) else {
                             *finished.borrow_mut() = Err("the grid button was not laid out");
                             cx.quit();
                             return;

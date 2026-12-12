@@ -23,7 +23,7 @@ use crate::{
 use super::{
     CloseDocument, CommandPalette, LivePreviewMode, Mode, NewTab, NextTab, OpenDocument,
     OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument, SaveDocumentAs,
-    SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace, button,
+    SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace, bar_separator, button,
     export::{COMMANDS, Command},
     frame::WindowFrame,
     split::{Divider, DividerPosition, NavigationPanel},
@@ -1015,14 +1015,7 @@ impl Workspace {
         } else {
             [source, reader]
         };
-        let separator = || {
-            div()
-                .w(RULE_WIDTH)
-                .h(rems(1.125))
-                .mx(rems(0.1875))
-                .flex_shrink_0()
-                .bg(rgb(theme.border))
-        };
+        let separator = || bar_separator(theme);
         div()
             .flex()
             .flex_shrink_0()
