@@ -561,12 +561,7 @@ impl Workspace {
             document_commands: export::COMMANDS
                 .iter()
                 .copied()
-                .filter(|(_, command)| {
-                    matches!(
-                        command,
-                        export::Command::Export(_) | export::Command::PageBreak
-                    )
-                })
+                .filter(|(_, command)| matches!(command, export::Command::Export(_)))
                 .map(|(label, command)| (label, command, cx.focus_handle()))
                 .collect(),
             auto_save_focus: cx.focus_handle(),

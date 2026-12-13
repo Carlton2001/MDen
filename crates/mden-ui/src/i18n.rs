@@ -153,7 +153,14 @@ messages! {
     OpenSettings => "open-settings",
     InsertTableTemplate => "insert-table-template",
     InsertCodeTemplate => "insert-code-template",
+    #[cfg(any(test, feature = "pdf-export"))]
     InsertPageBreak => "insert-page-break",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfJoin => "pdf-join",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfUndoBreak => "pdf-undo-break",
+    #[cfg(any(test, feature = "pdf-export"))]
+    PdfChanged => "pdf-changed",
     PageBreak => "page-break",
     #[cfg(any(test, feature = "pdf-export"))]
     PdfPreview => "pdf-preview",

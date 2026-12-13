@@ -13,7 +13,7 @@ mod html;
 mod pdf;
 pub mod presentation;
 #[cfg(feature = "pdf-export")]
-pub use pdf::{Pdf, PdfSource, PdfStyle};
+pub use pdf::{Pdf, PdfBreak, PdfSource, PdfStyle};
 
 #[derive(Clone, Copy)]
 pub enum Format {

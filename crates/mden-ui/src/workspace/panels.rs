@@ -751,7 +751,7 @@ impl Workspace {
                     .enumerate()
                     .filter(|(_, (_, command))| match command {
                         Command::Template(_) => self.markdown_completion,
-                        Command::Export(_) | Command::PageBreak => !self.home_open,
+                        Command::Export(_) => !self.home_open,
                         _ => true,
                     })
                     .filter_map(|(index, (name, _))| {

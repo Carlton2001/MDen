@@ -107,6 +107,7 @@ lucide_icons! {
     Plus => "plus",
     Quote => "quote",
     Save => "save",
+    Scissors => "scissors",
     Square => "square",
     SquareCode => "square-code",
     Strikethrough => "strikethrough",

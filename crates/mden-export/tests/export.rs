@@ -221,6 +221,10 @@ fn pdf_flows_oversized_code_across_pages() -> io::Result<()> {
     let source = format!("# Code\n\n```\n{}```\n", "line\n".repeat(150));
     let pdf = mden_export::Pdf::compile(&Document::new(&source, None))?;
     assert!(pdf.page_count() >= 3);
+    for page in 1..pdf.page_count() {
+        assert!(pdf.break_positions(page).is_empty());
+        assert_eq!(pdf.manual_break_before(page), None);
+    }
     Ok(())
 }
 
@@ -431,5 +435,24 @@ fn pdf_alerts_use_the_shared_palette() -> io::Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+#[cfg(feature = "pdf-export")]
+#[test]
+fn pdf_break_positions_follow_visible_blocks() -> io::Result<()> {
+    let source = "# École\r\n\r\nPremier **texte**.\r\n\r\n  - un\r\n  - deux\r\n\r\n<!-- pagebreak -->\r\n\r\nSuite\r\n\r\n| A | B |\r\n|---|---|\r\n| 1 | 2 |";
+    let pdf = mden_export::Pdf::compile(&Document::new(source, None))?;
+    assert_eq!(pdf.manual_break_before(0), None);
+    assert_eq!(pdf.manual_break_before(1), Some(3));
+    assert!(pdf.thumbnail(1).unwrap().width() < pdf.page(1).unwrap().width());
+    let first = pdf.break_positions(0);
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert!(source[first[0].byte..].starts_with("Premier"));
+    assert!(source[first[1].byte..].starts_with("  - un"));
+    assert!(0. < first[0].top && first[0].top < first[1].top && first[1].top < 1.);
+    let second = pdf.break_positions(1);
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert!(source[second[0].byte..].starts_with("| A"));
     Ok(())
 }

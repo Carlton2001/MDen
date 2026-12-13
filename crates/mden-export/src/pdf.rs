@@ -8,7 +8,8 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
 use typst::{
     Library, World,
     diag::{FileError, FileResult, SourceDiagnostic},
-    foundations::{Bytes, Datetime},
+    foundations::{Bytes, Datetime, NativeElement, Value},
+    introspection::MetadataElem,
     layout::PagedDocument,
     syntax::{FileId, Source, VirtualPath},
     text::{Font, FontBook},
@@ -54,16 +55,42 @@ pub struct PdfSource {
 pub struct Pdf {
     source: Option<std::path::PathBuf>,
     layout: PagedDocument,
+    breaks: Vec<Vec<PdfBreak>>,
+    manual_breaks: Vec<Option<usize>>,
+}
+
+/// Start of a Markdown block, measured from the top of the rendered page.
+#[derive(Clone, Copy, Debug)]
+pub struct PdfBreak {
+    pub byte: usize,
+    pub top: f32,
 }
 
 impl Pdf {
+    pub fn break_positions(&self, index: usize) -> &[PdfBreak] {
+        self.breaks.get(index).map_or(&[], Vec::as_slice)
+    }
+
+    /// Index of the source block that forced this page to start, if any.
+    pub fn manual_break_before(&self, page: usize) -> Option<usize> {
+        self.manual_breaks.get(page).copied().flatten()
+    }
+
     pub fn page_count(&self) -> usize {
         self.layout.pages.len()
     }
 
     pub fn page(&self, index: usize) -> Option<::image::RgbaImage> {
+        self.render_page(index, 2.)
+    }
+
+    pub fn thumbnail(&self, index: usize) -> Option<::image::RgbaImage> {
+        self.render_page(index, 0.35)
+    }
+
+    fn render_page(&self, index: usize, scale: f32) -> Option<::image::RgbaImage> {
         let page = self.layout.pages.get(index)?;
-        let pixels = typst_render::render(page, 2.);
+        let pixels = typst_render::render(page, scale);
         ::image::RgbaImage::from_raw(pixels.width(), pixels.height(), pixels.take())
     }
 
@@ -160,9 +187,12 @@ impl PdfSource {
 "#,
         );
         for (index, block) in ast.blocks.iter().enumerate() {
+            // Keep indentation with the block when inserting a standalone comment.
+            let byte = document.rope().line_to_byte(block.line_range.start);
             if let Some(section) = ast.disclosures.at(index).next() {
                 if section.start == index {
                     if let Some((_, label)) = &section.summary {
+                        write!(conversion.output, "#metadata({byte})").unwrap();
                         conversion.text(label);
                         conversion.output.push_str("\n\n");
                     }
@@ -173,9 +203,20 @@ impl PdfSource {
                 }
             }
             match block.kind {
-                BlockKind::PageBreak => conversion.output.push_str("#pagebreak(weak: true)\n"),
+                BlockKind::PageBreak => {
+                    // Negative metadata distinguishes manual breaks from source byte offsets.
+                    writeln!(
+                        conversion.output,
+                        "#pagebreak(weak: true)#metadata(-{})",
+                        index + 1
+                    )
+                    .unwrap();
+                }
                 BlockKind::Footnote => continue,
                 _ => {
+                    let start = conversion.output.len();
+                    write!(conversion.output, "#metadata({byte})").unwrap();
+                    let content = conversion.output.len();
                     if block.kind == BlockKind::HtmlBlock
                         && let Some(picture) = HtmlImage::from_block(block)
                     {
@@ -195,6 +236,10 @@ impl PdfSource {
                         }
                     } else {
                         conversion.events(&mut block.events.iter(), None, false);
+                    }
+                    if conversion.output.len() == content {
+                        conversion.output.truncate(start);
+                        continue;
                     }
                 }
             }
@@ -231,7 +276,40 @@ impl PdfSource {
         let compiled = typst::compile::<PagedDocument>(&world)
             .output
             .map_err(diagnostics)?;
+        let mut breaks = vec![Vec::new(); compiled.pages.len()];
+        let mut manual_breaks = vec![None; compiled.pages.len()];
+        let mut pending_break = None;
+        let inspector = &compiled.introspector;
+        for marker in inspector.query(&MetadataElem::elem().select()) {
+            let Some(location) = marker.location() else {
+                continue;
+            };
+            let Some(Value::Int(byte)) = marker.to_packed::<MetadataElem>().map(|m| &m.value)
+            else {
+                continue;
+            };
+            if *byte < 0 {
+                pending_break.get_or_insert((-1 - *byte) as usize);
+                continue;
+            }
+            let position = inspector.position(location);
+            let page = position.page.get() - 1;
+            if let Some(block) = pending_break.take()
+                && page > 0
+            {
+                manual_breaks[page] = Some(block);
+            }
+            // A break at the top margin would leave the page unchanged.
+            if position.point.y.to_mm() > 20.1 {
+                breaks[page].push(PdfBreak {
+                    byte: *byte as usize,
+                    top: (position.point.y / compiled.pages[page].frame.height()) as f32,
+                });
+            }
+        }
         Ok(Pdf {
+            breaks,
+            manual_breaks,
             source: self.path.clone(),
             layout: compiled,
         })

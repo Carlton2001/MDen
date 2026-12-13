@@ -20,7 +20,6 @@ pub(super) enum Command {
     ToggleMarkdownToolbar,
     Settings,
     Template(Markdown),
-    PageBreak,
     SwapSplitPanes,
     WordCount,
     Export(Format),
@@ -30,7 +29,6 @@ pub(super) const COMMANDS: &[(Message, Command)] = &[
     (Message::ExportHtml, Command::Export(Format::Html)),
     #[cfg(feature = "pdf-export")]
     (Message::ExportPdf, Command::Export(Format::Pdf)),
-    (Message::InsertPageBreak, Command::PageBreak),
     (Message::SwitchToReader, Command::Mode(Mode::Reader)),
     (Message::SwitchToSource, Command::Mode(Mode::Source)),
     (Message::SwitchToSplit, Command::Mode(Mode::Split)),
@@ -72,14 +70,6 @@ impl Workspace {
             Command::Theme => self.toggle_theme(cx),
             Command::ToggleMarkdownToolbar => self.toggle_markdown_toolbar(window, cx),
             Command::Settings => self.open_settings(window, cx),
-            Command::PageBreak => {
-                if self.mode == Mode::Reader {
-                    self.change_mode(self.new_document_mode(), window, cx);
-                }
-                self.active().editor.update(cx, |editor, cx| {
-                    editor.apply_markdown(Markdown::PageBreak, window, cx)
-                });
-            }
             Command::Template(template) => {
                 if self.markdown_completion {
                     if self.home_open {
@@ -107,11 +97,7 @@ impl Workspace {
         let text = document.rope().clone();
         #[cfg(feature = "pdf-export")]
         if matches!(format, Format::Pdf) {
-            let path = source.clone();
-            let task = cx.background_executor().spawn(async move {
-                mden_export::PdfSource::new(&Document::new(&text.to_string(), path))
-            });
-            self.preview_pdf(source, task, window, cx);
+            self.preview_pdf(source, window, cx);
             return;
         }
         self.save_export(

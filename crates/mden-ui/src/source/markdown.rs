@@ -106,13 +106,17 @@ pub(crate) enum Markdown {
     CodeBlock,
     CodeTemplate,
     NoteTemplate,
+    #[cfg(any(test, feature = "pdf-export"))]
     PageBreak,
     Quote,
     Bullets,
     NumberedList,
     Tasks,
     Rule,
-    Table { columns: usize, rows: usize },
+    Table {
+        columns: usize,
+        rows: usize,
+    },
     TableTemplate,
 }
 
@@ -138,6 +142,30 @@ impl SourceEditor {
         self.apply_markdown_edit(edit, window, cx);
     }
 
+    #[cfg(feature = "pdf-export")]
+    pub(crate) fn insert_page_break(
+        &mut self,
+        byte: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let edit = Markdown::PageBreak.edit(&self.document, byte..byte);
+        self.apply_markdown_edit(edit, window, cx);
+    }
+
+    #[cfg(feature = "pdf-export")]
+    pub(crate) fn remove_page_break(
+        &mut self,
+        block: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(range) = page_break_lines(&self.document, block) else {
+            return;
+        };
+        self.replace(range, "", window, cx);
+    }
+
     pub(super) fn expand_table_template(
         &mut self,
         range: Range<usize>,
@@ -158,6 +186,40 @@ impl SourceEditor {
             self.choose(end, true, window, cx);
         }
     }
+}
+
+/// Remove consecutive markers as one boundary. Keep a blank line between paragraphs.
+#[cfg(any(test, feature = "pdf-export"))]
+fn page_break_lines(document: &Document, block: usize) -> Option<Range<usize>> {
+    let markers = document
+        .ast()
+        .blocks
+        .get(block..)?
+        .iter()
+        .take_while(|node| node.kind == mden_core::BlockKind::PageBreak);
+    let mut markers = markers.peekable();
+    let first = markers.peek()?.line_range.start;
+    let mut end = markers.last()?.line_range.end;
+    let rope = document.rope();
+    let blank = |line| {
+        rope.get_line(line)
+            .is_some_and(|text| text.chars().all(char::is_whitespace))
+    };
+    let before = first > 0 && blank(first - 1);
+    let after = blank(end);
+    if before && after {
+        end += 1;
+    }
+    let mut stop = rope.line_to_byte(end);
+    if !before && !after {
+        stop = rope.line_to_byte(end - 1)
+            + rope
+                .line(end - 1)
+                .to_string()
+                .trim_end_matches(['\r', '\n'])
+                .len();
+    }
+    Some(rope.line_to_byte(first)..stop)
 }
 
 struct Edit {
@@ -199,6 +261,7 @@ impl Markdown {
                 output.push_str("- [ ] ");
                 output.push_str(line);
             }),
+            #[cfg(any(test, feature = "pdf-export"))]
             Self::PageBreak => {
                 let mut edit = Self::block(
                     document,
@@ -401,6 +464,23 @@ mod tests {
     use super::*;
     use mden_core::BlockKind;
     use pulldown_cmark::TagEnd;
+
+    #[test]
+    fn page_break_removal_preserves_paragraphs_and_undo() {
+        for marker in [
+            "<!-- pagebreak -->",
+            "\\newpage",
+            "<!-- pagebreak -->\r\n\r\n\\newpage",
+        ] {
+            let text = format!("Avant\r\n\r\n{marker}\r\n\r\nAprès");
+            let mut document = Document::new(&text, None);
+            let range = page_break_lines(&document, 1).unwrap();
+            document.apply_edit(range, "").unwrap();
+            assert_eq!(document.rope(), "Avant\r\n\r\nAprès");
+            assert!(document.undo());
+            assert_eq!(document.rope(), text.as_str());
+        }
+    }
 
     #[test]
     fn page_break_preserves_selected_text_and_undo() -> Result<(), mden_core::EditError> {
