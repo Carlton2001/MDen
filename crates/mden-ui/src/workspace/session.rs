@@ -40,9 +40,9 @@ pub struct Session {
     vertical_tabs: bool,
     tab_sidebar_width: f32,
     markdown_toolbar: bool,
+    toolbar_position: [f32; 2],
     markdown_completion: bool,
     code_minimap: bool,
-    toolbar_position: [f32; 2],
     auto_save: bool,
     language: Option<Language>,
     split_ratio: f32,
@@ -72,10 +72,10 @@ impl Default for Session {
             vertical_tabs: false,
             tab_sidebar_width: DEFAULT_TAB_SIDEBAR_WIDTH,
             markdown_toolbar: true,
+            toolbar_position: [0.5, 0.],
             markdown_completion: true,
             code_minimap: false,
             auto_save: true,
-            toolbar_position: [0.5, 0.],
             language: None,
             split_ratio: 0.5,
             split_reversed: false,
@@ -307,6 +307,9 @@ impl Workspace {
             DEFAULT_TAB_SIDEBAR_WIDTH
         };
         self.markdown_toolbar = session.markdown_toolbar;
+        self.toolbar_position = session
+            .toolbar_position
+            .map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
         self.markdown_completion = session.markdown_completion;
         self.code_minimap = session.code_minimap;
         self.auto_save = session.auto_save;
@@ -319,9 +322,6 @@ impl Workspace {
         self.split_reversed = session.split_reversed;
         (self.sidebar_open, self.outline_open) = session.panel_visibility();
         self.folder_width = navigation_width(session.folder_width);
-        self.toolbar_position = session
-            .toolbar_position
-            .map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
         self.outline_width = navigation_width(session.outline_width);
         self.show_word_count = session.show_word_count;
         let recover_recent_files = session.recent_files.is_none();
@@ -455,6 +455,7 @@ impl Workspace {
             vertical_tabs: false,
             tab_sidebar_width: self.tab_sidebar_width,
             markdown_toolbar: self.markdown_toolbar,
+            toolbar_position: self.toolbar_position,
             markdown_completion: self.markdown_completion,
             code_minimap: self.code_minimap,
             auto_save: self.auto_save,
@@ -465,7 +466,6 @@ impl Workspace {
             folder: self.project_folder.as_deref().map(SavedPath::from),
             legacy_sidebar: None,
             sidebar_open: self.sidebar_open,
-            toolbar_position: self.toolbar_position,
             folder_width: self.folder_width,
             outline_open: self.outline_open,
             outline_width: self.outline_width,
@@ -522,6 +522,7 @@ mod tests {
             tab_position: Some(TabPosition::Bottom),
             tab_sidebar_width: 17.5,
             markdown_toolbar: false,
+            toolbar_position: [0.25, 0.75],
             markdown_completion: false,
             code_minimap: true,
             language: Some(Language::French),
@@ -532,7 +533,6 @@ mod tests {
             recent_folders: vec![SavedPath::from(directory.path())],
             tabs: vec![
                 SavedTab {
-            toolbar_position: [0.25, 0.75],
                     path: Some(SavedPath::from(expected_path.as_path())),
                     draft: Some(Draft {
                         text: "draft\r\n".to_owned(),
@@ -550,6 +550,7 @@ mod tests {
         assert_eq!(restored.tab_position(), TabPosition::Bottom);
         assert_eq!(restored.tab_sidebar_width, 17.5);
         assert!(!restored.markdown_toolbar);
+        assert_eq!(restored.toolbar_position, [0.25, 0.75]);
         assert!(!restored.markdown_completion);
         assert!(restored.code_minimap);
         assert_eq!(restored.language, Some(Language::French));
@@ -560,7 +561,6 @@ mod tests {
             [expected_path.clone()]
         );
         assert_eq!(
-        assert_eq!(restored.toolbar_position, [0.25, 0.75]);
             load_recent_paths(restored.recent_folders),
             [directory.path()]
         );
@@ -590,6 +590,7 @@ mod tests {
         assert_eq!(session.tab_position(), TabPosition::Top);
         assert_eq!(session.tab_sidebar_width, DEFAULT_TAB_SIDEBAR_WIDTH);
         assert!(session.markdown_toolbar);
+        assert_eq!(session.toolbar_position, [0.5, 0.]);
         assert!(session.markdown_completion);
         assert!(!session.code_minimap);
         assert!(session.auto_save);
@@ -612,4 +613,3 @@ mod tests {
         Ok(())
     }
 }
-        assert_eq!(session.toolbar_position, [0.5, 0.]);
