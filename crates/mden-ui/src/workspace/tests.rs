@@ -746,14 +746,43 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
     let directory = tempfile::tempdir()?;
     let folder = directory.path().to_owned();
     let themes = Themes::load()?;
-    let choose_right = ["tab", "tab", "tab", "tab", "enter", "down", "down", "enter"]
-        .map(Keystroke::parse)
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
-    let choose_bottom = ["enter", "down", "enter", "escape"]
-        .map(Keystroke::parse)
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
+    fn drag_bar(
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        check: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: from,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+        after_draw(window, move |window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: to,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            after_draw(window, check);
+        });
+    }
     let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
     let finished = outcome.clone();
     application().run(move |cx| {
@@ -782,7 +811,7 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
             }
             let selected = workspace.active().id();
             let root = cx.entity();
-            workspace.open_settings(window, cx);
+
             window.on_next_frame(move |window, _| {
                 window.on_next_frame(move |window, cx| {
                     let workspace = root.read(cx);
@@ -799,68 +828,62 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
                         cx.quit();
                         return;
                     }
-                    for key in choose_right {
-                        window.dispatch_keystroke(key, cx);
-                    }
-                    window.on_next_frame(move |window, _| {
-                        window.on_next_frame(move |window, cx| {
-                            let right = (|| {
-                                let workspace = root.read(cx);
-                                let scroll = &workspace.tab_scroll;
-                                let offset = scroll.offset();
-                                if workspace.tab_position != TabPosition::Right
-                                    || !workspace.settings_open
-                                    || !workspace.tab_position_focus.is_focused(window)
-                                    || scroll.bounds().left() <= window.viewport_size().width / 2.
-                                {
-                                    return Err(
-                                        "the settings dropdown did not move tabs to the right",
-                                    );
-                                }
-                                if workspace.active().id() != selected
-                                    || offset.x != px(0.)
-                                    || offset.y >= px(0.)
-                                    || !tab_is_visible(workspace)
-                                {
-                                    return Err("the selected tab was not revealed vertically");
-                                }
+                    let grip = point(
+                        folder_bounds.right() + bar_height * 0.25,
+                        tab_bounds.center().y,
+                    );
+                    let right_edge = point(frame.right() - px(3.), frame.center().y);
+                    drag_bar(grip, right_edge, window, cx, move |window, cx| {
+                        let right = (|| {
+                            let workspace = root.read(cx);
+                            let scroll = &workspace.tab_scroll;
+                            let offset = scroll.offset();
+                            if workspace.tab_position != TabPosition::Right
+                                || scroll.bounds().left() <= window.viewport_size().width / 2.
+                            {
+                                return Err("the grip did not move tabs to the right");
+                            }
+                            if workspace.active().id() != selected
+                                || offset.x != px(0.)
+                                || offset.y >= px(0.)
+                                || !tab_is_visible(workspace)
+                            {
+                                return Err("the selected tab was not revealed vertically");
+                            }
+                            Ok(())
+                        })();
+                        if let Err(message) = right {
+                            *finished.borrow_mut() = Err(message);
+                            cx.quit();
+                            return;
+                        }
+                        let grip = point(
+                            root.read(cx).tab_scroll.bounds().center().x,
+                            frame.top() + bar_height * 1.25,
+                        );
+                        let bottom = point(frame.center().x, status_top - px(3.));
+                        drag_bar(grip, bottom, window, cx, move |_, cx| {
+                            let workspace = root.read(cx);
+                            let scroll = &workspace.tab_scroll;
+                            let offset = scroll.offset();
+                            *finished.borrow_mut() = if workspace.tab_position
+                                != TabPosition::Bottom
+                                || (scroll.bounds().bottom() - status_top).abs() > px(1.)
+                                || scroll.bounds().left() < folder_bounds.right() - px(1.)
+                                || workspace.files_scroll.0.borrow().base_handle.bounds()
+                                    != folder_bounds
+                            {
+                                Err("the bottom tabs or folder panel were misplaced")
+                            } else if workspace.active().id() == selected
+                                && offset.x < px(0.)
+                                && offset.y == px(0.)
+                                && tab_is_visible(workspace)
+                            {
                                 Ok(())
-                            })();
-                            if let Err(message) = right {
-                                *finished.borrow_mut() = Err(message);
-                                cx.quit();
-                                return;
-                            }
-                            for key in choose_bottom {
-                                window.dispatch_keystroke(key, cx);
-                            }
-                            window.on_next_frame(move |window, _| {
-                                window.on_next_frame(move |window, cx| {
-                                    let workspace = root.read(cx);
-                                    let scroll = &workspace.tab_scroll;
-                                    let offset = scroll.offset();
-                                    *finished.borrow_mut() = if workspace.tab_position
-                                        != TabPosition::Bottom
-                                        || workspace.settings_open
-                                        || !workspace.focus.is_focused(window)
-                                        || (scroll.bounds().bottom() - status_top).abs() > px(1.)
-                                        || scroll.bounds().left() < folder_bounds.right() - px(1.)
-                                        || workspace.files_scroll.0.borrow().base_handle.bounds()
-                                            != folder_bounds
-                                    {
-                                        Err("the bottom tabs or folder panel were misplaced")
-                                    } else if workspace.active().id() == selected
-                                        && offset.x < px(0.)
-                                        && offset.y == px(0.)
-                                        && tab_is_visible(workspace)
-                                    {
-                                        Ok(())
-                                    } else {
-                                        Err("the selected tab was not revealed horizontally")
-                                    };
-                                    cx.quit();
-                                });
-                            });
+                            } else {
+                                Err("the selected tab was not revealed horizontally")
+                            };
+                            cx.quit();
                         });
                     });
                 });
@@ -2290,7 +2313,8 @@ fn the_client_frame_follows_maximize_and_restore() -> Result<(), Box<dyn std::er
                                         let tabs = root.read(cx).tab_scroll.bounds();
                                         let title_height = BAR_HEIGHT.to_pixels(window.rem_size());
                                         let positioned = if maximized {
-                                            tabs.left() == px(0.) && tabs.top() == title_height
+                                            (tabs.left() - title_height * 0.5).abs() <= px(1.)
+                                                && tabs.top() == title_height
                                         } else {
                                             inset > px(0.)
                                                 && tabs.left() > inset
@@ -4293,4 +4317,134 @@ fn theme_dropdown_selects_light_dark_and_system() -> Result<(), Box<dyn std::err
         });
     });
     outcome.replace(Ok(()))
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn drag_panel_grip_to_occupied_right_edge() -> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let bounds = WindowBounds::centered(None, size(px(1000.), px(700.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| {
+                    let mut workspace = Workspace::new(
+                        Some(Document::new("# Note", None)),
+                        None,
+                        themes,
+                        None,
+                        window,
+                        cx,
+                    );
+                    workspace.sidebar_open = true;
+                    workspace.outline_open = true;
+
+                    workspace
+                })
+            },
+        ) else {
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                let frame = WindowFrame::new(window).content_bounds(window);
+                let bar = BAR_HEIGHT.to_pixels(window.rem_size());
+                let from = point(frame.left() + bar * 0.25, frame.top() + bar * 1.5);
+                let to = point(
+                    frame.right() - px(2.),
+                    frame.top() + frame.size.height * 0.75,
+                );
+                let start_drag = move |window: &mut Window, cx: &mut App| {
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            position: from,
+                            button: MouseButton::Left,
+                            click_count: 1,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: to,
+                            pressed_button: Some(MouseButton::Left),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                };
+                start_drag(window, cx);
+                window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+                if cx.has_active_drag() || root.read(cx).docks.folder != docks::Side::Left {
+                    *finished.borrow_mut() = Err("Escape did not cancel the panel drag");
+                    cx.quit();
+                    return;
+                }
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position: to,
+                        button: MouseButton::Left,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                after_draw(window, move |window, cx| {
+                    start_drag(window, cx);
+                    after_draw(window, move |window, cx| {
+                        if root.read(cx).dock_drag.is_none() {
+                            *finished.borrow_mut() = Err("header did not start a drag");
+                            cx.quit();
+                            return;
+                        }
+                        window.dispatch_event(
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                position: to,
+                                button: MouseButton::Left,
+                                click_count: 1,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        after_draw(window, move |window, cx| {
+                            let workspace = root.read(cx);
+                            let outline = workspace.outline_scroll.0.borrow().base_handle.bounds();
+                            let document = workspace.active().reader.viewport_bounds();
+                            if workspace.docks.folder != docks::Side::Right
+                                || !workspace.docks.outline_first
+                                || (outline.bottom() - frame.center().y).abs() > px(2.)
+                                || outline.left() < document.right() - px(1.)
+                            {
+                                *finished.borrow_mut() =
+                                    Err("drop did not place the folder after the outline");
+                                cx.quit();
+                                return;
+                            }
+                            let mid = point(outline.center().x, frame.center().y);
+                            drag(mid, mid + point(Pixels::ZERO, px(50.)), window, cx);
+                            let edge = point(document.right(), document.center().y);
+                            drag(edge, edge + point(px(-30.), Pixels::ZERO), window, cx);
+                            let docks = root.read(cx).docks;
+                            *finished.borrow_mut() = if docks.ratio > 0.5
+                                && root.read(cx).folder_width > split::DEFAULT_NAVIGATION_WIDTH
+                            {
+                                Ok(())
+                            } else {
+                                Err("stack and width dividers did not resize")
+                            };
+                            cx.quit();
+                        });
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
 }

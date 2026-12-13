@@ -54,6 +54,7 @@ pub struct Session {
     #[serde(rename = "sidebar", skip_serializing)]
     legacy_sidebar: Option<LegacySidebar>,
     sidebar_open: bool,
+    docks: super::docks::Docks,
     folder_width: f32,
     outline_open: bool,
     outline_width: f32,
@@ -86,6 +87,7 @@ impl Default for Session {
             folder: None,
             legacy_sidebar: None,
             sidebar_open: false,
+            docks: Default::default(),
             folder_width: DEFAULT_NAVIGATION_WIDTH,
             outline_open: false,
             outline_width: DEFAULT_NAVIGATION_WIDTH,
@@ -333,6 +335,7 @@ impl Workspace {
         };
         self.split_reversed = session.split_reversed;
         (self.sidebar_open, self.outline_open) = session.panel_visibility();
+        self.docks = session.docks.validated();
         self.folder_width = navigation_width(session.folder_width);
         self.outline_width = navigation_width(session.outline_width);
         self.show_word_count = session.show_word_count;
@@ -476,6 +479,7 @@ impl Workspace {
             folder: self.project_folder.as_deref().map(SavedPath::from),
             legacy_sidebar: None,
             sidebar_open: self.sidebar_open,
+            docks: self.docks,
             folder_width: self.folder_width,
             outline_open: self.outline_open,
             outline_width: self.outline_width,
@@ -515,6 +519,7 @@ fn load_recent_paths(paths: Vec<SavedPath>) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::docks::Side;
     use super::*;
 
     #[test]
@@ -531,6 +536,12 @@ mod tests {
             full_width: true,
             tab_position: Some(TabPosition::Bottom),
             tab_sidebar_width: 17.5,
+            docks: super::super::docks::Docks {
+                folder: Side::Right,
+                outline: Side::Right,
+                outline_first: true,
+                ratio: 0.35,
+            },
             markdown_toolbar: false,
             toolbar_position: [0.25, 0.75],
             markdown_completion: false,
@@ -557,6 +568,11 @@ mod tests {
         session.write(&path)?;
         let restored = Session::load(&path)?.ok_or("session was not saved")?;
         assert!(restored.full_width);
+        assert_eq!(restored.docks.folder, Side::Right);
+        assert_eq!(restored.docks.outline, Side::Right);
+        assert!(restored.docks.outline_first);
+        assert_eq!(restored.docks.ratio, 0.35);
+
         assert_eq!(restored.tab_position(), TabPosition::Bottom);
         assert_eq!(restored.tab_sidebar_width, 17.5);
         assert!(!restored.markdown_toolbar);
@@ -619,8 +635,18 @@ mod tests {
     }
 
     #[test]
+    fn legacy_panel_positions_restore_to_sides() -> Result<(), toml::de::Error> {
+        let session: Session =
+            toml::from_str("[docks]\nfolder='bottom'\noutline='top'\nfolder_height=12.0")?;
+        assert_eq!(session.docks.folder, Side::Left);
+        assert_eq!(session.docks.outline, Side::Right);
+        Ok(())
+    }
+    #[test]
     fn older_sessions_use_default_layout() -> Result<(), toml::de::Error> {
         let session: Session = toml::from_str("full_width = true\ncollapsed = ['manual']")?;
+        assert_eq!(session.docks.folder, Side::Left);
+        assert_eq!(session.docks.outline, Side::Right);
         assert_eq!(session.tab_position(), TabPosition::Top);
         assert_eq!(session.tab_sidebar_width, DEFAULT_TAB_SIDEBAR_WIDTH);
         assert!(session.markdown_toolbar);

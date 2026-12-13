@@ -31,9 +31,6 @@ use super::{
     tabs::{MAX_TAB_SIDEBAR_FRACTION, tab_title},
 };
 
-const MAX_FOLDER_FRACTION: f32 = 0.45;
-const MAX_OUTLINE_FRACTION: f32 = 0.4;
-const MAX_OVERLAY_FRACTION: f32 = 0.85;
 const NAV_NAME_PADDING: Rems = rems(1.5);
 const FOLDER_CHEVRON_WIDTH: Rems = rems(0.75);
 const FOLDER_ROW_PADDING: Rems = rems(0.75 + 0.5 + 0.9375);
@@ -64,16 +61,61 @@ fn navigation_list(
         )
 }
 
-fn navigation_header(title: SharedString, theme: Palette) -> Div {
+fn navigation_header(
+    title: SharedString,
+    theme: Palette,
+    panel: NavigationPanel,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let owner = cx.weak_entity();
     div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .h(BAR_HEIGHT)
-        .pl_3()
         .text_xs()
         .text_color(rgb(theme.muted))
-        .child(div().flex_1().min_w_0().truncate().child(title))
+        .child(
+            div()
+                .id(if panel == NavigationPanel::Folder {
+                    "drag-folder"
+                } else {
+                    "drag-outline"
+                })
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .child(
+                    Icon::GripVertical
+                        .bar_button(
+                            if panel == NavigationPanel::Folder {
+                                "move-folder"
+                            } else {
+                                "move-outline"
+                            },
+                            I18n::get(cx).text(Message::MovePanel),
+                            false,
+                            false,
+                            theme,
+                        )
+                        .w(BAR_HEIGHT * 0.5)
+                        .opacity(0.5)
+                        .mr(BAR_HEIGHT * 0.25),
+                )
+                .child(div().truncate().child(title.clone()))
+                .on_drag(
+                    super::docks::DockDrag::Panel(panel),
+                    move |drag, _, _, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.dock_drag = Some(*drag);
+                            cx.notify();
+                        });
+                        cx.new(|_| super::docks::DockPreview(title.clone(), theme))
+                    },
+                ),
+        )
 }
 
 fn navigation_name() -> Div {
@@ -218,7 +260,7 @@ impl Workspace {
             navigation_text_width(text, rems(0.875), FontWeight::SEMIBOLD, window)
                 + NAV_NAME_PADDING.to_pixels(rem)
         };
-        let header = |message| small(i18n.text(message)) + (rems(0.75) + BAR_HEIGHT).to_pixels(rem);
+        let header = |message| small(i18n.text(message)) + (BAR_HEIGHT * 1.75).to_pixels(rem);
         let empty_row =
             |message| small(i18n.text(message)) + (rems(1.5) + TRACK_WIDTH).to_pixels(rem);
         match panel {
@@ -274,10 +316,13 @@ impl Workspace {
         }
     }
 
-    fn folder_panel(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn folder_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
-        let hide = Icon::ChevronLeft
+        let hide = self
+            .docks
+            .folder
+            .chevron()
             .bar_button(
                 "hide-folder-panel",
                 (i18n.text(Message::HideFolderPanel), "Ctrl+Shift+B"),
@@ -290,13 +335,21 @@ impl Workspace {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .w(width)
+            .w_full()
             .h_full()
             .bg(rgb(theme.surface));
 
         let Some(folder) = &self.folder else {
             return panel
-                .child(navigation_header(i18n.text(Message::Folder), theme).child(hide))
+                .child(
+                    navigation_header(
+                        i18n.text(Message::Folder),
+                        theme,
+                        NavigationPanel::Folder,
+                        cx,
+                    )
+                    .child(hide),
+                )
                 .child(
                     div().h(BAR_HEIGHT).text_xs().child(
                         Icon::FolderOpen
@@ -320,37 +373,42 @@ impl Workspace {
         let active_file = self.active_folder_file(cx);
         panel
             .child(
-                navigation_header(i18n.text(Message::OpenFolderTitle), theme)
-                    .child(
-                        Icon::LocateFixed
-                            .bar_button_with_enabled(
-                                "reveal-active-file",
-                                i18n.text(Message::RevealActiveFile),
-                                false,
-                                false,
-                                theme,
-                                active_file.is_some(),
-                            )
-                            .when(active_file.is_some(), |button| {
-                                button.on_click(cx.listener(|this, _, _, cx| {
-                                    this.reveal_active_folder_file(cx);
-                                }))
-                            }),
-                    )
-                    .child(
-                        Icon::FolderOpen
-                            .bar_button(
-                                "change-folder",
-                                (i18n.text(Message::ChangeFolder), "Ctrl+Shift+O"),
-                                false,
-                                false,
-                                theme,
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.choose_paths(true, false, window, cx);
-                            })),
-                    )
-                    .child(hide),
+                navigation_header(
+                    i18n.text(Message::OpenFolderTitle),
+                    theme,
+                    NavigationPanel::Folder,
+                    cx,
+                )
+                .child(
+                    Icon::LocateFixed
+                        .bar_button_with_enabled(
+                            "reveal-active-file",
+                            i18n.text(Message::RevealActiveFile),
+                            false,
+                            false,
+                            theme,
+                            active_file.is_some(),
+                        )
+                        .when(active_file.is_some(), |button| {
+                            button.on_click(cx.listener(|this, _, _, cx| {
+                                this.reveal_active_folder_file(cx);
+                            }))
+                        }),
+                )
+                .child(
+                    Icon::FolderOpen
+                        .bar_button(
+                            "change-folder",
+                            (i18n.text(Message::ChangeFolder), "Ctrl+Shift+O"),
+                            false,
+                            false,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.choose_paths(true, false, window, cx);
+                        })),
+                )
+                .child(hide),
             )
             .child(attach_tooltip(
                 navigation_name().id("folder-name").child(name.clone()),
@@ -511,12 +569,7 @@ impl Workspace {
             .checked_sub(1)
     }
 
-    fn outline_panel(
-        &self,
-        width: Pixels,
-        overlay: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn outline_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.palette();
         let i18n = I18n::get(cx);
         let document = self.active().editor.read(cx).document();
@@ -534,14 +587,19 @@ impl Workspace {
             .flex_col()
             .flex_shrink_0()
             .h_full()
-            .w(width)
+            .w_full()
             .bg(rgb(theme.surface))
-            .when(overlay, |panel| {
-                panel.absolute().top_0().right_0().occlude()
-            })
             .child(
-                navigation_header(i18n.text(Message::Outline), theme).child(
-                    Icon::ChevronRight
+                navigation_header(
+                    i18n.text(Message::Outline),
+                    theme,
+                    NavigationPanel::Outline,
+                    cx,
+                )
+                .child(
+                    self.docks
+                        .outline
+                        .chevron()
                         .bar_button(
                             "hide-outline",
                             i18n.text(Message::HideOutline),
@@ -1419,6 +1477,7 @@ impl Render for Workspace {
             }
         }
         if !cx.has_active_drag() {
+            self.dock_drag = None;
             self.tab_drag = None;
         }
         let theme = self.palette();
@@ -1465,100 +1524,39 @@ impl Render for Workspace {
         frame.configure(window);
         let content_width = frame.content_bounds(window).size.width;
         let show_status_labels = content_width >= rems(45.).to_pixels(self.rem_size);
-        let tab_sidebar_width = |available: Pixels| {
-            rems(self.tab_sidebar_width)
+        let mut available = content_width;
+        if self.tab_position.is_vertical() {
+            available -= rems(self.tab_sidebar_width)
                 .to_pixels(self.rem_size)
-                .min(available * MAX_TAB_SIDEBAR_FRACTION)
-        };
-        // Left tabs precede the folder panel, which follows the active document.
-        let panes_width = if self.tab_position == TabPosition::Left {
-            content_width - tab_sidebar_width(content_width)
-        } else {
-            content_width
-        };
-        let folder_maximum = panes_width * MAX_FOLDER_FRACTION;
-        let folder_width = self.sidebar_open.then(|| {
-            rems(self.folder_width)
-                .to_pixels(self.rem_size)
-                .min(folder_maximum)
-        });
-        let mut document_width = panes_width - folder_width.unwrap_or_default();
-        if self.tab_position == TabPosition::Right {
-            document_width -= tab_sidebar_width(document_width);
+                .min(available * MAX_TAB_SIDEBAR_FRACTION);
         }
-        let overlay_outline = document_width < rems(30.).to_pixels(self.rem_size);
-        let outline_maximum = document_width
-            * if overlay_outline {
-                MAX_OVERLAY_FRACTION
-            } else {
-                MAX_OUTLINE_FRACTION
-            };
-        let outline_width = (self.outline_open && !welcome).then(|| {
-            rems(self.outline_width)
-                .to_pixels(self.rem_size)
-                .min(outline_maximum)
-        });
-        let document_area = div()
+        let folder = self.dock_layout(NavigationPanel::Folder, &mut available);
+        let outline = self.dock_layout(NavigationPanel::Outline, &mut available);
+        let body = div()
             .relative()
-            .flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .w_full()
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_hidden()
-                            .child(self.body(cx))
-                            .children(self.reload_notice(cx)),
-                    )
-                    .when_some(outline_width, |pane, width| {
-                        pane.child(self.outline_panel(width, overlay_outline, cx))
-                            .child(Divider {
-                                owner: cx.weak_entity(),
-                                position: DividerPosition::Navigation {
-                                    panel: NavigationPanel::Outline,
-                                    width,
-                                    maximum: outline_maximum,
-                                },
-                                theme,
-                            })
-                    }),
-            )
-            .when(self.tab_position == TabPosition::Right, |pane| {
-                pane.child(self.tab_bar(window, cx)).child(Divider {
-                    owner: cx.weak_entity(),
-                    position: DividerPosition::Tabs {
-                        width: self.tab_sidebar_width,
-                        right: true,
-                    },
-                    theme,
-                })
-            });
-        let document_column = div()
+            .size_full()
+            .overflow_hidden()
+            .child(self.body(cx))
+            .children(self.reload_notice(cx));
+        let area = self.dock(body, outline, cx);
+        let column = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
-            .h_full()
-            .when(self.tab_position == TabPosition::Top, |column| {
-                column.child(self.tab_bar(window, cx))
+            .min_h_0()
+            .size_full()
+            .when(self.tab_position == TabPosition::Top, |c| {
+                c.child(self.tab_bar(window, cx))
             })
-            .child(document_area)
-            .when(self.tab_position == TabPosition::Bottom, |column| {
-                column.child(self.tab_bar(window, cx))
+            .child(area)
+            .when(self.tab_position == TabPosition::Bottom, |c| {
+                c.child(self.tab_bar(window, cx))
             });
+        let document_column = self.dock(column, folder, cx);
         let content = div()
             .relative()
             .size_full()
@@ -1570,6 +1568,13 @@ impl Render for Workspace {
             .text_color(rgb(theme.foreground))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.drop_paths(files.paths(), window, cx);
+            }))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.dock_drag.take().is_some() {
+                    cx.stop_active_drag(window);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
@@ -1673,43 +1678,24 @@ impl Render for Workspace {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .when(self.tab_position == TabPosition::Left, |pane| {
-                        pane.child(self.tab_bar(window, cx))
+                    .when(self.tab_position == TabPosition::Left, |p| {
+                        p.child(self.tab_bar(window, cx))
                     })
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_hidden()
-                            .when_some(folder_width, |pane, width| {
-                                pane.child(self.folder_panel(width, cx))
-                            })
-                            .child(document_column)
-                            .when_some(folder_width, |pane, width| {
-                                pane.child(Divider {
-                                    owner: cx.weak_entity(),
-                                    position: DividerPosition::Navigation {
-                                        panel: NavigationPanel::Folder,
-                                        width,
-                                        maximum: folder_maximum,
-                                    },
-                                    theme,
-                                })
-                            }),
-                    )
-                    .when(self.tab_position == TabPosition::Left, |pane| {
-                        pane.child(Divider {
+                    .child(document_column)
+                    .when(self.tab_position == TabPosition::Right, |p| {
+                        p.child(self.tab_bar(window, cx))
+                    })
+                    .when(self.tab_position.is_vertical(), |p| {
+                        p.child(Divider {
                             owner: cx.weak_entity(),
                             position: DividerPosition::Tabs {
                                 width: self.tab_sidebar_width,
-                                right: false,
+                                right: self.tab_position == TabPosition::Right,
                             },
                             theme,
                         })
-                    }),
+                    })
+                    .when_some(self.dock_drag, |p, drag| p.child(self.drop_zones(drag, cx))),
             )
             .child(self.status_bar(status, show_status_labels, cx))
             .children(self.tab_context_menu(cx))

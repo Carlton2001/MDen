@@ -14,6 +14,7 @@ use crate::{dimensions::RULE_WIDTH, theme::Palette};
 
 use super::{
     Workspace,
+    docks::Side,
     tabs::{MAX_TAB_SIDEBAR_FRACTION, MIN_TAB_SIDEBAR_WIDTH},
 };
 
@@ -41,14 +42,18 @@ pub(super) enum DividerPosition {
         width: f32,
         right: bool,
     },
+    Stack {
+        ratio: f32,
+    },
     Navigation {
+        edge: Side,
         panel: NavigationPanel,
         width: Pixels,
         maximum: Pixels,
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum NavigationPanel {
     Folder,
     Outline,
@@ -83,7 +88,28 @@ impl RenderOnce for Divider {
             position,
             theme,
         } = self;
+        let horizontal = matches!(position, DividerPosition::Stack { .. });
+        let cursor = if horizontal {
+            CursorStyle::ResizeUpDown
+        } else {
+            CursorStyle::ResizeLeftRight
+        };
+        let axis = move |p: gpui::Point<Pixels>| if horizontal { p.y } else { p.x };
+        let strip = move |area: Bounds<Pixels>, center: Pixels, width: Pixels| {
+            if horizontal {
+                Bounds::new(
+                    point(area.left(), center - width / 2.),
+                    size(area.size.width, width),
+                )
+            } else {
+                Bounds::new(
+                    point(center - width / 2., area.top()),
+                    size(width, area.size.height),
+                )
+            }
+        };
         let key = match position {
+            DividerPosition::Stack { .. } => "stack-divider",
             DividerPosition::Split(_) => "split-divider",
             DividerPosition::Tabs { right: false, .. } => "tabs-left-divider",
             DividerPosition::Tabs { right: true, .. } => "tabs-right-divider",
@@ -114,16 +140,13 @@ impl RenderOnce for Divider {
                             area.left() + width
                         }
                     }
-                    DividerPosition::Navigation { panel, width, .. } => match panel {
-                        NavigationPanel::Folder => area.left() + width,
-                        NavigationPanel::Outline => area.right() - width,
+                    DividerPosition::Navigation { edge, width, .. } => match edge {
+                        Side::Left => area.left() + width,
+                        Side::Right => area.right() - width,
                     },
+                    DividerPosition::Stack { ratio } => area.top() + area.size.height * ratio,
                 };
-                let hit_width = rems(0.4375).to_pixels(window.rem_size());
-                let bounds = Bounds::new(
-                    point(center - hit_width / 2., area.top()),
-                    size(hit_width, area.size.height),
-                );
+                let bounds = strip(area, center, rems(0.4375).to_pixels(window.rem_size()));
                 (
                     area,
                     center,
@@ -140,16 +163,11 @@ impl RenderOnce for Divider {
                 let width =
                     if active { rems(0.1875) } else { RULE_WIDTH }.to_pixels(window.rem_size());
                 let color = rgb(if active { theme.accent } else { theme.border });
-                let line = Bounds::new(
-                    point(center - width / 2., area.top()),
-                    size(width, area.size.height),
-                );
-                window.paint_quad(fill(line, color));
-                window.set_cursor_style(CursorStyle::ResizeLeftRight, &hit);
+                window.paint_quad(fill(strip(area, center, width), color));
+                window.set_cursor_style(cursor, &hit);
                 if dragging {
-                    window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
+                    window.set_window_cursor_style(cursor);
                 }
-
                 let mover = pointer.clone();
                 let move_hit = hit.clone();
                 let move_owner = owner.clone();
@@ -158,8 +176,13 @@ impl RenderOnce for Divider {
                         return;
                     }
                     if let Some(grab) = mover.grab.get() {
-                        if event.dragging() && area.size.width > Pixels::ZERO {
-                            let left = event.position.x - area.left() - grab;
+                        let length = if horizontal {
+                            area.size.height
+                        } else {
+                            area.size.width
+                        };
+                        if event.dragging() && length > Pixels::ZERO {
+                            let left = axis(event.position) - axis(area.origin) - grab;
                             match position {
                                 DividerPosition::Split(_) => {
                                     let minimum = (rems(9.375).to_pixels(window.rem_size())
@@ -182,10 +205,22 @@ impl RenderOnce for Divider {
                                         }
                                     });
                                 }
-                                DividerPosition::Navigation { panel, maximum, .. } => {
-                                    let width = match panel {
-                                        NavigationPanel::Folder => left,
-                                        NavigationPanel::Outline => area.size.width - left,
+                                DividerPosition::Stack { .. } => {
+                                    let _ = move_owner.update(cx, |workspace, cx| {
+                                        workspace.docks.ratio = (left / length).clamp(0.2, 0.8);
+                                        cx.notify();
+                                    });
+                                }
+                                DividerPosition::Navigation {
+                                    panel,
+                                    maximum,
+                                    edge,
+                                    ..
+                                } => {
+                                    let width = if edge == Side::Left {
+                                        left
+                                    } else {
+                                        length - left
                                     };
                                     let _ = move_owner.update(cx, |workspace, cx| {
                                         panel.set_width(
@@ -250,6 +285,12 @@ impl RenderOnce for Divider {
                                     workspace.fit_tab_sidebar(window, cx)
                                 });
                             }
+                            DividerPosition::Stack { .. } => {
+                                let _ = owner.update(cx, |workspace, cx| {
+                                    workspace.docks.ratio = 0.5;
+                                    cx.notify();
+                                });
+                            }
                             DividerPosition::Navigation { panel, maximum, .. } => {
                                 let _ = owner.update(cx, |workspace, cx| {
                                     let width = workspace
@@ -265,7 +306,7 @@ impl RenderOnce for Divider {
                             }
                         }
                     } else {
-                        pointer.grab.set(Some(event.position.x - center));
+                        pointer.grab.set(Some(axis(event.position) - center));
                     }
                     window.refresh();
                     cx.stop_propagation();

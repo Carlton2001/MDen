@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod disk;
+mod docks;
 mod export;
 mod frame;
 mod panels;
@@ -408,7 +409,6 @@ pub struct Workspace {
     auto_save_focus: FocusHandle,
     minimap_focus: FocusHandle,
     language_focus: FocusHandle,
-    tab_position_focus: FocusHandle,
     settings_selection: Option<settings::SettingsChoice>,
     markdown_toolbar_strip: Rc<ScrollStrip>,
     markdown_toolbar_scroll: ScrollHandle,
@@ -435,6 +435,8 @@ pub struct Workspace {
     notices: VecDeque<Notice>,
     watch: Option<WatchPaths>,
     sidebar_open: bool,
+    docks: docks::Docks,
+    dock_drag: Option<docks::DockDrag>,
     folder_width: f32,
     files_scroll: UniformListScrollHandle,
     expanded_folders: HashSet<PathBuf>,
@@ -570,7 +572,6 @@ impl Workspace {
             auto_save_focus: cx.focus_handle(),
             minimap_focus: cx.focus_handle(),
             language_focus: cx.focus_handle(),
-            tab_position_focus: cx.focus_handle(),
             settings_selection: None,
             markdown_toolbar_strip: Rc::default(),
             markdown_toolbar_scroll: ScrollHandle::new(),
@@ -597,6 +598,8 @@ impl Workspace {
             notices,
             watch,
             sidebar_open: show_folder,
+            docks: Default::default(),
+            dock_drag: None,
             folder_width: split::DEFAULT_NAVIGATION_WIDTH,
             files_scroll: UniformListScrollHandle::new(),
             expanded_folders: HashSet::new(),

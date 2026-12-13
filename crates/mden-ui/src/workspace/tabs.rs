@@ -15,7 +15,10 @@ use crate::{
     theme::{INTERFACE_FONT, Palette},
 };
 
-use super::{TabPosition, Workspace};
+use super::{
+    TabPosition, Workspace,
+    docks::{DockDrag, DockPreview},
+};
 
 const MIN_TAB_WIDTH: Rems = rems(9.75);
 const MAX_TAB_WIDTH: Rems = rems(16.);
@@ -481,6 +484,27 @@ impl Workspace {
                     })
                 })
         };
+        let grip_size = BAR_HEIGHT * 0.5;
+        let grip_icon = if vertical {
+            Icon::GripHorizontal
+        } else {
+            Icon::GripVertical
+        };
+        let owner = cx.weak_entity();
+        let label = i18n.text(Message::MoveTabBar);
+        let grip = grip_icon
+            .bar_button("move-tab-bar", label.clone(), false, false, theme)
+            .opacity(0.5)
+            .when(vertical, |b| b.h(grip_size).w_full())
+            .when(!vertical, |b| b.w(grip_size))
+            .on_drag(DockDrag::Tabs, move |_, _, _, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.tab_strip.cancel();
+                    this.dock_drag = Some(DockDrag::Tabs);
+                    cx.notify();
+                });
+                cx.new(|_| DockPreview(label.clone(), theme))
+            });
         div()
             .relative()
             .flex()
@@ -502,6 +526,7 @@ impl Workspace {
             .when(self.tab_position == TabPosition::Bottom, |bar| {
                 bar.border_t(RULE_WIDTH)
             })
+            .child(grip)
             .when(controls.overflow, |bar| {
                 bar.child(scroll_button(back, controls.back, 1.))
             })
@@ -512,7 +537,8 @@ impl Workspace {
             .child(
                 canvas(
                     move |bounds, window, _| {
-                        let available = axis.along(Point::from(bounds.size));
+                        let available = axis.along(Point::from(bounds.size))
+                            - grip_size.to_pixels(window.rem_size());
                         if state.measure(&scroll, axis, available, window) {
                             state.cancel();
                             scroll.scroll_to_item(reveal);

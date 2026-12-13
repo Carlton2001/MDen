@@ -297,6 +297,7 @@ impl Workspace {
                         theme,
                     )
                     .w(GRIP_WIDTH)
+                    .opacity(0.5)
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
