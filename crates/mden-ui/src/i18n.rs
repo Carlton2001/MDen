@@ -137,6 +137,7 @@ messages! {
     HorizontalRule => "horizontal-rule",
     ScrollToolbarLeft => "scroll-toolbar-left",
     ScrollToolbarRight => "scroll-toolbar-right",
+    MoveToolbar => "move-toolbar",
     InsertTable => "insert-table",
     TableDimensions => "table-dimensions",
     RowsIncludeHeader => "rows-include-header",

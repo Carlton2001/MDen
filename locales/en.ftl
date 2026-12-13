@@ -80,6 +80,7 @@ image = Image
 horizontal-rule = Horizontal rule
 scroll-toolbar-left = Scroll Markdown toolbar left
 scroll-toolbar-right = Scroll Markdown toolbar right
+move-toolbar = Move Markdown toolbar
 insert-table = Insert table
 table-dimensions = Columns { $columns } · Rows { $rows }
 rows-include-header = Rows include header

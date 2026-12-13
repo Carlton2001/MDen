@@ -80,6 +80,7 @@ image = Image
 horizontal-rule = Séparateur horizontal
 scroll-toolbar-left = Faire défiler la barre Markdown vers la gauche
 scroll-toolbar-right = Faire défiler la barre Markdown vers la droite
+move-toolbar = Déplacer la barre Markdown
 insert-table = Insérer un tableau
 table-dimensions = Colonnes { $columns } · Lignes { $rows }
 rows-include-header = L’en-tête est compris dans le nombre de lignes

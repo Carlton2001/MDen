@@ -42,6 +42,7 @@ pub struct Session {
     markdown_toolbar: bool,
     markdown_completion: bool,
     code_minimap: bool,
+    toolbar_position: [f32; 2],
     auto_save: bool,
     language: Option<Language>,
     split_ratio: f32,
@@ -74,6 +75,7 @@ impl Default for Session {
             markdown_completion: true,
             code_minimap: false,
             auto_save: true,
+            toolbar_position: [0.5, 0.],
             language: None,
             split_ratio: 0.5,
             split_reversed: false,
@@ -317,6 +319,9 @@ impl Workspace {
         self.split_reversed = session.split_reversed;
         (self.sidebar_open, self.outline_open) = session.panel_visibility();
         self.folder_width = navigation_width(session.folder_width);
+        self.toolbar_position = session
+            .toolbar_position
+            .map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
         self.outline_width = navigation_width(session.outline_width);
         self.show_word_count = session.show_word_count;
         let recover_recent_files = session.recent_files.is_none();
@@ -460,6 +465,7 @@ impl Workspace {
             folder: self.project_folder.as_deref().map(SavedPath::from),
             legacy_sidebar: None,
             sidebar_open: self.sidebar_open,
+            toolbar_position: self.toolbar_position,
             folder_width: self.folder_width,
             outline_open: self.outline_open,
             outline_width: self.outline_width,
@@ -526,6 +532,7 @@ mod tests {
             recent_folders: vec![SavedPath::from(directory.path())],
             tabs: vec![
                 SavedTab {
+            toolbar_position: [0.25, 0.75],
                     path: Some(SavedPath::from(expected_path.as_path())),
                     draft: Some(Draft {
                         text: "draft\r\n".to_owned(),
@@ -553,6 +560,7 @@ mod tests {
             [expected_path.clone()]
         );
         assert_eq!(
+        assert_eq!(restored.toolbar_position, [0.25, 0.75]);
             load_recent_paths(restored.recent_folders),
             [directory.path()]
         );
@@ -604,3 +612,4 @@ mod tests {
         Ok(())
     }
 }
+        assert_eq!(session.toolbar_position, [0.5, 0.]);

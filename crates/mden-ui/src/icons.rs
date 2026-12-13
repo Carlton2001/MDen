@@ -81,6 +81,7 @@ lucide_icons! {
     FileText => "file-text",
     Folder => "folder",
     FolderOpen => "folder-open",
+    GripVertical => "grip-vertical",
     Grid => "grid-3x3",
     Heading1 => "heading-1",
     Heading2 => "heading-2",

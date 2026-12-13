@@ -3185,6 +3185,20 @@ fn the_markdown_toolbar_scrolls_smoothly_and_disables_arrows_at_the_ends()
                 if (scroll.offset().x + scroll.max_offset().x - px(15.)).abs() > px(1.) {
                     return Err("precise scroll did not move the tools immediately".into());
                 }
+                cx.update_window(handle.into(), |_, window, cx| {
+                    let grip = point(viewport.left() - step * 1.25, viewport.center().y);
+                    drag(grip, grip + point(px(50.), px(120.)), window, cx);
+                })?;
+                timer.timer(Duration::from_millis(120)).await;
+                let position = handle.update(cx, |workspace, _, _| workspace.toolbar_position)?;
+                if position[0] != 0.5
+                    || !(0. ..1.).contains(&position[1])
+                    || (scroll.bounds().top() - viewport.top() - px(120.)).abs() > px(1.)
+                {
+                    return Err(
+                        "dragging the toolbar in a narrow pane lost its relative position".into(),
+                    );
+                }
                 Ok::<_, Box<dyn std::error::Error>>(())
             }
             .await;
@@ -3194,6 +3208,61 @@ fn the_markdown_toolbar_scrolls_smoothly_and_disables_arrows_at_the_ends()
         .detach();
     });
     outcome.replace(Ok(()))
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn docked_toolbar_slides_left_without_detaching() -> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let bounds = WindowBounds::centered(None, size(px(1200.), px(480.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.change_mode(Mode::Source, window, cx);
+            let root = cx.entity();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    let scroll = root.read(cx).markdown_toolbar_scroll.clone();
+                    let before = scroll.bounds();
+                    let grip = point(
+                        before.left() - BAR_HEIGHT.to_pixels(window.rem_size()) / 4.,
+                        before.center().y,
+                    );
+                    drag(grip, grip + point(px(-80.), px(2.)), window, cx);
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |_, cx| {
+                            let after = scroll.bounds();
+                            *finished.borrow_mut() =
+                                if (after.left() - before.left() + px(80.)).abs() <= px(1.)
+                                    && after.top() == before.top()
+                                    && root.read(cx).toolbar_position[1] == 0.
+                                {
+                                    Ok(())
+                                } else {
+                                    Err("the docked toolbar did not slide left")
+                                };
+                            cx.quit();
+                        });
+                    });
+                });
+            });
+        });
+    });
+    Ok(outcome.replace(Ok(()))?)
 }
 
 #[test]
