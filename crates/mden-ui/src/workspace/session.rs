@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::{
-    Mode, Notice, NoticeDetail, Tab, TabPosition, Workspace,
+    Mode, Notice, NoticeDetail, Tab, TabPosition, ThemeMode, Workspace,
     split::{DEFAULT_NAVIGATION_WIDTH, MIN_NAVIGATION_WIDTH},
     tabs::{DEFAULT_TAB_SIDEBAR_WIDTH, MIN_TAB_SIDEBAR_WIDTH},
     welcome::{RECENT_PATH_LIMIT, remember_path},
@@ -33,7 +33,9 @@ pub fn session_path() -> Option<PathBuf> {
 pub struct Session {
     window: Option<SavedWindow>,
     mode: Mode,
-    dark: bool,
+    theme: Option<ThemeMode>,
+    #[serde(skip_serializing)]
+    dark: Option<bool>,
     full_width: bool,
     tab_position: Option<TabPosition>,
     #[serde(skip_serializing)]
@@ -66,7 +68,8 @@ impl Default for Session {
         Self {
             window: None,
             mode: Mode::Reader,
-            dark: true,
+            theme: None,
+            dark: None,
             full_width: false,
             tab_position: None,
             vertical_tabs: false,
@@ -102,6 +105,14 @@ enum LegacySidebar {
 }
 
 impl Session {
+    fn theme_mode(&self) -> ThemeMode {
+        self.theme.unwrap_or(match self.dark {
+            Some(true) => ThemeMode::Dark,
+            Some(false) => ThemeMode::Light,
+            None => ThemeMode::System,
+        })
+    }
+
     fn panel_visibility(&self) -> (bool, bool) {
         let legacy_outline = self.legacy_sidebar == Some(LegacySidebar::Outline);
         (
@@ -298,6 +309,7 @@ impl Workspace {
         if let Some(language) = session.language {
             I18n::set_language(language, cx);
         }
+        self.set_theme_mode(session.theme_mode(), cx);
         self.mode = session.mode;
         self.full_width = session.full_width;
         self.tab_position = session.tab_position();
@@ -329,9 +341,6 @@ impl Workspace {
         self.recent_folders = load_recent_paths(session.recent_folders);
         self.recent_check = None;
         self.recent_errors.clear();
-        if self.dark != session.dark {
-            self.toggle_theme(cx);
-        }
         if let Some(folder) = session
             .folder
             .as_ref()
@@ -449,7 +458,8 @@ impl Workspace {
         Session {
             window: Some(window.window_bounds().into()),
             mode: self.mode,
-            dark: self.dark,
+            theme: Some(self.theme_mode),
+            dark: None,
             full_width: self.full_width,
             tab_position: Some(self.tab_position),
             vertical_tabs: false,
@@ -581,6 +591,30 @@ mod tests {
                 .tabs
                 .is_empty()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn session_theme_accepts_legacy_preferences_and_restores_system() -> Result<(), Box<dyn Error>>
+    {
+        for (value, expected) in [
+            ("", ThemeMode::System),
+            ("dark = true", ThemeMode::Dark),
+            ("dark = false", ThemeMode::Light),
+            ("theme = 'system'\ndark = true", ThemeMode::System),
+        ] {
+            let session: Session = toml::from_str(value)?;
+            assert_eq!(session.theme_mode(), expected);
+        }
+        for mode in [ThemeMode::System, ThemeMode::Dark, ThemeMode::Light] {
+            let session = Session {
+                theme: Some(mode),
+                ..Default::default()
+            };
+            let encoded = toml::to_string(&session)?;
+            assert!(!encoded.contains("dark ="));
+            assert_eq!(toml::from_str::<Session>(&encoded)?.theme_mode(), mode);
+        }
         Ok(())
     }
 

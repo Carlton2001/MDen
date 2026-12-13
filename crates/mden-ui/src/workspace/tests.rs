@@ -1052,7 +1052,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                             }
                             workspace.open_path(second.clone(), window, cx);
                             workspace.toggle_full_width(cx);
-                            workspace.toggle_theme(cx);
+                            workspace.set_theme_mode(ThemeMode::Light, cx);
                             workspace.set_tab_position(TabPosition::Right, cx);
                             workspace.split_ratio = 0.63;
                             workspace.show_word_count = true;
@@ -1088,7 +1088,7 @@ fn restores_tabs_and_positions_with_the_full_width_column() -> Result<(), Box<dy
                                     "the open tabs or their selection were not restored".into()
                                 );
                             }
-                            if workspace.dark
+                            if workspace.theme_mode != ThemeMode::Light
                                 || !workspace.full_width
                                 || workspace.tab_position != TabPosition::Right
                                 || workspace.split_ratio != 0.63
@@ -4226,4 +4226,71 @@ fn reloads_mark_changes_and_flag_background_and_removed_files()
         });
     });
     outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn theme_dropdown_selects_light_dark_and_system() -> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the theme menu did not open".into())));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                let mut workspace = Workspace::new(None, None, themes, None, window, cx);
+                workspace.open_settings(window, cx);
+                workspace
+            })
+        }) else {
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                *finished.borrow_mut() = (|| -> Result<(), Box<dyn std::error::Error>> {
+                    let inset = window.client_inset().unwrap_or_default();
+                    let top = inset + BAR_HEIGHT.to_pixels(window.rem_size());
+                    click_at(
+                        point(
+                            inset + px(26.),
+                            top + rems(12.375).to_pixels(window.rem_size()),
+                        ),
+                        MouseButton::Left,
+                        window,
+                        cx,
+                    );
+                    if root.read(cx).settings_selection
+                        != Some(settings::SettingsChoice::Theme(ThemeMode::System))
+                    {
+                        return Err("the theme picker did not start in system mode".into());
+                    }
+                    let accent = root.read(cx).system_accent;
+                    for (keys, mode) in [
+                        (&["down", "enter"][..], ThemeMode::Light),
+                        (&["enter", "down", "enter"][..], ThemeMode::Dark),
+                        (&["enter", "up", "up", "enter"][..], ThemeMode::System),
+                    ] {
+                        for key in keys {
+                            window.dispatch_keystroke(Keystroke::parse(key)?, cx);
+                        }
+                        let workspace = root.read(cx);
+                        if workspace.theme_mode != mode
+                            || workspace.palette().background
+                                != workspace
+                                    .themes
+                                    .resolve(mode, window.appearance(), accent)
+                                    .background
+                            || accent.is_some_and(|color| workspace.palette().accent != color)
+                        {
+                            return Err("theme selection or desktop accent was lost".into());
+                        }
+                    }
+                    Ok(())
+                })();
+                cx.quit();
+            });
+        });
+    });
+    outcome.replace(Ok(()))
 }

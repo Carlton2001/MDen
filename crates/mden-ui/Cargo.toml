@@ -31,3 +31,11 @@ gpui_platform.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui_platform = { workspace = true, features = ["wayland"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
+futures-lite = "2.6"
+
+[target.'cfg(windows)'.dependencies]
+async-channel = "2.5"
+windows = { version = "0.62", features = ["Foundation", "UI_ViewManagement"] }

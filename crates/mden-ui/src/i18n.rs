@@ -99,6 +99,8 @@ messages! {
     SwapSplitPanes => "swap-split-panes",
     ToggleMarkdownToolbar => "toggle-markdown-toolbar",
     FullWidth => "full-width",
+    Theme => "theme",
+    SystemTheme => "system-theme",
     LightTheme => "light-theme",
     DarkTheme => "dark-theme",
     Reload => "reload",

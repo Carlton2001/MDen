@@ -25,7 +25,7 @@ use crate::{
     source::{
         FilesDropped, ImageError, NavigateToLine, OpenMarkdownLink, SourceEditor, SourceScrolled,
     },
-    theme::{Palette, Themes},
+    theme::{Palette, ThemeMode, Themes},
 };
 
 mod disk;
@@ -421,7 +421,12 @@ pub struct Workspace {
     recent_check: Option<Task<()>>,
     assets_dir: PathBuf,
     themes: Themes,
-    dark: bool,
+    theme_mode: ThemeMode,
+    appearance: gpui::WindowAppearance,
+    system_accent: Option<u32>,
+    theme_focus: FocusHandle,
+    _appearance_observer: Subscription,
+    _accent_task: Task<()>,
     #[cfg(feature = "pdf-export")]
     pdf_style: mden_export::PdfStyle,
     dialog_open: bool,
@@ -485,8 +490,27 @@ impl Workspace {
         if let Err(error) = crate::theme::load_fonts(cx) {
             notices.push_back(Notice::error(Message::LoadFontsFailed, error));
         }
-        let tab = Tab::new(document, themes.dark, assets_dir.clone(), window, cx);
-        let query = cx.new(|cx| SourceEditor::query(themes.dark, cx));
+        let appearance = window.appearance();
+        let palette = themes.resolve(ThemeMode::System, appearance, None);
+        let tab = Tab::new(document, palette, assets_dir.clone(), window, cx);
+        let query = cx.new(|cx| SourceEditor::query(palette, cx));
+        let appearance_observer = cx.observe_window_appearance(window, |workspace, window, cx| {
+            workspace.appearance = window.appearance();
+            if workspace.theme_mode == ThemeMode::System {
+                workspace.refresh_theme(cx);
+            }
+        });
+        let accent_task = cx.spawn(async move |workspace, cx| {
+            crate::theme::watch_accent(|color| {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    if workspace.system_accent != color {
+                        workspace.system_accent = color;
+                        workspace.refresh_theme(cx);
+                    }
+                });
+            })
+            .await;
+        });
         let query_observer = cx.observe(&query, |workspace, _, cx| {
             if workspace.picker.is_some() {
                 workspace.update_matches(cx);
@@ -559,7 +583,12 @@ impl Workspace {
             recent_check: None,
             assets_dir,
             themes,
-            dark: true,
+            theme_mode: ThemeMode::System,
+            appearance,
+            system_accent: None,
+            theme_focus: cx.focus_handle(),
+            _appearance_observer: appearance_observer,
+            _accent_task: accent_task,
             #[cfg(feature = "pdf-export")]
             pdf_style: mden_export::PdfStyle::default(),
             dialog_open: false,
@@ -631,11 +660,8 @@ impl Workspace {
     }
 
     fn palette(&self) -> Palette {
-        if self.dark {
-            self.themes.dark
-        } else {
-            self.themes.light
-        }
+        self.themes
+            .resolve(self.theme_mode, self.appearance, self.system_accent)
     }
 
     fn focus_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1468,7 +1494,22 @@ impl Workspace {
     }
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
-        self.dark = !self.dark;
+        let mode = if self.palette().is_dark() {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        self.set_theme_mode(mode, cx);
+    }
+
+    fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
+        if self.theme_mode != mode {
+            self.theme_mode = mode;
+            self.refresh_theme(cx);
+        }
+    }
+
+    fn refresh_theme(&mut self, cx: &mut Context<Self>) {
         let palette = self.palette();
         for tab in &self.tabs {
             tab.editor

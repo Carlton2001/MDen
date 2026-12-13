@@ -1131,22 +1131,6 @@ impl Workspace {
                         .child(status),
                 )
             }))
-            .child(separator())
-            .child(
-                if self.dark { Icon::Sun } else { Icon::Moon }
-                    .bar_button(
-                        "theme",
-                        if self.dark {
-                            i18n.text(Message::LightTheme)
-                        } else {
-                            i18n.text(Message::DarkTheme)
-                        },
-                        false,
-                        false,
-                        theme,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
-            )
     }
 }
 

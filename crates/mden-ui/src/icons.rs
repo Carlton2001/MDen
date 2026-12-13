@@ -98,7 +98,6 @@ lucide_icons! {
     ListTree => "list-tree",
     LocateFixed => "locate-fixed",
     Minus => "minus",
-    Moon => "moon",
     MoveHorizontal => "move-horizontal",
     PanelsTopLeft => "panels-top-left",
     Pilcrow => "pilcrow",
@@ -108,7 +107,6 @@ lucide_icons! {
     Square => "square",
     SquareCode => "square-code",
     Strikethrough => "strikethrough",
-    Sun => "sun",
     X => "x",
 }
 

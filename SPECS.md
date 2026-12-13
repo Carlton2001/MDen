@@ -175,7 +175,8 @@ Animate vertical mouse-wheel notches in the document views, the folder panel, an
 
 ### 5.2 Workspace Chrome
 * **Active source line.** Blend the accent over the editor background at 10% in light mode and 7% in dark mode, across all wrapped rows of the current line.
-* **Light theme.** Use near-black neutral text on an off-white background. In Source and the minimap, use blue for headings and list markers, amber for bold, violet for links and italics, and green for inline code.
+* **Theme.** Choose **System**, **Light** or **Dark** in the MDen settings menu. Default to System and follow changes in the desktop appearance live. Restore the selected mode with the session, migrating the previous `dark` flag to Light or Dark. The command palette's Toggle Theme switches to the opposite explicit mode. In all three modes follow the desktop accent live through the Linux settings portal or Windows UISettings. Fall back to the palette accent when unavailable.
+* **Light theme.** Use near-black neutral text on an off-white background. In Source and the minimap, use the accent (blue by default) for headings and list markers, amber for bold, violet for links and italics, and green for inline code.
 * **Typography.** Embed Inter and JetBrains Mono in the executable and register them with GPUI on startup on Windows and Linux. Use Inter for interface text and rendered Markdown prose. Use JetBrains Mono for Markdown source, inline code, fenced code blocks, and front matter. Include both SIL Open Font Licenses in the Linux and Windows packages.
 * **Icons.** Use the [Lucide 1.91.0 SVGs](https://github.com/lucide-icons/lucide/tree/1.91.0/icons) for the status bar, sidebar, tab bar, window controls drawn by Mden, and editor toolbar. Embed them through the GPUI asset source. Icon-only commands have tooltips, and the Linux and Windows packages include the Lucide license.
   * Center tooltips horizontally beneath their controls with a four-pixel gap. Place them above the control when space below is insufficient and keep them within the window. Show the shortcut in muted text to the right of the command label when available. Limit tooltips to 24 rem and wrap longer text. A command whose action needs explaining shows its label, then the explanation in muted text below it.
@@ -220,7 +221,7 @@ Animate vertical mouse-wheel notches in the document views, the folder panel, an
   * With Markdown completion enabled, provide commands to insert a 3-column table, a fenced code block with its language selected for editing, and a note callout.
 * **Status Bar (Hideable via Zen Mode `F11`):**
   * Active mode selector, line/column indicator, word count, estimated reading time (`words / 220 min`), encoding (`UTF-8`), and line ending (`LF`/`CRLF`).
-  * Vertical rules separate the navigation panel controls, view modes, view tools, and theme control. Leave 0.1875 rem on each side of a rule.
+  * Vertical rules separate the navigation panel controls, view modes, and view tools. Leave 0.1875 rem on each side of a rule.
   * The Source and Reader controls follow the left-to-right pane order in Split. **Swap split panes** is available in Split's status bar and from the command palette. Swapping the panes keeps the divider in place, and the session restores the chosen order.
 * **Code minimap.** The MDen menu switch is off by default and restored with the session. In Source and the Code pane in Split, show a miniature overview of wrapped lines along the right edge. Keep rows compact at the top and compress only when the document exceeds the pane height. Use the source syntax colors, with number and keyword colors for bold and italic text respectively. Highlight the visible region at the same scale. Click to jump or drag to scroll, preserving Split synchronization.
 * **Markdown toolbar.** Show the floating toolbar by default at the top center of the Source editor or the Code pane in Split. Drag the grip on the left to move the toolbar within the pane. The grip is half as wide as a standard button and keeps its 1 rem icon. Save each coordinate as a fraction of the available travel so the position follows the pane across resizing, layout changes and sessions. At the top edge, dock above the first line with square corners, no shadow and a full-width background and bottom border. The controls start centered and can slide horizontally within the dock. Allow 0.25 rem of downward movement before undocking. Keep the grip visible when the tools overflow and scroll horizontally. Toggle it with the pilcrow icon in the status bar or **Toggle Markdown toolbar** in the command palette. Restore the preference with the session. The toolbar provides headings H1–H6, bold, italic, strikethrough, inline and fenced code, quotes, bulleted and numbered lists, task lists, links, images, horizontal rules, and tables. Separate these five groups with the short vertical rule used between status bar groups.
@@ -262,7 +263,7 @@ Run one primary instance per user and graphical session. A later launch with a f
 ```toml
 [general]
 default_view_mode = "live_preview" # "reader" | "source" | "split" | "live_preview"
-theme = "dark"                     # "dark" | "light" | "sepia" | custom theme name
+theme = "system"                   # "system" | "light" | "dark"
 
 [editor]
 font_family = "JetBrains Mono"

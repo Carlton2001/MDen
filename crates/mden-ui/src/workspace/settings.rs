@@ -13,7 +13,7 @@ use crate::{
     theme::Palette,
 };
 
-use super::{TabPosition, Workspace, export::Command};
+use super::{TabPosition, ThemeMode, Workspace, export::Command};
 
 #[derive(Clone, Copy)]
 enum SettingsSwitch {
@@ -24,6 +24,7 @@ enum SettingsSwitch {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SettingsChoice {
+    Theme(ThemeMode),
     Language(Language),
     TabPosition(TabPosition),
 }
@@ -31,6 +32,11 @@ pub(super) enum SettingsChoice {
 impl SettingsChoice {
     fn options(self) -> &'static [Self] {
         match self {
+            Self::Theme(_) => &[
+                Self::Theme(ThemeMode::System),
+                Self::Theme(ThemeMode::Light),
+                Self::Theme(ThemeMode::Dark),
+            ],
             Self::Language(_) => &[
                 Self::Language(Language::French),
                 Self::Language(Language::English),
@@ -46,6 +52,11 @@ impl SettingsChoice {
 
     fn label(self, i18n: &I18n) -> SharedString {
         match self {
+            Self::Theme(mode) => i18n.text(match mode {
+                ThemeMode::System => Message::SystemTheme,
+                ThemeMode::Light => Message::LightTheme,
+                ThemeMode::Dark => Message::DarkTheme,
+            }),
             Self::Language(language) => language.name().into(),
             Self::TabPosition(position) => i18n.text(match position {
                 TabPosition::Top => Message::TabPositionTop,
@@ -183,6 +194,13 @@ impl Workspace {
                 theme,
                 cx,
             ))
+            .child(self.settings_dropdown(
+                SettingsChoice::Theme(self.theme_mode),
+                &self.theme_focus,
+                &i18n,
+                theme,
+                cx,
+            ))
             .child(
                 div()
                     .mt_1()
@@ -315,6 +333,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (id, label) = match current {
+            SettingsChoice::Theme(_) => ("theme", Message::Theme),
             SettingsChoice::Language(_) => ("language", Message::Language),
             SettingsChoice::TabPosition(_) => ("tab-position", Message::TabPosition),
         };
@@ -399,6 +418,7 @@ impl Workspace {
             &self.minimap_focus,
             &self.language_focus,
             &self.tab_position_focus,
+            &self.theme_focus,
         ];
         if !self.showing_welcome() {
             controls.extend(self.document_commands.iter().map(|(_, _, focus)| focus));
@@ -417,6 +437,8 @@ impl Workspace {
             Some(SettingsChoice::Language(I18n::get(cx).language()))
         } else if self.tab_position_focus.is_focused(window) {
             Some(SettingsChoice::TabPosition(self.tab_position))
+        } else if self.theme_focus.is_focused(window) {
+            Some(SettingsChoice::Theme(self.theme_mode))
         } else {
             None
         };
@@ -485,6 +507,7 @@ impl Workspace {
     fn select_settings_choice(&mut self, choice: SettingsChoice, cx: &mut Context<Self>) {
         self.settings_selection = None;
         match choice {
+            SettingsChoice::Theme(mode) => self.set_theme_mode(mode, cx),
             SettingsChoice::Language(language) => self.select_language(language, cx),
             SettingsChoice::TabPosition(position) => self.set_tab_position(position, cx),
         }
