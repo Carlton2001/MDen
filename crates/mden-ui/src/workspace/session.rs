@@ -539,6 +539,7 @@ mod tests {
             docks: super::super::docks::Docks {
                 folder: Side::Right,
                 outline: Side::Right,
+                locked: true,
                 outline_first: true,
                 ratio: 0.35,
             },
@@ -570,6 +571,7 @@ mod tests {
         assert!(restored.full_width);
         assert_eq!(restored.docks.folder, Side::Right);
         assert_eq!(restored.docks.outline, Side::Right);
+        assert!(restored.docks.locked);
         assert!(restored.docks.outline_first);
         assert_eq!(restored.docks.ratio, 0.35);
 

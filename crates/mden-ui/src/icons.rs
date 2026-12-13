@@ -66,6 +66,8 @@ lucide_icons! {
     Lightbulb => "lightbulb",
     Info => "info",
     ArrowLeftRight => "arrow-left-right",
+    Lock => "lock",
+    LockOpen => "lock-open",
     Bold => "bold",
     BookOpen => "book-open",
     ChevronDown => "chevron-down",

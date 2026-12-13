@@ -62,60 +62,64 @@ fn navigation_list(
 }
 
 fn navigation_header(
+    locked: bool,
     title: SharedString,
     theme: Palette,
     panel: NavigationPanel,
     cx: &mut Context<Workspace>,
 ) -> Div {
     let owner = cx.weak_entity();
-    div()
+    let header = div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .h(BAR_HEIGHT)
         .text_xs()
-        .text_color(rgb(theme.muted))
-        .child(
-            div()
-                .id(if panel == NavigationPanel::Folder {
-                    "drag-folder"
-                } else {
-                    "drag-outline"
-                })
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .items_center()
-                .child(
-                    Icon::GripVertical
-                        .bar_button(
-                            if panel == NavigationPanel::Folder {
-                                "move-folder"
-                            } else {
-                                "move-outline"
-                            },
-                            I18n::get(cx).text(Message::MovePanel),
-                            false,
-                            false,
-                            theme,
-                        )
-                        .w(BAR_HEIGHT * 0.5)
-                        .opacity(0.5)
-                        .mr(BAR_HEIGHT * 0.25),
-                )
-                .child(div().truncate().child(title.clone()))
-                .on_drag(
-                    super::docks::DockDrag::Panel(panel),
-                    move |drag, _, _, cx| {
-                        let _ = owner.update(cx, |this, cx| {
-                            this.dock_drag = Some(*drag);
-                            cx.notify();
-                        });
-                        cx.new(|_| super::docks::DockPreview(title.clone(), theme))
-                    },
-                ),
-        )
+        .text_color(rgb(theme.muted));
+    if locked {
+        return header.child(div().flex_1().min_w_0().pl_2().truncate().child(title));
+    }
+    header.child(
+        div()
+            .id(if panel == NavigationPanel::Folder {
+                "drag-folder"
+            } else {
+                "drag-outline"
+            })
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .child(
+                Icon::GripVertical
+                    .bar_button(
+                        if panel == NavigationPanel::Folder {
+                            "move-folder"
+                        } else {
+                            "move-outline"
+                        },
+                        I18n::get(cx).text(Message::MovePanel),
+                        false,
+                        false,
+                        theme,
+                    )
+                    .w(BAR_HEIGHT * 0.5)
+                    .opacity(0.5)
+                    .mr(BAR_HEIGHT * 0.25),
+            )
+            .child(div().truncate().child(title.clone()))
+            .on_drag(
+                super::docks::DockDrag::Panel(panel),
+                move |drag, _, _, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        this.dock_drag = Some(*drag);
+                        cx.notify();
+                    });
+                    cx.new(|_| super::docks::DockPreview(title.clone(), theme))
+                },
+            ),
+    )
 }
 
 fn navigation_name() -> Div {
@@ -343,6 +347,7 @@ impl Workspace {
             return panel
                 .child(
                     navigation_header(
+                        self.docks.locked,
                         i18n.text(Message::Folder),
                         theme,
                         NavigationPanel::Folder,
@@ -374,6 +379,7 @@ impl Workspace {
         panel
             .child(
                 navigation_header(
+                    self.docks.locked,
                     i18n.text(Message::OpenFolderTitle),
                     theme,
                     NavigationPanel::Folder,
@@ -591,6 +597,7 @@ impl Workspace {
             .bg(rgb(theme.surface))
             .child(
                 navigation_header(
+                    self.docks.locked,
                     i18n.text(Message::Outline),
                     theme,
                     NavigationPanel::Outline,

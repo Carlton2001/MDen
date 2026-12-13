@@ -42,6 +42,7 @@ pub(super) struct Docks {
     pub folder: Side,
     #[serde(deserialize_with = "outline_side")]
     pub outline: Side,
+    pub locked: bool,
     pub outline_first: bool,
     pub ratio: f32,
 }
@@ -51,6 +52,7 @@ impl Default for Docks {
         Self {
             folder: Side::Left,
             outline: Side::Right,
+            locked: false,
             outline_first: false,
             ratio: 0.5,
         }
@@ -155,7 +157,7 @@ impl Workspace {
                 strip = strip
                     .left(relative(0.2))
                     .w(relative(0.6))
-                    .h(relative(0.2))
+                    .h(relative(0.1))
                     .when(position == TabPosition::Top, |s| s.top_0())
                     .when(position == TabPosition::Bottom, |s| s.bottom_0());
                 false
@@ -168,11 +170,12 @@ impl Workspace {
                         .id(("dock-target", i * 2 + index))
                         .flex_1()
                         .group("dock-target")
-                        .p_2()
+                        .p_1()
+                        .when(occupied && index == 0, |target| target.pb(rems(0.125)))
+                        .when(occupied && index == 1, |target| target.pt(rems(0.125)))
                         .child(
                             div()
                                 .size_full()
-                                .rounded_md()
                                 .border_1()
                                 .border_color(accent.opacity(0.5))
                                 .bg(accent.opacity(0.10))

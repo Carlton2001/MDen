@@ -133,6 +133,8 @@ messages! {
     Link => "link",
     Image => "image",
     HorizontalRule => "horizontal-rule",
+    LockLayout => "lock-layout",
+    UnlockLayout => "unlock-layout",
     MovePanel => "move-panel",
     MoveToolbar => "move-toolbar",
     ScrollToolbarLeft => "scroll-toolbar-left",

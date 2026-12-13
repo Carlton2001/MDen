@@ -484,7 +484,11 @@ impl Workspace {
                     })
                 })
         };
-        let grip_size = BAR_HEIGHT * 0.5;
+        let grip_size = if self.docks.locked {
+            rems(0.)
+        } else {
+            BAR_HEIGHT * 0.5
+        };
         let grip_icon = if vertical {
             Icon::GripHorizontal
         } else {
@@ -526,7 +530,7 @@ impl Workspace {
             .when(self.tab_position == TabPosition::Bottom, |bar| {
                 bar.border_t(RULE_WIDTH)
             })
-            .child(grip)
+            .when(!self.docks.locked, |bar| bar.child(grip))
             .when(controls.overflow, |bar| {
                 bar.child(scroll_button(back, controls.back, 1.))
             })
