@@ -1549,7 +1549,8 @@ impl Render for Workspace {
             .child(self.body(cx))
             .children(self.reload_notice(cx));
         let area = self.dock(body, outline, cx);
-        let column = div()
+        let area = self.dock(area, folder, cx);
+        let document_column = div()
             .flex()
             .flex_col()
             .flex_1()
@@ -1563,7 +1564,6 @@ impl Render for Workspace {
             .when(self.tab_position == TabPosition::Bottom, |c| {
                 c.child(self.tab_bar(window, cx))
             });
-        let document_column = self.dock(column, folder, cx);
         let content = div()
             .relative()
             .size_full()

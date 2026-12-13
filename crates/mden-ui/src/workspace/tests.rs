@@ -513,7 +513,7 @@ fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
                             click_at(
                                 point(
                                     frame.left() + folder_width - bar_height / 2.,
-                                    frame.top() + bar_height * 1.5,
+                                    frame.top() + bar_height * 2.5,
                                 ),
                                 MouseButton::Left,
                                 window,
@@ -820,7 +820,8 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
                     let frame = WindowFrame::new(window).content_bounds(window);
                     let bar_height = BAR_HEIGHT.to_pixels(window.rem_size());
                     let status_top = frame.bottom() - bar_height;
-                    if tab_bounds.left() < folder_bounds.right() - px(1.)
+                    if tab_bounds.left() >= folder_bounds.right()
+                        || folder_bounds.top() < tab_bounds.bottom()
                         || (tab_bounds.top() - frame.top() - bar_height).abs() > px(1.)
                         || (folder_bounds.bottom() - status_top).abs() > px(1.)
                     {
@@ -828,10 +829,7 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
                         cx.quit();
                         return;
                     }
-                    let grip = point(
-                        folder_bounds.right() + bar_height * 0.25,
-                        tab_bounds.center().y,
-                    );
+                    let grip = point(frame.left() + bar_height * 0.25, tab_bounds.center().y);
                     let right_edge = point(frame.right() - px(3.), frame.center().y);
                     drag_bar(grip, right_edge, window, cx, move |window, cx| {
                         let right = (|| {
@@ -869,9 +867,9 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
                             *finished.borrow_mut() = if workspace.tab_position
                                 != TabPosition::Bottom
                                 || (scroll.bounds().bottom() - status_top).abs() > px(1.)
-                                || scroll.bounds().left() < folder_bounds.right() - px(1.)
+                                || scroll.bounds().left() >= folder_bounds.right()
                                 || workspace.files_scroll.0.borrow().base_handle.bounds()
-                                    != folder_bounds
+                                    != folder_bounds - point(px(0.), bar_height)
                             {
                                 Err("the bottom tabs or folder panel were misplaced")
                             } else if workspace.active().id() == selected
@@ -3715,7 +3713,7 @@ fn the_folder_tree_reveals_a_file_below_the_viewport() -> Result<(), Box<dyn std
                     return;
                 }
                 click_at(
-                    point(viewport.right() - bar * 2.5, frame.top() + bar * 1.5),
+                    point(viewport.right() - bar * 2.5, frame.top() + bar * 2.5),
                     MouseButton::Left,
                     window,
                     cx,
@@ -4357,7 +4355,7 @@ fn drag_panel_grip_to_occupied_right_edge() -> Result<(), Box<dyn std::error::Er
             after_draw(window, move |window, cx| {
                 let frame = WindowFrame::new(window).content_bounds(window);
                 let bar = BAR_HEIGHT.to_pixels(window.rem_size());
-                let from = point(frame.left() + bar * 0.25, frame.top() + bar * 1.5);
+                let from = point(frame.left() + bar * 0.25, frame.top() + bar * 2.5);
                 let to = point(
                     frame.right() - px(2.),
                     frame.top() + frame.size.height * 0.75,
@@ -4419,7 +4417,7 @@ fn drag_panel_grip_to_occupied_right_edge() -> Result<(), Box<dyn std::error::Er
                             let document = workspace.active().reader.viewport_bounds();
                             if workspace.docks.folder != docks::Side::Right
                                 || !workspace.docks.outline_first
-                                || (outline.bottom() - frame.center().y).abs() > px(2.)
+                                || (outline.bottom() - frame.center().y - bar * 0.5).abs() > px(2.)
                                 || outline.left() < document.right() - px(1.)
                             {
                                 *finished.borrow_mut() =
@@ -4427,7 +4425,7 @@ fn drag_panel_grip_to_occupied_right_edge() -> Result<(), Box<dyn std::error::Er
                                 cx.quit();
                                 return;
                             }
-                            let mid = point(outline.center().x, frame.center().y);
+                            let mid = point(outline.center().x, outline.bottom());
                             drag(mid, mid + point(Pixels::ZERO, px(50.)), window, cx);
                             let edge = point(document.right(), document.center().y);
                             drag(edge, edge + point(px(-30.), Pixels::ZERO), window, cx);
