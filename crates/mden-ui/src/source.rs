@@ -969,6 +969,19 @@ impl SourceEditor {
         ))
     }
 
+    /// The start of the character under `position`, unlike the caret position of [`Self::byte_at`].
+    fn character_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let layout = self.layout.as_ref()?;
+        let line = layout.lines.iter().find(|line| {
+            (line.origin.y..line.origin.y + layout.line_height).contains(&position.y)
+        })?;
+        let x = position.x - line.origin.x;
+        (x >= Pixels::ZERO)
+            .then(|| line.content.index_for_x(x))
+            .flatten()
+            .map(|index| line.offset + index)
+    }
+
     pub fn needs_syntax(&self) -> bool {
         self.syntax_revision != Some(self.document.revision())
     }

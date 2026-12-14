@@ -5261,6 +5261,18 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                     if result.is_ok() {
                         result = cx
                             .update_window(handle.into(), |_, window, cx| {
+                                let after = editor
+                                    .read(cx)
+                                    .point_for_byte(word + "sourris".len())
+                                    .ok_or("the source did not paint")?;
+                                click_at(after, MouseButton::Right, window, cx);
+                                if editor.read(cx).has_correction() {
+                                    return Err(
+                                        "the character after the word offered a correction"
+                                            .to_owned(),
+                                    );
+                                }
+                                press("escape", window, cx)?;
                                 let target = editor
                                     .read(cx)
                                     .point_for_byte(word + 2)

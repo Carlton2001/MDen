@@ -104,8 +104,8 @@ impl SourceEditor {
             }
         }
         self.open_editor_menu(position, cx);
-        if let Some((byte, _)) = byte {
-            self.prepare_correction(byte, cx);
+        if let Some(character) = self.character_at(position) {
+            self.prepare_correction(character, cx);
         }
     }
 

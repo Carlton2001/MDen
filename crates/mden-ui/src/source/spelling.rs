@@ -82,13 +82,14 @@ impl Spelling {
         };
     }
 
+    /// The misspelling containing the character that starts at `byte`.
     fn at(&self, revision: u64, byte: usize) -> Option<&Misspelling> {
         if !self.enabled || self.shown != Some(revision) {
             return None;
         }
         let index = self
             .misspellings
-            .partition_point(|misspelling| misspelling.range.end < byte);
+            .partition_point(|misspelling| misspelling.range.end <= byte);
         self.misspellings
             .get(index)
             .filter(|misspelling| misspelling.range.start <= byte)
@@ -179,7 +180,7 @@ impl SourceEditor {
         underline(runs, &marks, style)
     }
 
-    /// Notes the misspelt word at `byte`, if any, for the context menu about to open, and
+    /// Notes the misspelt word containing the character at `byte`, if any, for the context menu about to open, and
     /// looks up its suggestions in the background.
     pub(super) fn prepare_correction(&mut self, byte: usize, cx: &mut Context<Self>) {
         self.spelling.correction = None;
@@ -296,6 +297,11 @@ impl SourceEditor {
     }
 
     #[cfg(test)]
+    pub(crate) fn has_correction(&self) -> bool {
+        self.spelling.correction.is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) fn correction_suggestions(&self) -> Option<&[String]> {
         self.spelling
             .correction
@@ -408,6 +414,7 @@ mod tests {
             .collect();
         assert_eq!(ranges, [0..3, 12..14]);
         assert_eq!(spelling.at(2, 13).map(|m| m.range.clone()), Some(12..14));
+        assert!(spelling.at(2, 14).is_none());
         assert!(spelling.at(1, 13).is_none());
     }
 
