@@ -2120,8 +2120,8 @@ fn the_title_bar_opens_home_and_saves_with_auto_save_off() -> Result<(), Box<dyn
                         origin.y + BAR_HEIGHT.to_pixels(window.rem_size()) / 2.,
                     )
                 };
-                let home = title_button(6.5);
-                let save = title_button(8.75);
+                let home = title_button(11.);
+                let save = title_button(13.25);
                 let workspace = root.read(cx);
                 let id = workspace.active().id();
                 click_at(save, MouseButton::Left, window, cx);

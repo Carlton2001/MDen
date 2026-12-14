@@ -631,6 +631,15 @@ impl Workspace {
         workspace
     }
 
+    fn step_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_menu.take().is_some() {
+            cx.notify();
+        }
+        let editor = self.active().editor.clone();
+        editor.update(cx, |editor, cx| editor.step_history(redo, window, cx));
+        window.focus(&editor.read(cx).focus_handle(cx), cx);
+    }
+
     fn active(&self) -> &Tab {
         &self.tabs[self.selected]
     }
@@ -1587,6 +1596,35 @@ impl Workspace {
             .border_b(RULE_WIDTH)
             .border_color(rgb(theme.border))
             .child(self.settings_button(window, cx))
+            .children({
+                let editable = !self.showing_welcome() && self.mode != Mode::Reader;
+                let document = self.active().editor.read(cx).document();
+                let history = [
+                    (Icon::Undo, "title-undo", Message::Undo, "Ctrl+Z", false),
+                    (Icon::Redo, "title-redo", Message::Redo, "Ctrl+Y", true),
+                ];
+                history.map(|(icon, id, message, shortcut, redo)| {
+                    let enabled = editable
+                        && if redo {
+                            document.can_redo()
+                        } else {
+                            document.can_undo()
+                        };
+                    icon.bar_button_with_enabled(
+                        id,
+                        (i18n.text(message), shortcut),
+                        false,
+                        false,
+                        theme,
+                        enabled,
+                    )
+                    .when(enabled, |button| {
+                        button.on_click(cx.listener(move |this, _, window, cx| {
+                            this.step_history(redo, window, cx)
+                        }))
+                    })
+                })
+            })
             .child(
                 Icon::Plus
                     .bar_button(
@@ -1636,19 +1674,7 @@ impl Workspace {
                         }),
                 )
             })
-            .child(drag)
-            .child({
-                let (icon, action) = if self.docks.locked {
-                    (Icon::Lock, Message::UnlockLayout)
-                } else {
-                    (Icon::LockOpen, Message::LockLayout)
-                };
-                icon.bar_button("toggle-layout-lock", i18n.text(action), false, false, theme)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.docks.locked = !this.docks.locked;
-                        cx.notify();
-                    }))
-            });
+            .child(drag);
         chrome
             .when(
                 custom_chrome && controls.minimize && window.is_minimizable(),

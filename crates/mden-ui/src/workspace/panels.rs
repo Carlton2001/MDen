@@ -1206,6 +1206,19 @@ impl Workspace {
                         .child(status),
                 )
             }))
+            .child(separator())
+            .child({
+                let (icon, action) = if self.docks.locked {
+                    (Icon::Lock, Message::UnlockLayout)
+                } else {
+                    (Icon::LockOpen, Message::LockLayout)
+                };
+                icon.bar_button("toggle-layout-lock", i18n.text(action), false, false, theme)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.docks.locked = !this.docks.locked;
+                        cx.notify();
+                    }))
+            })
     }
 }
 
