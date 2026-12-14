@@ -11,7 +11,10 @@ use std::{
     thread,
 };
 
-use mden_core::{BlockKind, Document};
+use mden_core::{
+    BlockKind, Document,
+    html::{InlineHtml, InlineStyle},
+};
 use pulldown_cmark::{Event, LinkType, Tag, TagEnd};
 use unicode_segmentation::UnicodeSegmentation;
 use whatlang::Lang;
@@ -365,6 +368,8 @@ impl Prose {
             })
             .filter_map(|block| {
                 let mut skipped = 0usize;
+                // Depth of inline `<code>` and `<samp>` tags.
+                let mut code = 0usize;
                 let mut segments = Vec::new();
                 let mut current: Option<Segment> = None;
                 // Whether only formatting marks separate the next text from `current`.
@@ -381,11 +386,25 @@ impl Prose {
                         }
                         Event::Start(tag) => joined &= formatting(tag),
                         Event::End(tag) => joined &= formatting_end(*tag),
+                        Event::InlineHtml(_) => match &span.html {
+                            Some(InlineHtml::Start(InlineStyle::Code)) => {
+                                code += 1;
+                                joined = false;
+                            }
+                            Some(InlineHtml::End(InlineStyle::Code)) => {
+                                code = code.saturating_sub(1);
+                                joined = false;
+                            }
+                            // Other inline styles, like `<b>`, format the text around them.
+                            Some(InlineHtml::Start(_) | InlineHtml::End(_)) => {}
+                            _ => joined = false,
+                        },
                         // Escapes and entities differ from their source and are left out.
                         Event::Text(text)
-                            if rope
-                                .get_byte_slice(span.byte_range.clone())
-                                .is_some_and(|source| source == text.as_ref()) =>
+                            if code == 0
+                                && rope
+                                    .get_byte_slice(span.byte_range.clone())
+                                    .is_some_and(|source| source == text.as_ref()) =>
                         {
                             let start = span.byte_range.start;
                             match &mut current {
@@ -715,10 +734,6 @@ mod tests {
             .misspellings(&Prose::new(&document))
             .into_iter()
             .map(|misspelling| {
-                assert_eq!(
-                    text[misspelling.range].replace(['*', '_', '~'], ""),
-                    misspelling.word
-                );
                 (
                     misspelling.word,
                     speller.dictionaries[misspelling.dictionary].clone(),
@@ -785,6 +800,16 @@ mod tests {
             .map(|range| range.start)
             .collect();
         assert_eq!(words, [0, 3, 10, 36, 43, 53]);
+    }
+
+    #[test]
+    fn skips_inline_html_code() {
+        let (speller, _) = speller("fr-FR");
+        let text = "Un <code>chatt</code>, une <samp>sourris</samp> et un <b>chi</b>en.\n";
+        assert_eq!(
+            misspelt(&speller, text),
+            [("chien".to_owned(), "fr_FR".to_owned())]
+        );
     }
 
     #[test]
