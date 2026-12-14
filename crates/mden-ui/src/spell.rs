@@ -72,6 +72,8 @@ pub(crate) struct Speller {
     languages: HashMap<Lang, usize>,
     fallback: usize,
     words: Mutex<Vec<HashMap<String, bool>>>,
+    /// Words remembered per dictionary before the cache is cleared.
+    capacity: usize,
     blocks: Mutex<HashMap<u64, Detected>>,
 }
 
@@ -138,6 +140,7 @@ impl Speller {
             dictionaries,
             languages,
             fallback,
+            capacity: CACHED_WORDS,
             blocks: Mutex::new(HashMap::new()),
         })
     }
@@ -220,21 +223,26 @@ impl Speller {
                 }
             }
         }
-        let unknown: Vec<(usize, String)> = {
+        // Verdicts are read once, so that clearing the cache during the check loses none.
+        let mut verdicts = Vec::with_capacity(words.len());
+        let mut unknown: Vec<(usize, String)> = Vec::new();
+        {
             let cache = self.words.lock().unwrap_or_else(|error| error.into_inner());
             let mut seen = HashSet::new();
-            words
-                .iter()
-                .map(|(dictionary, _, text, range)| (*dictionary, &text[range.clone()]))
-                .filter(|(dictionary, word)| !cache[*dictionary].contains_key(*word))
-                .filter(|entry| seen.insert(*entry))
-                .map(|(dictionary, word)| (dictionary, word.to_owned()))
-                .collect()
-        };
+            for (dictionary, _, text, range) in &words {
+                let word = &text[range.clone()];
+                let verdict = cache[*dictionary].get(word).copied();
+                if verdict.is_none() && seen.insert((*dictionary, word)) {
+                    unknown.push((*dictionary, word.to_owned()));
+                }
+                verdicts.push(verdict);
+            }
+        }
+        let mut checked: Vec<HashMap<String, bool>> = vec![HashMap::new(); self.dictionaries.len()];
         for batch in unknown.chunks(CHECK_BATCH) {
             let tags = self.dictionaries.clone();
             let batch = batch.to_vec();
-            let checked = self
+            let results = self
                 .run(move |backend| {
                     batch
                         .into_iter()
@@ -246,20 +254,29 @@ impl Speller {
                 })
                 .unwrap_or_default();
             let mut cache = self.words.lock().unwrap_or_else(|error| error.into_inner());
-            for (dictionary, word, correct) in checked {
-                if cache[dictionary].len() >= CACHED_WORDS {
+            for (dictionary, word, correct) in results {
+                if cache[dictionary].len() >= self.capacity {
                     cache[dictionary].clear();
                 }
-                cache[dictionary].insert(word, correct);
+                // A word accepted meanwhile keeps its verdict.
+                let correct = *cache[dictionary].entry(word.clone()).or_insert(correct);
+                checked[dictionary].insert(word, correct);
             }
         }
         let cache = self.words.lock().unwrap_or_else(|error| error.into_inner());
         words
             .into_iter()
-            .filter(|(dictionary, _, text, range)| {
-                cache[*dictionary].get(&text[range.clone()]) == Some(&false)
+            .zip(verdicts)
+            .filter(|((dictionary, _, text, range), verdict)| {
+                let word = &text[range.clone()];
+                cache[*dictionary]
+                    .get(word)
+                    .copied()
+                    .or(*verdict)
+                    .or_else(|| checked[*dictionary].get(word).copied())
+                    == Some(false)
             })
-            .map(|(dictionary, start, _, range)| Misspelling {
+            .map(|((dictionary, start, _, range), _)| Misspelling {
                 range: start..start + range.len(),
                 dictionary,
             })
@@ -683,6 +700,21 @@ mod tests {
         assert!(misspelt(&speller, "Un chatt").is_empty());
         speller.run(|_| ()).unwrap();
         assert_eq!(*added.lock().unwrap(), ["chatt"]);
+    }
+
+    #[test]
+    fn clearing_the_cache_loses_no_misspelling() {
+        let (mut speller, _) = speller("fr-FR");
+        speller.capacity = 2;
+        let text = "Un chatt, un chiien, une sourris, une pluiie et un jardinn.";
+        let expected = ["chatt", "chiien", "sourris", "pluiie", "jardinn"];
+        for _ in 0..2 {
+            let found: Vec<String> = misspelt(&speller, text)
+                .into_iter()
+                .map(|(word, _)| word)
+                .collect();
+            assert_eq!(found, expected);
+        }
     }
 
     #[test]
