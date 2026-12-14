@@ -21,6 +21,7 @@ use super::{
     Mode, Notice, NoticeDetail, Tab, TabPosition, ThemeMode, Workspace,
     split::{DEFAULT_NAVIGATION_WIDTH, MIN_NAVIGATION_WIDTH},
     tabs::{DEFAULT_TAB_SIDEBAR_WIDTH, MIN_TAB_SIDEBAR_WIDTH},
+    toolbar::ToolbarDock,
     welcome::{RECENT_PATH_LIMIT, remember_path},
 };
 
@@ -43,6 +44,7 @@ pub struct Session {
     tab_sidebar_width: f32,
     markdown_toolbar: bool,
     toolbar_position: [f32; 2],
+    toolbar_dock: Option<ToolbarDock>,
     markdown_completion: bool,
     code_minimap: bool,
     auto_save: bool,
@@ -77,6 +79,7 @@ impl Default for Session {
             tab_sidebar_width: DEFAULT_TAB_SIDEBAR_WIDTH,
             markdown_toolbar: true,
             toolbar_position: [0.5, 0.],
+            toolbar_dock: None,
             markdown_completion: true,
             code_minimap: false,
             auto_save: true,
@@ -129,6 +132,16 @@ impl Session {
         } else {
             TabPosition::Top
         })
+    }
+
+    /// Older sessions docked the toolbar only at the top, recorded as a zero vertical position.
+    fn toolbar_dock(&self) -> ToolbarDock {
+        self.toolbar_dock
+            .unwrap_or(if self.toolbar_position[1] == 0. {
+                ToolbarDock::Top
+            } else {
+                ToolbarDock::Floating
+            })
     }
 
     pub fn load(path: &Path) -> Result<Option<Self>, Box<dyn Error>> {
@@ -324,6 +337,7 @@ impl Workspace {
         self.toolbar_position = session
             .toolbar_position
             .map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
+        self.toolbar_dock = session.toolbar_dock();
         self.markdown_completion = session.markdown_completion;
         self.code_minimap = session.code_minimap;
         self.auto_save = session.auto_save;
@@ -469,6 +483,7 @@ impl Workspace {
             tab_sidebar_width: self.tab_sidebar_width,
             markdown_toolbar: self.markdown_toolbar,
             toolbar_position: self.toolbar_position,
+            toolbar_dock: Some(self.toolbar_dock),
             markdown_completion: self.markdown_completion,
             code_minimap: self.code_minimap,
             auto_save: self.auto_save,
@@ -545,6 +560,7 @@ mod tests {
             },
             markdown_toolbar: false,
             toolbar_position: [0.25, 0.75],
+            toolbar_dock: Some(ToolbarDock::Right),
             markdown_completion: false,
             code_minimap: true,
             language: Some(Language::French),
@@ -579,6 +595,7 @@ mod tests {
         assert_eq!(restored.tab_sidebar_width, 17.5);
         assert!(!restored.markdown_toolbar);
         assert_eq!(restored.toolbar_position, [0.25, 0.75]);
+        assert_eq!(restored.toolbar_dock(), ToolbarDock::Right);
         assert!(!restored.markdown_completion);
         assert!(restored.code_minimap);
         assert_eq!(restored.language, Some(Language::French));
@@ -645,6 +662,16 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn older_floating_toolbars_stay_floating() -> Result<(), toml::de::Error> {
+        let session: Session = toml::from_str("toolbar_position = [0.25, 0.75]")?;
+        assert_eq!(session.toolbar_dock(), ToolbarDock::Floating);
+        let session: Session =
+            toml::from_str("toolbar_position = [0.25, 0.75]\ntoolbar_dock = 'left'")?;
+        assert_eq!(session.toolbar_dock(), ToolbarDock::Left);
+        Ok(())
+    }
+
+    #[test]
     fn older_sessions_use_default_layout() -> Result<(), toml::de::Error> {
         let session: Session = toml::from_str("full_width = true\ncollapsed = ['manual']")?;
         assert_eq!(session.docks.folder, Side::Left);
@@ -653,6 +680,7 @@ mod tests {
         assert_eq!(session.tab_sidebar_width, DEFAULT_TAB_SIDEBAR_WIDTH);
         assert!(session.markdown_toolbar);
         assert_eq!(session.toolbar_position, [0.5, 0.]);
+        assert_eq!(session.toolbar_dock(), ToolbarDock::Top);
         assert!(session.markdown_completion);
         assert!(!session.code_minimap);
         assert!(session.auto_save);

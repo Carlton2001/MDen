@@ -1,9 +1,11 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Bounds, Context, DispatchPhase, Focusable, HitboxBehavior, KeyDownEvent, Pixels, ScrollEvent,
-    Window, anchored, canvas, deferred, div, prelude::*, px, rems, rgb,
+    Anchor, Bounds, Context, DispatchPhase, Focusable, HitboxBehavior, KeyDownEvent, Pixels, Point,
+    ScrollEvent, Size, Window, anchored, canvas, deferred, div, point, prelude::*, px, rems, rgb,
+    size,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
@@ -11,6 +13,7 @@ use crate::{
     icons::Icon,
     scrollbar::Axis,
     source::markdown::{Inline, Markdown, TABLE_GRID_SIZE},
+    theme::Palette,
 };
 
 use super::{Workspace, bar_separator};
@@ -116,18 +119,163 @@ const TOOLS: &[(&str, Message, Icon, Markdown)] = &[
     ("rule", Message::HorizontalRule, Icon::Minus, Markdown::Rule),
 ];
 
+/// Where the Markdown toolbar sits in the Source pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum ToolbarDock {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+    Floating,
+}
+
+impl ToolbarDock {
+    const EDGES: [Self; 4] = [Self::Top, Self::Bottom, Self::Left, Self::Right];
+
+    fn vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    /// The pointer's distance to this edge of the pane.
+    fn distance(self, pane: Size<Pixels>, pointer: Point<Pixels>) -> Pixels {
+        match self {
+            Self::Top => pointer.y,
+            Self::Bottom => pane.height - pointer.y,
+            Self::Left => pointer.x,
+            Self::Right => pane.width - pointer.x,
+            Self::Floating => Pixels::MAX,
+        }
+    }
+
+    /// The position actually used for layout, pinned to the docked edge.
+    fn pin(self, [x, y]: [f32; 2]) -> [f32; 2] {
+        match self {
+            Self::Top => [x, 0.],
+            Self::Bottom => [x, 1.],
+            Self::Left => [0., y],
+            Self::Right => [1., y],
+            Self::Floating => [x, y],
+        }
+    }
+}
+
+/// A toolbar drag in progress.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ToolbarGrab {
+    /// The pointer's offset from the toolbar's origin.
+    offset: Point<Pixels>,
+    /// The pointer's last position, in window coordinates.
+    pointer: Point<Pixels>,
+}
+
+/// Measurements used to move the toolbar within its pane.
+#[derive(Clone, Copy)]
+struct ToolbarMetrics {
+    pane: Bounds<Pixels>,
+    thickness: Pixels,
+    length: Pixels,
+    tolerance: Pixels,
+}
+
+/// The toolbar's natural length, including the grip, table button and room for fractional display
+/// scaling.
+fn toolbar_length() -> gpui::Rems {
+    rems(
+        GRIP_WIDTH.0
+            + BAR_HEIGHT.0 * (TOOLS.len() + 1) as f32
+            + GROUP_STARTS.len() as f32 * (RULE_WIDTH.0 + 0.375)
+            + 0.25,
+    )
+}
+
+/// Move the toolbar to follow the pointer, docking it when the pointer comes within half a bar of
+/// an edge and undocking it once the pointer leaves that zone by more than the tolerance.
+fn drag_toolbar(
+    dock: ToolbarDock,
+    mut position: [f32; 2],
+    mut grab: ToolbarGrab,
+    pointer: Point<Pixels>,
+    metrics: ToolbarMetrics,
+) -> (ToolbarDock, [f32; 2], ToolbarGrab) {
+    let ToolbarMetrics {
+        pane,
+        thickness,
+        length,
+        tolerance,
+    } = metrics;
+    let local = pointer - pane.origin;
+    let previous = grab.pointer - pane.origin;
+    let reach = thickness / 2.;
+    let next = if dock == ToolbarDock::Floating {
+        // Dock only when the pointer enters a zone, so a toolbar resting against an edge can
+        // still be dragged along it while floating.
+        ToolbarDock::EDGES
+            .into_iter()
+            .filter(|edge| {
+                edge.distance(pane.size, local) <= reach
+                    && edge.distance(pane.size, previous) > reach
+            })
+            .map(|edge| (edge, edge.distance(pane.size, local)))
+            .reduce(|nearest, edge| if edge.1 < nearest.1 { edge } else { nearest })
+            .map_or(ToolbarDock::Floating, |(edge, _)| edge)
+    } else if dock.distance(pane.size, local) > reach + tolerance {
+        ToolbarDock::Floating
+    } else {
+        dock
+    };
+    if next.vertical() != dock.vertical() {
+        // The grip leads the toolbar in both orientations.
+        grab.offset = point(grab.offset.y, grab.offset.x);
+    }
+    grab.pointer = pointer;
+    let bar = if next.vertical() {
+        size(thickness, length.min(pane.size.height))
+    } else {
+        size(length.min(pane.size.width), thickness)
+    };
+    let travel = pane.size - bar;
+    let offset = local - grab.offset;
+    for (value, (distance, available)) in position
+        .iter_mut()
+        .zip([(offset.x, travel.width), (offset.y, travel.height)])
+    {
+        if available > px(0.) {
+            *value = (distance / available).clamp(0., 1.);
+        }
+    }
+    (next, next.pin(position), grab)
+}
+
+fn toolbar_rule(theme: Palette, vertical: bool) -> gpui::Div {
+    if vertical {
+        div()
+            .h(RULE_WIDTH)
+            .w(rems(1.125))
+            .my(rems(0.1875))
+            .flex_shrink_0()
+            .bg(rgb(theme.border))
+    } else {
+        bar_separator(theme)
+    }
+}
+
 impl Workspace {
     pub(super) fn source_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let dock = self.markdown_toolbar.then_some(self.toolbar_dock);
         div()
             .relative()
             .size_full()
             .child(
                 div()
                     .size_full()
-                    .when(
-                        self.markdown_toolbar && self.toolbar_position[1] == 0.,
-                        |pane| pane.pt(BAR_HEIGHT),
-                    )
+                    .when(dock == Some(ToolbarDock::Top), |pane| pane.pt(BAR_HEIGHT))
+                    .when(dock == Some(ToolbarDock::Bottom), |pane| {
+                        pane.pb(BAR_HEIGHT)
+                    })
+                    .when(dock == Some(ToolbarDock::Left), |pane| pane.pl(BAR_HEIGHT))
+                    .when(dock == Some(ToolbarDock::Right), |pane| pane.pr(BAR_HEIGHT))
                     .child(self.active().editor.clone()),
             )
             .when(self.markdown_toolbar, |panel| {
@@ -136,8 +284,8 @@ impl Workspace {
     }
 
     fn floating_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let [x, y] = self.toolbar_position;
-        let docked = y == 0.;
+        let dock = self.toolbar_dock;
+        let [x, y] = dock.pin(self.toolbar_position);
         let theme = self.palette();
         // Split the space left over after layout on each axis.
         let spacer = |fraction| {
@@ -147,85 +295,112 @@ impl Workspace {
         };
         let bar = Rc::new(Cell::new(Bounds::default()));
         let owner = cx.weak_entity();
-
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .child(spacer(y))
-            .child(
-                div()
-                    .flex()
-                    .w_full()
-                    .h(BAR_HEIGHT)
-                    .flex_shrink_0()
-                    .when(docked, |row| {
-                        row.bg(rgb(theme.surface))
-                            .border_b(RULE_WIDTH)
-                            .border_color(rgb(theme.border))
-                    })
-                    .child(spacer(x))
-                    .child(self.markdown_toolbar(bar.clone(), docked, cx))
-                    .child(spacer(1. - x)),
-            )
-            .child(spacer(1. - y))
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |pane, (), window, _| {
-                        let travel = pane.size - bar.get().size;
-                        let dock_tolerance = rems(0.25).to_pixels(window.rem_size());
-                        let mover = owner.clone();
-                        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
-                            if phase != DispatchPhase::Capture {
-                                return;
-                            }
-                            let Some(mover) = mover.upgrade() else {
-                                return;
-                            };
-                            let Some(grab) = mover.read(cx).toolbar_grab else {
-                                return;
-                            };
-                            let mut offset = event.position - pane.origin - grab;
-                            // Allow slight vertical movement while sliding along the dock.
-                            if docked && offset.y <= dock_tolerance {
-                                offset.y = px(0.);
-                            }
-                            mover.update(cx, |this, cx| {
-                                if !event.dragging() {
-                                    this.toolbar_grab = None;
-                                    return;
-                                }
-                                for (value, (distance, available)) in this
-                                    .toolbar_position
-                                    .iter_mut()
-                                    .zip([(offset.x, travel.width), (offset.y, travel.height)])
-                                {
-                                    if available > px(0.) {
-                                        *value = (distance / available).clamp(0., 1.);
-                                    }
-                                }
-                                cx.notify();
-                            });
-                            cx.stop_propagation();
-                        });
-                        window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Capture
-                                && event.button == gpui::MouseButton::Left
-                                && let Some(owner) = owner.upgrade()
-                                && owner.read(cx).toolbar_grab.is_some()
-                            {
-                                owner.update(cx, |this, _| {
-                                    this.toolbar_grab = None;
-                                });
-                            }
-                        });
-                    },
-                )
+        let toolbar = self.markdown_toolbar(bar, dock, cx);
+        let layout = if dock.vertical() {
+            div()
                 .absolute()
-                .inset_0(),
+                .top_0()
+                .bottom_0()
+                .when(dock == ToolbarDock::Left, |column| {
+                    column.left_0().border_r(RULE_WIDTH)
+                })
+                .when(dock == ToolbarDock::Right, |column| {
+                    column.right_0().border_l(RULE_WIDTH)
+                })
+                .w(BAR_HEIGHT)
+                .flex()
+                .flex_col()
+                .bg(rgb(theme.surface))
+                .border_color(rgb(theme.border))
+                .child(spacer(y))
+                .child(toolbar)
+                .child(spacer(1. - y))
+        } else {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .child(spacer(y))
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .h(BAR_HEIGHT)
+                        .flex_shrink_0()
+                        .when(dock != ToolbarDock::Floating, |row| {
+                            row.bg(rgb(theme.surface)).border_color(rgb(theme.border))
+                        })
+                        .when(dock == ToolbarDock::Top, |row| row.border_b(RULE_WIDTH))
+                        .when(dock == ToolbarDock::Bottom, |row| row.border_t(RULE_WIDTH))
+                        .child(spacer(x))
+                        .child(toolbar)
+                        .child(spacer(1. - x)),
+                )
+                .child(spacer(1. - y))
+        };
+
+        div().absolute().inset_0().child(layout).child(
+            canvas(
+                |_, _, _| (),
+                move |pane, (), window, _| {
+                    let rem_size = window.rem_size();
+                    let metrics = ToolbarMetrics {
+                        pane,
+                        thickness: BAR_HEIGHT.to_pixels(rem_size),
+                        length: toolbar_length().to_pixels(rem_size),
+                        tolerance: rems(0.25).to_pixels(rem_size),
+                    };
+                    let mover = owner.clone();
+                    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        let Some(mover) = mover.upgrade() else {
+                            return;
+                        };
+                        let Some(grab) = mover.read(cx).toolbar_grab else {
+                            return;
+                        };
+                        mover.update(cx, |this, cx| {
+                            if !event.dragging() {
+                                this.toolbar_grab = None;
+                                return;
+                            }
+                            let (dock, position, grab) = drag_toolbar(
+                                this.toolbar_dock,
+                                this.toolbar_position,
+                                grab,
+                                event.position,
+                                metrics,
+                            );
+                            if dock.vertical() != this.toolbar_dock.vertical() {
+                                this.markdown_toolbar_strip.cancel();
+                                this.markdown_toolbar_scroll.set_offset(Point::default());
+                            }
+                            this.toolbar_dock = dock;
+                            this.toolbar_position = position;
+                            this.toolbar_grab = Some(grab);
+                            cx.notify();
+                        });
+                        cx.stop_propagation();
+                    });
+                    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture
+                            && event.button == gpui::MouseButton::Left
+                            && let Some(owner) = owner.upgrade()
+                            && owner.read(cx).toolbar_grab.is_some()
+                        {
+                            owner.update(cx, |this, _| {
+                                this.toolbar_grab = None;
+                            });
+                        }
+                    });
+                },
             )
+            .absolute()
+            .inset_0(),
+        )
     }
 
     pub(super) fn toggle_markdown_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -239,10 +414,24 @@ impl Workspace {
     fn markdown_toolbar(
         &self,
         bounds: Rc<Cell<Bounds<Pixels>>>,
-        docked: bool,
+        dock: ToolbarDock,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.palette();
+        let vertical = dock.vertical();
+        let axis = if vertical {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        };
+        // Bar buttons fill the bar's height; stack them at their usual size in a column.
+        let orient = move |button: gpui::Stateful<gpui::Div>| {
+            if vertical {
+                button.w_full().h(BAR_HEIGHT)
+            } else {
+                button
+            }
+        };
         let strip = self.markdown_toolbar_strip.clone();
         let arrows = strip.arrows();
         let scroll = self.markdown_toolbar_scroll.clone();
@@ -250,37 +439,55 @@ impl Workspace {
         let scroll_button = |icon: Icon, id, label, direction, enabled| {
             let strip = strip.clone();
             let scroll = scroll.clone();
-            icon.bar_button_with_enabled(id, label, false, false, theme, enabled)
-                .max_w(gpui::relative(0.2))
+            orient(icon.bar_button_with_enabled(id, label, false, false, theme, enabled))
+                .when(vertical, |button| button.max_h(gpui::relative(0.2)))
+                .when(!vertical, |button| button.max_w(gpui::relative(0.2)))
                 .when(enabled, |button| {
                     button.on_click(move |_, window, cx| {
                         let step = BAR_HEIGHT
                             .to_pixels(window.rem_size())
-                            .min(scroll.bounds().size.width);
-                        strip.scroll_by(&scroll, Axis::Horizontal, step * direction, window, cx);
+                            .min(axis.along(Point::from(scroll.bounds().size)));
+                        strip.scroll_by(&scroll, axis, step * direction, window, cx);
                     })
                 })
+        };
+        let (back_icon, forward_icon) = if vertical {
+            (Icon::ChevronUp, Icon::ChevronDown)
+        } else {
+            (Icon::ChevronLeft, Icon::ChevronRight)
         };
         let handle_bounds = bounds.clone();
         let wheel_strip = strip.clone();
         let wheel_scroll = scroll.clone();
+        let grip = if vertical {
+            Icon::GripHorizontal
+        } else {
+            Icon::GripVertical
+        }
+        .bar_button(
+            "move-toolbar",
+            i18n.text(Message::MoveToolbar),
+            false,
+            false,
+            theme,
+        );
         div()
             .id("markdown-toolbar")
             .relative()
             .flex()
             .flex_shrink_0()
-            .w(rems(
-                // Include the grip, table button and room for fractional display scaling.
-                GRIP_WIDTH.0
-                    + BAR_HEIGHT.0 * (TOOLS.len() + 1) as f32
-                    + GROUP_STARTS.len() as f32 * (RULE_WIDTH.0 + 0.375)
-                    + 0.25,
-            ))
-            .max_w_full()
-            .min_w_0()
-            .h_full()
+            .when(vertical, |bar| {
+                bar.flex_col()
+                    .h(toolbar_length())
+                    .max_h_full()
+                    .min_h_0()
+                    .w_full()
+            })
+            .when(!vertical, |bar| {
+                bar.w(toolbar_length()).max_w_full().min_w_0().h_full()
+            })
             .occlude()
-            .when(!docked, |bar| {
+            .when(dock == ToolbarDock::Floating, |bar| {
                 bar.rounded_md()
                     .shadow_md()
                     .border_b(RULE_WIDTH)
@@ -288,29 +495,28 @@ impl Workspace {
             })
             .bg(rgb(theme.surface))
             .child(
-                Icon::GripVertical
-                    .bar_button(
-                        "move-toolbar",
-                        i18n.text(Message::MoveToolbar),
-                        false,
-                        false,
-                        theme,
-                    )
-                    .w(GRIP_WIDTH)
-                    .opacity(0.5)
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                            this.dismiss_table_grid(window, cx);
-                            this.toolbar_grab = Some(event.position - handle_bounds.get().origin);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    ),
+                if vertical {
+                    grip.w_full().h(GRIP_WIDTH)
+                } else {
+                    grip.w(GRIP_WIDTH)
+                }
+                .opacity(0.5)
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        this.dismiss_table_grid(window, cx);
+                        this.toolbar_grab = Some(ToolbarGrab {
+                            offset: event.position - handle_bounds.get().origin,
+                            pointer: event.position,
+                        });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                ),
             )
             .when(arrows.overflow, |bar| {
                 bar.child(scroll_button(
-                    Icon::ChevronLeft,
+                    back_icon,
                     "markdown-tools-left",
                     i18n.text(Message::ScrollToolbarLeft),
                     1.,
@@ -322,11 +528,14 @@ impl Workspace {
                     .id("markdown-tools")
                     .flex()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.markdown_toolbar_scroll)
                     .items_center()
+                    .track_scroll(&self.markdown_toolbar_scroll)
+                    .when(vertical, |tools| {
+                        tools.flex_col().min_h_0().w_full().overflow_y_scroll()
+                    })
+                    .when(!vertical, |tools| {
+                        tools.min_w_0().h_full().overflow_x_scroll()
+                    })
                     // Auto margins center the tools and collapse to zero when they overflow.
                     .children(TOOLS.iter().flat_map(|&(id, label, icon, action)| {
                         let shortcut = match action {
@@ -336,26 +545,35 @@ impl Workspace {
                             Markdown::Inline(Inline::Link) => Some("Ctrl+K"),
                             _ => None,
                         };
-                        let button = icon
-                            .bar_button(id, (i18n.text(label), shortcut), false, false, theme)
-                            .when(id == TOOLS[0].0, |button| button.ml_auto())
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        let first = id == TOOLS[0].0;
+                        let button = orient(icon.bar_button(
+                            id,
+                            (i18n.text(label), shortcut),
+                            false,
+                            false,
+                            theme,
+                        ))
+                        .when(first && vertical, |button| button.mt_auto())
+                        .when(first && !vertical, |button| button.ml_auto())
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.apply_markdown(action, window, cx);
-                            }));
+                            },
+                        ));
                         [
                             GROUP_STARTS
                                 .contains(&id)
-                                .then(|| bar_separator(theme).into_any_element()),
+                                .then(|| toolbar_rule(theme, vertical).into_any_element()),
                             Some(button.into_any_element()),
                         ]
                         .into_iter()
                         .flatten()
                     }))
-                    .child(self.table_grid_button(cx)),
+                    .child(self.table_grid_button(dock, cx)),
             )
             .when(arrows.overflow, |bar| {
                 bar.child(scroll_button(
-                    Icon::ChevronRight,
+                    forward_icon,
                     "markdown-tools-right",
                     i18n.text(Message::ScrollToolbarRight),
                     -1.,
@@ -368,8 +586,9 @@ impl Workspace {
                         bounds.set(area);
                         if strip.measure(
                             &scroll,
-                            Axis::Horizontal,
-                            area.size.width - GRIP_WIDTH.to_pixels(window.rem_size()),
+                            axis,
+                            axis.along(Point::from(area.size))
+                                - GRIP_WIDTH.to_pixels(window.rem_size()),
                             window,
                         ) {
                             strip.cancel();
@@ -380,7 +599,7 @@ impl Workspace {
                         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                             if phase != DispatchPhase::Bubble
                                 || !hitbox.should_handle_scroll(window)
-                                || wheel_scroll.max_offset().x <= px(0.5)
+                                || axis.along(wheel_scroll.max_offset()) <= px(0.5)
                             {
                                 return;
                             }
@@ -394,18 +613,12 @@ impl Workspace {
                                 if event.delta.precise() {
                                     wheel_strip.scroll_directly(
                                         &wheel_scroll,
-                                        Axis::Horizontal,
+                                        axis,
                                         amount,
                                         window,
                                     );
                                 } else {
-                                    wheel_strip.scroll_by(
-                                        &wheel_scroll,
-                                        Axis::Horizontal,
-                                        amount,
-                                        window,
-                                        cx,
-                                    );
+                                    wheel_strip.scroll_by(&wheel_scroll, axis, amount, window, cx);
                                 }
                                 cx.stop_propagation();
                             }
@@ -417,13 +630,14 @@ impl Workspace {
             )
     }
 
-    fn table_grid_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn table_grid_button(&self, dock: ToolbarDock, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.table_grid.is_some();
+        let vertical = dock.vertical();
         div()
             .relative()
             .flex_shrink_0()
-            .mr_auto()
-            .h_full()
+            .when(vertical, |trigger| trigger.mb_auto().w_full().h(BAR_HEIGHT))
+            .when(!vertical, |trigger| trigger.mr_auto().h_full())
             .child(
                 Icon::Grid
                     .bar_button(
@@ -433,6 +647,7 @@ impl Workspace {
                         open,
                         self.palette(),
                     )
+                    .when(vertical, |button| button.w_full())
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.table_grid.is_some() {
                             this.dismiss_table_grid(window, cx);
@@ -454,16 +669,33 @@ impl Workspace {
                             .left_0()
                             .size_full(),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(gpui::relative(1.))
-                            .mt(rems(0.125))
-                            .left_0()
-                            .child(deferred(anchored().snap_to_window().child(
-                                self.table_grid_popup(columns, rows, trigger_bounds, cx),
-                            ))),
-                    )
+                    .child({
+                        // Open the picker away from the docked edge.
+                        let (place, anchor): (fn(gpui::Div) -> gpui::Div, _) = match dock {
+                            ToolbarDock::Bottom => (
+                                |div| div.bottom(gpui::relative(1.)).mb(rems(0.125)).left_0(),
+                                Anchor::BottomLeft,
+                            ),
+                            ToolbarDock::Left => (
+                                |div| div.left(gpui::relative(1.)).ml(rems(0.125)).top_0(),
+                                Anchor::TopLeft,
+                            ),
+                            ToolbarDock::Right => (
+                                |div| div.right(gpui::relative(1.)).mr(rems(0.125)).top_0(),
+                                Anchor::TopRight,
+                            ),
+                            ToolbarDock::Top | ToolbarDock::Floating => (
+                                |div| div.top(gpui::relative(1.)).mt(rems(0.125)).left_0(),
+                                Anchor::TopLeft,
+                            ),
+                        };
+                        place(div().absolute()).child(deferred(
+                            anchored()
+                                .anchor(anchor)
+                                .snap_to_window()
+                                .child(self.table_grid_popup(columns, rows, trigger_bounds, cx)),
+                        ))
+                    })
             })
     }
 
@@ -599,6 +831,118 @@ mod tests {
         IconAssets, Themes,
         workspace::{Mode, tests::click_at},
     };
+
+    const METRICS: ToolbarMetrics = ToolbarMetrics {
+        pane: Bounds {
+            origin: Point {
+                x: px(100.),
+                y: px(50.),
+            },
+            size: Size {
+                width: px(800.),
+                height: px(600.),
+            },
+        },
+        thickness: px(36.),
+        length: px(400.),
+        tolerance: px(4.),
+    };
+
+    fn grab_at(x: f32, y: f32) -> ToolbarGrab {
+        ToolbarGrab {
+            offset: point(px(9.), px(18.)),
+            pointer: point(px(100. + x), px(50. + y)),
+        }
+    }
+
+    fn move_to(dock: ToolbarDock, grab: ToolbarGrab, x: f32, y: f32) -> (ToolbarDock, [f32; 2]) {
+        let (dock, position, _) = drag_toolbar(
+            dock,
+            [0.5, 0.5],
+            grab,
+            point(px(100. + x), px(50. + y)),
+            METRICS,
+        );
+        (dock, position)
+    }
+
+    #[test]
+    fn the_toolbar_docks_at_the_edge_the_pointer_enters() {
+        let grab = grab_at(400., 300.);
+        assert_eq!(
+            move_to(ToolbarDock::Floating, grab, 400., 10.).0,
+            ToolbarDock::Top
+        );
+        assert_eq!(
+            move_to(ToolbarDock::Floating, grab, 400., 590.),
+            (ToolbarDock::Bottom, [391. / 400., 1.])
+        );
+        assert_eq!(
+            move_to(ToolbarDock::Floating, grab, 5., 300.).0,
+            ToolbarDock::Left
+        );
+        assert_eq!(
+            move_to(ToolbarDock::Floating, grab, 795., 300.).0,
+            ToolbarDock::Right
+        );
+        assert_eq!(
+            move_to(ToolbarDock::Floating, grab, 400., 300.).0,
+            ToolbarDock::Floating
+        );
+        // The nearest edge wins in a corner.
+        assert_eq!(
+            move_to(ToolbarDock::Floating, grab, 4., 12.).0,
+            ToolbarDock::Left
+        );
+    }
+
+    #[test]
+    fn a_floating_toolbar_against_an_edge_stays_floating_until_the_pointer_enters_it() {
+        let grab = grab_at(5., 300.);
+        assert_eq!(
+            move_to(ToolbarDock::Floating, grab, 6., 200.).0,
+            ToolbarDock::Floating
+        );
+    }
+
+    #[test]
+    fn a_docked_toolbar_slides_along_its_edge_and_undocks_past_the_tolerance() {
+        let grab = grab_at(400., 10.);
+        assert_eq!(move_to(ToolbarDock::Top, grab, 0., 21.).0, ToolbarDock::Top);
+        assert_eq!(
+            move_to(ToolbarDock::Top, grab, 0., 23.).0,
+            ToolbarDock::Floating
+        );
+        // Sliding into a corner keeps the current edge.
+        assert_eq!(
+            move_to(ToolbarDock::Top, grab, 2., 2.),
+            (ToolbarDock::Top, [0., 0.])
+        );
+        let grab = grab_at(795., 300.);
+        assert_eq!(
+            move_to(ToolbarDock::Right, grab, 780., 300.).0,
+            ToolbarDock::Right
+        );
+        assert_eq!(
+            move_to(ToolbarDock::Right, grab, 770., 300.).0,
+            ToolbarDock::Floating
+        );
+    }
+
+    #[test]
+    fn side_docks_turn_the_toolbar_and_its_grab_offset() {
+        let (dock, position, grab) = drag_toolbar(
+            ToolbarDock::Floating,
+            [0.5, 0.5],
+            grab_at(400., 300.),
+            point(px(105.), px(200.)),
+            METRICS,
+        );
+        assert_eq!(dock, ToolbarDock::Left);
+        assert_eq!(grab.offset, point(px(18.), px(9.)));
+        // The pointer sits 9 px into the 400 px column, which travels 200 px.
+        assert_eq!(position, [0., (150. - 9.) / 200.]);
+    }
 
     #[test]
     #[ignore = "requires a native display server"]

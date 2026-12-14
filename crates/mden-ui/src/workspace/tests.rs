@@ -3289,6 +3289,77 @@ fn docked_toolbar_slides_left_without_detaching() -> Result<(), Box<dyn std::err
 
 #[test]
 #[ignore = "requires a native display server"]
+fn the_toolbar_docks_vertically_at_a_side_and_floats_again()
+-> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let bounds = WindowBounds::centered(None, size(px(1200.), px(900.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.change_mode(Mode::Source, window, cx);
+            workspace.toolbar_dock = super::toolbar::ToolbarDock::Floating;
+            workspace.toolbar_position = [0.5, 0.5];
+            let root = cx.entity();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    let scroll = root.read(cx).markdown_toolbar_scroll.clone();
+                    let before = scroll.bounds();
+                    let quarter = BAR_HEIGHT.to_pixels(window.rem_size()) / 4.;
+                    let grip = point(before.left() - quarter, before.center().y);
+                    let edge = window.viewport_size().width - px(2.);
+                    drag(grip, point(edge, grip.y), window, cx);
+                    window.on_next_frame(move |window, _| {
+                        window.on_next_frame(move |window, cx| {
+                            let docked = scroll.bounds();
+                            if root.read(cx).toolbar_dock != super::toolbar::ToolbarDock::Right
+                                || docked.size.height <= docked.size.width
+                            {
+                                *finished.borrow_mut() =
+                                    Err("the toolbar did not dock vertically on the right");
+                                cx.quit();
+                                return;
+                            }
+                            let grip = point(docked.center().x, docked.top() - quarter);
+                            drag(grip, grip - point(px(300.), px(0.)), window, cx);
+                            window.on_next_frame(move |window, _| {
+                                window.on_next_frame(move |_, cx| {
+                                    let after = scroll.bounds();
+                                    *finished.borrow_mut() = if root.read(cx).toolbar_dock
+                                        == super::toolbar::ToolbarDock::Floating
+                                        && after.size.width > after.size.height
+                                    {
+                                        Ok(())
+                                    } else {
+                                        Err("the toolbar did not float horizontally again")
+                                    };
+                                    cx.quit();
+                                });
+                            });
+                        });
+                    });
+                });
+            });
+        });
+    });
+    Ok(outcome.replace(Ok(()))?)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn the_folder_and_outline_dividers_resize_independently() -> Result<(), Box<dyn std::error::Error>>
 {
     fn fit_at(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
