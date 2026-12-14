@@ -10,7 +10,6 @@ use crate::{
     dimensions::RULE_WIDTH,
     i18n::{I18n, Language, Message},
     icons::Icon,
-    spell::Speller,
     theme::Palette,
 };
 
@@ -28,26 +27,20 @@ enum SettingsSwitch {
 pub(super) enum SettingsChoice {
     Theme(ThemeMode),
     Language(Language),
-    /// A language of the spell checker, by its index among the installed ones.
-    SpellLanguage(usize),
 }
 
 impl SettingsChoice {
-    fn options(self) -> Vec<Self> {
+    fn options(self) -> &'static [Self] {
         match self {
-            Self::Theme(_) => vec![
+            Self::Theme(_) => &[
                 Self::Theme(ThemeMode::System),
                 Self::Theme(ThemeMode::Light),
                 Self::Theme(ThemeMode::Dark),
             ],
-            Self::Language(_) => vec![
+            Self::Language(_) => &[
                 Self::Language(Language::French),
                 Self::Language(Language::English),
             ],
-            Self::SpellLanguage(_) => (0..Speller::system()
-                .map_or(0, |speller| speller.languages().len()))
-                .map(Self::SpellLanguage)
-                .collect(),
         }
     }
 
@@ -59,11 +52,6 @@ impl SettingsChoice {
                 ThemeMode::Dark => Message::DarkTheme,
             }),
             Self::Language(language) => language.name().into(),
-            Self::SpellLanguage(index) => Speller::system()
-                .and_then(|speller| speller.languages().get(index))
-                .map_or_else(SharedString::default, |language| {
-                    language.name().to_owned().into()
-                }),
         }
     }
 }
@@ -180,15 +168,6 @@ impl Workspace {
             )
             .child(self.settings_switch(SettingsSwitch::MarkdownCompletion, cx))
             .child(self.settings_switch(SettingsSwitch::SpellCheck, cx))
-            .when(self.choosing_spell_languages(), |menu| {
-                menu.child(self.settings_dropdown(
-                    self.spell_languages_choice(),
-                    &self.spell_languages_focus,
-                    &i18n,
-                    theme,
-                    cx,
-                ))
-            })
             .child(self.settings_switch(SettingsSwitch::AutoSave, cx))
             .child(self.settings_switch(SettingsSwitch::CodeMinimap, cx))
             .child(self.settings_dropdown(
@@ -347,13 +326,9 @@ impl Workspace {
         let (id, label) = match current {
             SettingsChoice::Theme(_) => ("theme", Message::Theme),
             SettingsChoice::Language(_) => ("language", Message::Language),
-            SettingsChoice::SpellLanguage(_) => ("spell-languages", Message::Dictionaries),
         };
         let label = i18n.text(label);
-        let value = match current {
-            SettingsChoice::SpellLanguage(_) => self.spell_language_names(),
-            _ => current.label(i18n),
-        };
+        let value = current.label(i18n);
         let options = current.options();
         let selection = self
             .settings_selection
@@ -378,13 +353,7 @@ impl Workspace {
                     .text_sm()
                     .hover(move |row| row.bg(rgb(theme.raised)))
                     .child(div().flex_1().child(label.clone()))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(theme.muted))
-                            .child(value),
-                    )
+                    .child(div().text_color(rgb(theme.muted)).child(value))
                     .child(Icon::ChevronDown.sized(theme.muted, rems(0.875)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settings_selection = selection.is_none().then_some(current);
@@ -404,13 +373,12 @@ impl Workspace {
                         .border_color(rgb(theme.border))
                         .children(options.iter().copied().enumerate().map(|(index, option)| {
                             let name = option.label(i18n);
-                            let checked = self.settings_checked(option, current);
                             let focus = focus.clone();
                             div()
                                 .id(("option", index))
                                 .role(Role::ListBoxOption)
                                 .aria_label(name.clone())
-                                .aria_selected(checked)
+                                .aria_selected(option == current)
                                 .flex()
                                 .items_center()
                                 .gap_2()
@@ -421,7 +389,7 @@ impl Workspace {
                                 .when(option == highlighted, |row| row.bg(rgb(theme.raised)))
                                 .hover(move |row| row.bg(rgb(theme.raised)))
                                 .child(div().flex_1().child(name))
-                                .when(checked, |row| {
+                                .when(option == current, |row| {
                                     row.child(Icon::Check.sized(theme.accent, rems(0.875)))
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -434,16 +402,14 @@ impl Workspace {
     }
 
     fn settings_controls(&self) -> Vec<&FocusHandle> {
-        let mut controls = vec![&self.settings_focus, &self.spell_check_focus];
-        if self.choosing_spell_languages() {
-            controls.push(&self.spell_languages_focus);
-        }
-        controls.extend([
+        let mut controls = vec![
+            &self.settings_focus,
+            &self.spell_check_focus,
             &self.auto_save_focus,
             &self.minimap_focus,
             &self.language_focus,
             &self.theme_focus,
-        ]);
+        ];
         if !self.showing_welcome() {
             controls.extend(self.document_commands.iter().map(|(_, _, focus)| focus));
         }
@@ -461,8 +427,6 @@ impl Workspace {
             Some(SettingsChoice::Language(I18n::get(cx).language()))
         } else if self.theme_focus.is_focused(window) {
             Some(SettingsChoice::Theme(self.theme_mode))
-        } else if self.spell_languages_focus.is_focused(window) {
-            Some(self.spell_languages_choice())
         } else {
             None
         };
@@ -535,88 +499,8 @@ impl Workspace {
         match choice {
             SettingsChoice::Theme(mode) => self.set_theme_mode(mode, cx),
             SettingsChoice::Language(language) => self.select_language(language, cx),
-            SettingsChoice::SpellLanguage(index) => {
-                // Several languages can be checked, so the list stays open.
-                self.settings_selection = Some(choice);
-                self.toggle_spell_language(index, cx);
-            }
         }
         cx.notify();
-    }
-
-    /// Whether the menu offers the languages of the spell checker, when there is a choice.
-    pub(super) fn choosing_spell_languages(&self) -> bool {
-        self.spell_check && Speller::system().is_some_and(|speller| speller.languages().len() > 1)
-    }
-
-    /// The first language checked, which the list highlights when it opens.
-    fn spell_languages_choice(&self) -> SettingsChoice {
-        let index = Speller::system()
-            .and_then(|speller| {
-                let checked = speller.checked_languages(&self.spell_languages);
-                speller
-                    .languages()
-                    .iter()
-                    .position(|language| checked.contains(&language.code.as_str()))
-            })
-            .unwrap_or_default();
-        SettingsChoice::SpellLanguage(index)
-    }
-
-    fn spell_language_names(&self) -> SharedString {
-        let Some(speller) = Speller::system() else {
-            return SharedString::default();
-        };
-        let checked = speller.checked_languages(&self.spell_languages);
-        speller
-            .languages()
-            .iter()
-            .filter(|language| checked.contains(&language.code.as_str()))
-            .map(|language| language.name())
-            .collect::<Vec<_>>()
-            .join(", ")
-            .into()
-    }
-
-    fn settings_checked(&self, option: SettingsChoice, current: SettingsChoice) -> bool {
-        match option {
-            SettingsChoice::SpellLanguage(index) => Speller::system().is_some_and(|speller| {
-                speller.languages().get(index).is_some_and(|language| {
-                    speller
-                        .checked_languages(&self.spell_languages)
-                        .contains(&language.code.as_str())
-                })
-            }),
-            _ => option == current,
-        }
-    }
-
-    /// Checks or unchecks a language of the spell checker, keeping at least one checked.
-    fn toggle_spell_language(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(speller) = Speller::system() else {
-            return;
-        };
-        let Some(language) = speller.languages().get(index) else {
-            return;
-        };
-        let checked = speller.checked_languages(&self.spell_languages);
-        // Languages chosen on another system are kept, should their dictionaries be installed.
-        let mut chosen = self.spell_languages.clone();
-        for code in &checked {
-            if !chosen.iter().any(|chosen| chosen == code) {
-                chosen.push((*code).to_owned());
-            }
-        }
-        if checked.contains(&language.code.as_str()) {
-            if checked.len() == 1 {
-                return;
-            }
-            chosen.retain(|code| *code != language.code);
-        } else {
-            chosen.push(language.code.clone());
-        }
-        self.spell_languages = chosen;
-        self.configure_editor_completion(cx);
     }
 
     fn select_language(&mut self, language: Language, cx: &mut Context<Self>) {

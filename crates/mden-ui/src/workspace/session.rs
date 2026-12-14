@@ -47,7 +47,6 @@ pub struct Session {
     toolbar_dock: Option<ToolbarDock>,
     markdown_completion: bool,
     spell_check: bool,
-    spell_languages: Vec<String>,
     code_minimap: bool,
     auto_save: bool,
     language: Option<Language>,
@@ -84,7 +83,6 @@ impl Default for Session {
             toolbar_dock: None,
             markdown_completion: true,
             spell_check: true,
-            spell_languages: Vec::new(),
             code_minimap: false,
             auto_save: true,
             language: None,
@@ -344,7 +342,6 @@ impl Workspace {
         self.toolbar_dock = session.toolbar_dock();
         self.markdown_completion = session.markdown_completion;
         self.spell_check = session.spell_check;
-        self.spell_languages = session.spell_languages.clone();
         self.code_minimap = session.code_minimap;
         self.auto_save = session.auto_save;
         self.reset_tab_scroll();
@@ -492,7 +489,6 @@ impl Workspace {
             toolbar_dock: Some(self.toolbar_dock),
             markdown_completion: self.markdown_completion,
             spell_check: self.spell_check,
-            spell_languages: self.spell_languages.clone(),
             code_minimap: self.code_minimap,
             auto_save: self.auto_save,
             language: Some(I18n::get(cx).language()),

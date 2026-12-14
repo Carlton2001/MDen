@@ -60,7 +60,6 @@ messages! {
     MdenSettings => "mden-settings",
     MarkdownCompletion => "markdown-completion",
     SpellCheck => "spell-check",
-    Dictionaries => "dictionaries",
     CodeMinimap => "code-minimap",
     AutoSave => "auto-save",
     Language => "language",

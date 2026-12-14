@@ -3,7 +3,6 @@ document-commands = Document
 mden-settings = Menu MDen
 markdown-completion = Complétion Markdown
 spell-check = Correction orthographique
-dictionaries = Dictionnaires
 code-minimap = Minimap du code
 auto-save = Enregistrement automatique
 language = Langue

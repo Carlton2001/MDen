@@ -1,6 +1,6 @@
 //! Underlines misspelt words in the source editor and offers corrections in its context menu.
 
-use std::{ops::Range, sync::Arc, time::Duration};
+use std::{ops::Range, time::Duration};
 
 use gpui::{AppContext, Context, TextRun, UnderlineStyle, px, rgb};
 
@@ -18,8 +18,6 @@ const DELAY: Duration = Duration::from_millis(300);
 #[derive(Default)]
 pub(super) struct Spelling {
     enabled: bool,
-    /// The codes of the languages chosen, or none for the language of the system.
-    languages: Arc<[String]>,
     /// The revision of the last check started.
     revision: Option<u64>,
     /// The revision `misspellings` describe.
@@ -80,7 +78,6 @@ impl Spelling {
     pub(super) fn reset(&mut self) {
         *self = Self {
             enabled: self.enabled,
-            languages: Arc::clone(&self.languages),
             ..Self::default()
         };
     }
@@ -100,16 +97,10 @@ impl Spelling {
 }
 
 impl SourceEditor {
-    pub(crate) fn configure_spelling(
-        &mut self,
-        enabled: bool,
-        languages: &[String],
-        cx: &mut Context<Self>,
-    ) {
-        if self.spelling.enabled != enabled || *self.spelling.languages != *languages {
+    pub(crate) fn configure_spelling(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.spelling.enabled != enabled {
             self.spelling = Spelling {
                 enabled,
-                languages: languages.into(),
                 ..Spelling::default()
             };
             cx.notify();
@@ -134,19 +125,14 @@ impl SourceEditor {
         };
         self.spelling.task = Some(cx.spawn(async move |editor, cx| {
             cx.background_executor().timer(delay).await;
-            let Ok(Some((prose, languages))) = editor.update(cx, |editor, _| {
-                (editor.document.revision() == revision).then(|| {
-                    (
-                        Prose::new(&editor.document),
-                        Arc::clone(&editor.spelling.languages),
-                    )
-                })
+            let Ok(Some(prose)) = editor.update(cx, |editor, _| {
+                (editor.document.revision() == revision).then(|| Prose::new(&editor.document))
             }) else {
                 return;
             };
             let misspellings = cx
                 .background_spawn(async move {
-                    Speller::system().map(|speller| speller.misspellings(&prose, &languages))
+                    Speller::system().map(|speller| speller.misspellings(&prose))
                 })
                 .await
                 .unwrap_or_default();
