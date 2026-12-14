@@ -23,6 +23,7 @@ tempfile = "3"
 toml.workspace = true
 unicode-segmentation.workspace = true
 unicode-width = "0.2"
+whatlang = "0.18"
 syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 
@@ -35,7 +36,14 @@ gpui_platform = { workspace = true, features = ["wayland"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
 futures-lite = "2.6"
+libloading = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 async-channel = "2.5"
-windows = { version = "0.62", features = ["Foundation", "UI_ViewManagement"] }
+windows = { version = "0.62", features = [
+    "Foundation",
+    "UI_ViewManagement",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_System_Com",
+] }

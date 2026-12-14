@@ -2452,6 +2452,8 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash 0.1.5",
 ]
 
@@ -3653,6 +3655,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "libloading",
  "mden-core",
  "mden-export",
  "percent-encoding",
@@ -3665,6 +3668,7 @@ dependencies = [
  "two-face 0.5.3+bat-0.27.0",
  "unicode-segmentation",
  "unicode-width",
+ "whatlang",
  "windows",
 ]
 
@@ -7907,6 +7911,15 @@ dependencies = [
  "raw-window-handle",
  "static_assertions",
  "web-sys",
+]
+
+[[package]]
+name = "whatlang"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5e8f38b596e2a359b755342473520a99421e43658548c79489ee221b728c107"
+dependencies = [
+ "hashbrown 0.15.5",
 ]
 
 [[package]]

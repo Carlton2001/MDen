@@ -12,6 +12,7 @@ mod reader;
 mod scroll;
 mod scrollbar;
 mod source;
+mod spell;
 mod syntax;
 mod table;
 mod theme;
