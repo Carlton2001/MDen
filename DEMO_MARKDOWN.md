@@ -4,10 +4,6 @@ lang: fr
 tags: [commonmark, gfm, mden]
 ---
 
-Vedo solo la strada grigia e il cielo azzurro.
-
-$$\sum_{i=1}^n X_i$$
-
 # Démonstration Markdown et GFM
 
 Ouvrez ce fichier dans MDen en vue scindée (`Ctrl+3`) pour comparer la source et le rendu. En mode Lecture (`Ctrl+1`), essayez les liens, les cases à cocher et les sections repliables. L’export HTML montre le traitement du HTML brut et l’export PDF permet de vérifier les sauts de page.
@@ -168,7 +164,7 @@ Une URL HTTPS (https://example.org/guide), une URL HTTP http://example.org, une 
 
 ### Filtrage des balises HTML
 
-Dans l’export HTML, le filtre `tagfilter` affiche les balises GFM interdites comme du texte. Par exemple, <textarea>champ de démonstration</textarea> et <xmp>exemple de texte</xmp> restent lisibles avec leurs chevronns.
+Dans l’export HTML, le filtre `tagfilter` affiche les balises GFM interdites comme du texte. Par exemple, <textarea>champ de démonstration</textarea> et <xmp>exemple de texte</xmp> restent lisibles avec leurs chevrons.
 
 ## Fonctions de MDen
 
@@ -204,6 +200,30 @@ Une note courte complète ce paragraphe[^exemple]. Une autre contient deux parag
 
 > [!CAUTION]
 > Enregistrez une copie si vous souhaitez conserver les cases d’origine.
+
+### Formules mathématiques
+
+Une formule s’écrit en LaTeX entre dollars au fil du texte, comme $E = mc^2$, $\alpha \leq \beta$ ou $\frac{1}{2}$, et entre doubles dollars pour être centrée sur sa propre ligne.
+
+$$\sum_{i=1}^{n} i = \frac{n(n+1)}{2}$$
+
+$$\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}$$
+
+$$A = \begin{pmatrix} a & b \\ c & d \end{pmatrix}, \qquad \det A = ad - bc$$
+
+$$\begin{aligned} f(x) &= (x + 1)^2 \\ &= x^2 + 2x + 1 \end{aligned}$$
+
+Un montant de 5 $ ou de 10 $ reste du texte, car un dollar suivi d’une espace n’ouvre pas de formule ; écrivez `\$` pour un dollar collé à un nombre, comme \$20. Une formule invalide, comme $\frac{1}$, s’affiche telle qu’elle est écrite.
+
+### Vérification orthographique
+
+En mode Source ou Édition visuelle, cette frase contient des fôtes volontaires qui doivent être soulignées. Un mot coupé par la mise en forme, comme pré*fé*rence, est vérifié tel qu’il s’affiche, tandis que le code `motinconnu` et la formule $x_{erreur}$ sont ignorés.
+
+Vedo solo la strada grigia e il cielo azzurro. La mattina presto il paese è ancora silenzioso e le fienstre restano chiuse fino a mezzogiorno.
+
+Le paragraphe précédent est en italien. Avec un dictionnaire italien, seul le mot « fienstre » est souligné ; sans dictionnaire italien, le paragraphe n’est pas vérifié. Le menu contextuel de l’éditeur permet aussi de choisir sa langue avec **Langue du paragraphe**.
+
+This short English sentence is checked with an English dictionary when one is installed.
 
 ### HTML pris en charge dans la vue Lecture
 
