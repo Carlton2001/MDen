@@ -1,10 +1,13 @@
 //! Context menus shared by the tab strip, the editors and the reader.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui::{
     Anchor, Anchored, App, ElementId, Pixels, Point, SharedString, Window, anchored, deferred, div,
-    prelude::*, px, rems, rgb,
+    prelude::*, px, relative, rems, rgb,
 };
 
 use crate::{dimensions::RULE_WIDTH, icons::Icon, theme::Palette};
@@ -30,11 +33,22 @@ type Command = Rc<dyn Fn(&mut Window, &mut App)>;
 thread_local! {
     /// Whether the frame being drawn shows a context menu.
     static OPEN: Cell<bool> = const { Cell::new(false) };
+    /// The item whose submenu is open.
+    static SUBMENU: RefCell<Option<ElementId>> = const { RefCell::new(None) };
+    /// Whether the pointer is over the open submenu, which is outside its menu.
+    static IN_SUBMENU: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Forgets the menus of the previous frame. The window root calls it before rendering.
 pub(crate) fn begin_frame() {
-    OPEN.set(false);
+    if !OPEN.replace(false) {
+        close_submenu();
+    }
+}
+
+fn close_submenu() {
+    SUBMENU.take();
+    IN_SUBMENU.set(false);
 }
 
 /// Whether a context menu is shown, in which case tooltips stay hidden.
@@ -49,7 +63,10 @@ pub(crate) struct MenuItem {
     shortcut: Option<SharedString>,
     available: bool,
     separated: bool,
+    checked: bool,
     run: Command,
+    /// The items shown beside this one while it is hovered, instead of a command.
+    submenu: Vec<MenuItem>,
 }
 
 impl MenuItem {
@@ -66,8 +83,28 @@ impl MenuItem {
             shortcut: None,
             available: true,
             separated: false,
+            checked: false,
             run: Rc::new(run),
+            submenu: Vec::new(),
         }
+    }
+
+    /// An item that opens `items` beside the menu when hovered or clicked.
+    pub fn submenu(
+        id: impl Into<ElementId>,
+        icon: Icon,
+        label: SharedString,
+        items: Vec<MenuItem>,
+    ) -> Self {
+        let mut item = Self::new(id, icon, label, |_, _| {});
+        item.submenu = items;
+        item
+    }
+
+    /// Marks the current choice among the items of a group.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
     }
 
     pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
@@ -94,6 +131,12 @@ fn visible(items: Vec<MenuItem>) -> Vec<MenuItem> {
     let mut separated = false;
     for mut item in items {
         separated |= item.separated;
+        if !item.submenu.is_empty() {
+            item.submenu = self::visible(std::mem::take(&mut item.submenu));
+            if item.submenu.is_empty() {
+                continue;
+            }
+        }
         if !item.available {
             continue;
         }
@@ -161,64 +204,144 @@ fn menu(
     OPEN.set(true);
     let dismiss: Command = Rc::new(dismiss);
     let outside = dismiss.clone();
-    Some(deferred(
-        anchored.child(
+    Some(deferred(anchored.child(
+        panel(id, items, theme, dismiss).on_mouse_down_out(move |_, window, cx| {
+            if !IN_SUBMENU.get() {
+                close_submenu();
+                outside(window, cx);
+            }
+        }),
+    )))
+}
+
+fn panel(
+    id: impl Into<ElementId>,
+    items: Vec<MenuItem>,
+    theme: Palette,
+    dismiss: Command,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(gpui::Role::Menu)
+        .occlude()
+        // Grows with longer labels instead of squeezing the shortcuts.
+        .min_w(rems(13.))
+        .p_1()
+        .rounded_lg()
+        .border(RULE_WIDTH)
+        .border_color(rgb(theme.border))
+        .bg(rgb(theme.surface))
+        .shadow_md()
+        .children(
+            items
+                .into_iter()
+                .map(move |item| row(item, theme, dismiss.clone())),
+        )
+}
+
+fn row(item: MenuItem, theme: Palette, dismiss: Command) -> impl IntoElement {
+    let run = item.run;
+    let id = item.id;
+    let has_submenu = !item.submenu.is_empty();
+    let open = has_submenu && SUBMENU.with_borrow(|open| open.as_ref() == Some(&id));
+    let hovered = id.clone();
+    let clicked = id.clone();
+    let submenu_dismiss = dismiss.clone();
+    #[cfg(test)]
+    let placed = id.to_string();
+    let row = div()
+        .id(id)
+        .role(gpui::Role::MenuItem)
+        .relative()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .text_sm()
+        .text_color(rgb(theme.foreground))
+        .hover(move |row| row.bg(rgb(theme.raised)))
+        .when(open, |row| row.bg(rgb(theme.raised)))
+        .child(item.icon.sized(theme.muted, rems(1.)))
+        .child(div().flex_1().whitespace_nowrap().child(item.label))
+        .children(item.shortcut.map(|shortcut| {
             div()
-                .id(id)
-                .role(gpui::Role::Menu)
-                .occlude()
-                // Grows with longer labels instead of squeezing the shortcuts.
-                .min_w(rems(13.))
-                .p_1()
-                .rounded_lg()
-                .border(RULE_WIDTH)
+                .flex_shrink_0()
+                .ml(rems(1.5))
+                .whitespace_nowrap()
+                .text_xs()
+                .text_color(rgb(theme.muted))
+                .child(shortcut)
+        }))
+        .when(item.checked, |row| {
+            row.child(Icon::Check.sized(theme.accent, rems(0.875)))
+        })
+        .when(has_submenu, |row| {
+            row.child(Icon::ChevronRight.sized(theme.muted, rems(0.875)))
+        })
+        // Hovering an item opens its submenu and closes any other.
+        .on_hover(move |&entered, window, _| {
+            if entered {
+                let next = has_submenu.then(|| hovered.clone());
+                let changed = SUBMENU.with_borrow_mut(|open| {
+                    let changed = *open != next;
+                    *open = next;
+                    changed
+                });
+                if changed {
+                    window.refresh();
+                }
+            }
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            if has_submenu {
+                SUBMENU.set(Some(clicked.clone()));
+                window.refresh();
+            } else {
+                close_submenu();
+                run(window, cx);
+                dismiss(window, cx);
+            }
+        })
+        .when(open, |row| {
+            row.child(
+                div()
+                    .absolute()
+                    .top(-rems(0.3125))
+                    .left(relative(1.))
+                    .child(
+                        deferred(
+                            anchored().snap_to_window_with_margin(px(4.)).child(
+                                panel("submenu", item.submenu, theme, submenu_dismiss)
+                                    .ml(rems(0.25))
+                                    .on_hover(|&inside, _, _| IN_SUBMENU.set(inside)),
+                            ),
+                        )
+                        .with_priority(1),
+                    ),
+            )
+        });
+    // Where the item was drawn, for tests.
+    #[cfg(test)]
+    let row = row.child(
+        gpui::canvas(
+            move |bounds, _, _| probe::place(&placed, bounds),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    );
+    div()
+        .when(item.separated, |group| {
+            group
+                .mt_1()
+                .pt_1()
+                .border_t(RULE_WIDTH)
                 .border_color(rgb(theme.border))
-                .bg(rgb(theme.surface))
-                .shadow_md()
-                .on_mouse_down_out(move |_, window, cx| outside(window, cx))
-                .children(items.into_iter().map(move |item| {
-                    let dismiss = dismiss.clone();
-                    let run = item.run;
-                    let row = div()
-                        .id(item.id)
-                        .role(gpui::Role::MenuItem)
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .text_sm()
-                        .text_color(rgb(theme.foreground))
-                        .hover(move |row| row.bg(rgb(theme.raised)))
-                        .child(item.icon.sized(theme.muted, rems(1.)))
-                        .child(div().flex_1().whitespace_nowrap().child(item.label))
-                        .children(item.shortcut.map(|shortcut| {
-                            div()
-                                .flex_shrink_0()
-                                .ml(rems(1.5))
-                                .whitespace_nowrap()
-                                .text_xs()
-                                .text_color(rgb(theme.muted))
-                                .child(shortcut)
-                        }))
-                        .on_click(move |_, window, cx| {
-                            run(window, cx);
-                            dismiss(window, cx);
-                            cx.stop_propagation();
-                        });
-                    div()
-                        .when(item.separated, |group| {
-                            group
-                                .mt_1()
-                                .pt_1()
-                                .border_t(RULE_WIDTH)
-                                .border_color(rgb(theme.border))
-                        })
-                        .child(row)
-                })),
-        ),
-    ))
+        })
+        .child(row)
 }
 
 /// The commands of the last menu rendered, for tests.
@@ -226,13 +349,37 @@ fn menu(
 pub(crate) mod probe {
     use std::cell::RefCell;
 
+    use gpui::{Bounds, Pixels};
+
     thread_local! {
         static SHOWN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static PLACED: RefCell<Vec<(String, Bounds<Pixels>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn place(id: &str, bounds: Bounds<Pixels>) {
+        PLACED.with_borrow_mut(|placed| {
+            placed.retain(|(placed, _)| placed != id);
+            placed.push((id.to_owned(), bounds));
+        });
+    }
+
+    /// Where the item `id` was last drawn.
+    pub fn bounds(id: &str) -> Option<Bounds<Pixels>> {
+        PLACED.with_borrow(|placed| {
+            placed
+                .iter()
+                .find(|(placed, _)| placed == id)
+                .map(|&(_, bounds)| bounds)
+        })
     }
 
     pub(super) fn record(items: &[super::MenuItem]) {
         SHOWN.with_borrow_mut(|shown| {
-            *shown = items.iter().map(|item| item.id.to_string()).collect();
+            *shown = items
+                .iter()
+                .flat_map(|item| std::iter::once(item).chain(&item.submenu))
+                .map(|item| item.id.to_string())
+                .collect();
         });
     }
 
@@ -267,6 +414,44 @@ mod tests {
                 (SharedString::from("paste"), false),
                 (SharedString::from("select-all"), true)
             ]
+        );
+    }
+
+    #[test]
+    fn hides_submenus_without_commands() {
+        let item = |id: &'static str, available: bool| {
+            MenuItem::new(id, Icon::Languages, id.into(), |_, _| {}).available(available)
+        };
+        let shown: Vec<_> = visible(vec![
+            MenuItem::submenu(
+                "empty",
+                Icon::Languages,
+                "empty".into(),
+                vec![item("a", false)],
+            ),
+            MenuItem::submenu(
+                "languages",
+                Icon::Languages,
+                "languages".into(),
+                vec![item("b", false), item("c", true)],
+            ),
+        ])
+        .into_iter()
+        .map(|item| {
+            let children: Vec<_> = item
+                .submenu
+                .iter()
+                .map(|child| child.label.clone())
+                .collect();
+            (item.label, children)
+        })
+        .collect();
+        assert_eq!(
+            shown,
+            [(
+                SharedString::from("languages"),
+                vec![SharedString::from("c")]
+            )]
         );
     }
 }

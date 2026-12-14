@@ -130,6 +130,7 @@ lucide_icons! {
     Trash => "trash",
     Undo => "undo-2",
     Underline => "underline",
+    WandSparkles => "wand-sparkles",
     X => "x",
 }
 

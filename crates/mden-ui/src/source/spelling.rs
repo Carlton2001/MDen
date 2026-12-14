@@ -2,11 +2,11 @@
 
 use std::{ops::Range, sync::Arc, time::Duration};
 
-use gpui::{AppContext, Context, TextRun, UnderlineStyle, px, rgb};
+use gpui::{AppContext, Context, ElementId, SharedString, TextRun, UnderlineStyle, px, rgb};
 
 use super::SourceEditor;
 use crate::{
-    i18n::{FluentArgs, I18n, Message},
+    i18n::{I18n, Message},
     icons::Icon,
     menu::MenuItem,
     spell::{self, Misspelling, Prose, Speller},
@@ -377,7 +377,8 @@ impl SourceEditor {
         });
     }
 
-    /// Commands that check the block under the menu in another language, or detect it again.
+    /// A submenu that checks the block under the menu in a language of the system, or detects
+    /// its language again.
     pub(super) fn language_items(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let Some(paragraph) = self
             .spelling
@@ -392,60 +393,61 @@ impl SourceEditor {
         };
         let i18n = I18n::get(cx);
         let owner = cx.weak_entity();
-        let mut items: Vec<MenuItem> = speller
-            .languages()
-            .into_iter()
-            .filter(|&(dictionary, _)| Some(dictionary) != paragraph.dictionary)
-            .enumerate()
-            .map(|(index, (dictionary, name))| {
-                let owner = owner.clone();
-                let range = paragraph.range.clone();
-                let revision = paragraph.revision;
-                let args = FluentArgs::from_iter([("language", name)]);
-                let item = MenuItem::new(
-                    ("spelling-language", index),
-                    Icon::Languages,
-                    i18n.format(Message::CheckParagraphIn, Some(&args)),
-                    move |_, cx| {
-                        let _ = owner.update(cx, |editor, cx| {
-                            editor.choose_paragraph_language(
-                                revision,
-                                range.clone(),
-                                Some(dictionary),
-                                cx,
-                            );
-                        });
-                    },
-                );
-                if index == 0 { item.separated() } else { item }
-            })
-            .collect();
-        if paragraph.chosen {
+        let languages = speller.languages();
+        let choose = |id: ElementId, icon: Icon, label: SharedString, dictionary: Option<usize>| {
             let owner = owner.clone();
             let range = paragraph.range.clone();
             let revision = paragraph.revision;
-            let item = MenuItem::new(
-                "spelling-detect-language",
-                Icon::Languages,
-                i18n.text(Message::DetectParagraphLanguage),
-                move |_, cx| {
-                    let _ = owner.update(cx, |editor, cx| {
-                        editor.choose_paragraph_language(revision, range.clone(), None, cx);
-                    });
-                },
-            );
-            items.push(if items.is_empty() {
-                item.separated()
-            } else {
-                item
-            });
-        }
-        items
+            MenuItem::new(id, icon, label, move |_, cx| {
+                let _ = owner.update(cx, |editor, cx| {
+                    editor.choose_paragraph_language(revision, range.clone(), dictionary, cx);
+                });
+            })
+            .checked(match dictionary {
+                None => !paragraph.chosen,
+                Some(dictionary) => paragraph.chosen && Some(dictionary) == paragraph.dictionary,
+            })
+        };
+        let mut items = vec![choose(
+            "spelling-automatic-language".into(),
+            Icon::WandSparkles,
+            i18n.text(Message::AutomaticLanguage),
+            None,
+        )];
+        items.extend(
+            languages
+                .iter()
+                .enumerate()
+                .map(|(index, &(dictionary, name))| {
+                    let item = choose(
+                        ("spelling-language", index).into(),
+                        Icon::Languages,
+                        name.into(),
+                        Some(dictionary),
+                    );
+                    if index == 0 { item.separated() } else { item }
+                }),
+        );
+        let current = languages
+            .iter()
+            .find(|&&(dictionary, _)| Some(dictionary) == paragraph.dictionary)
+            .map(|&(_, name)| SharedString::from(name));
+        let menu = MenuItem::submenu(
+            "spelling-paragraph-language",
+            Icon::Languages,
+            i18n.text(Message::ParagraphLanguage),
+            items,
+        )
+        .separated();
+        vec![match current {
+            Some(current) => menu.shortcut(current),
+            None => menu,
+        }]
     }
 
     /// Checks the block of `range` with `dictionary` until MDen exits, or detects its language
     /// again when `dictionary` is `None`.
-    pub(crate) fn choose_paragraph_language(
+    fn choose_paragraph_language(
         &mut self,
         revision: u64,
         range: Range<usize>,

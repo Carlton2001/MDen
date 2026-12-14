@@ -5317,38 +5317,73 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                             })
                             .unwrap_or_else(|error| Err(error.to_string()));
                     }
-                    // Checking the paragraph in English underlines its French words, until its
-                    // language is detected again.
+                    // Choosing English from the submenu underlines the French words of the
+                    // paragraph, until automatic detection is chosen again.
                     let english = crate::spell::Speller::system().and_then(|speller| {
                         speller
                             .languages()
                             .into_iter()
-                            .find(|&(_, name)| name == "English")
-                            .map(|(dictionary, _)| dictionary)
+                            .position(|(_, name)| name == "English")
                     });
-                    let paragraph = 0..MARKDOWN.find("\n\n").unwrap_or_default();
-                    for dictionary in [english, None] {
-                        if result.is_err() || english.is_none() {
+                    let steps = english.map(|index| {
+                        [
+                            (format!("spelling-language-{index}"), true),
+                            ("spelling-automatic-language".to_owned(), false),
+                        ]
+                    });
+                    for (choice, english) in steps.into_iter().flatten() {
+                        if result.is_err() {
                             break;
                         }
-                        editor.update(cx, |editor, cx| {
-                            let revision = editor.document().revision();
-                            editor.choose_paragraph_language(
-                                revision,
-                                paragraph.clone(),
-                                dictionary,
-                                cx,
-                            );
+                        let executor = cx.background_executor().clone();
+                        let pause = || executor.timer(std::time::Duration::from_millis(50));
+                        result = cx
+                            .update_window(handle.into(), |_, window, cx| {
+                                let target = editor
+                                    .read(cx)
+                                    .point_for_byte(word + 2)
+                                    .ok_or("the source did not paint")?;
+                                click_at(target, MouseButton::Right, window, cx);
+                                Ok(())
+                            })
+                            .unwrap_or_else(|error| Err(error.to_string()));
+                        pause().await;
+                        result = result.and_then(|()| {
+                            cx.update_window(handle.into(), |_, window, cx| {
+                                let parent =
+                                    crate::menu::probe::bounds("spelling-paragraph-language")
+                                        .ok_or("the menu offered no paragraph language")?;
+                                window.dispatch_event(
+                                    PlatformInput::MouseMove(MouseMoveEvent {
+                                        position: parent.center(),
+                                        ..Default::default()
+                                    }),
+                                    cx,
+                                );
+                                Ok(())
+                            })
+                            .unwrap_or_else(|error| Err(error.to_string()))
                         });
-                        result = Err(format!("the paragraph was not checked in {dictionary:?}"));
+                        pause().await;
+                        result = result.and_then(|()| {
+                            cx.update_window(handle.into(), |_, window, cx| {
+                                let item = crate::menu::probe::bounds(&choice)
+                                    .ok_or(format!("hovering did not open {choice}"))?;
+                                click_at(item.center(), MouseButton::Left, window, cx);
+                                Ok(())
+                            })
+                            .unwrap_or_else(|error| Err(error.to_string()))
+                        });
+                        if result.is_err() {
+                            break;
+                        }
+                        result = Err(format!("choosing {choice} did not check the paragraph"));
                         for _ in 0..100 {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_millis(20))
-                                .await;
+                            pause().await;
                             let count = editor
                                 .read_with(cx, |editor, _| editor.misspelt_ranges())
                                 .map(|ranges| ranges.len());
-                            if count.is_some_and(|count| (count > 5) == dictionary.is_some()) {
+                            if count.is_some_and(|count| (count > 5) == english) {
                                 result = Ok(());
                                 break;
                             }
