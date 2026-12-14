@@ -74,6 +74,7 @@ lucide_icons! {
     ChevronLeft => "chevron-left",
     ChevronRight => "chevron-right",
     ChevronUp => "chevron-up",
+    ClipboardPaste => "clipboard-paste",
     Check => "check",
     Code => "code",
     CodeXml => "code-xml",
@@ -106,11 +107,16 @@ lucide_icons! {
     Pilcrow => "pilcrow",
     Plus => "plus",
     Quote => "quote",
+    Redo => "redo-2",
     Save => "save",
+    SaveAll => "save-all",
     Scissors => "scissors",
     Square => "square",
+    SquareDashedText => "square-dashed-text",
     SquareCode => "square-code",
     Strikethrough => "strikethrough",
+    Trash => "trash",
+    Undo => "undo-2",
     X => "x",
 }
 
@@ -390,9 +396,11 @@ impl Render for IconTooltip {
                         .child(description),
                 )
             });
+        // A context menu hides tooltips, which would otherwise cover it.
         let target = self
             .anchor
             .get()
+            .filter(|_| !crate::menu::is_open())
             .map(|anchor| anchor.get())
             .filter(|bounds| {
                 self.label
@@ -516,6 +524,32 @@ pub(crate) mod tests {
         Err(format!(
             "no tooltip was painted for the control at {position:?}"
         ))
+    }
+
+    /// Fails if a tooltip is painted for the control at `position` within `duration`.
+    pub(crate) async fn expect_no_tooltip(
+        position: Point<Pixels>,
+        duration: Duration,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + duration;
+        while Instant::now() < deadline {
+            let painted = cx
+                .update(|window, cx| {
+                    move_pointer(position, window, cx);
+                    TOOLTIP_BOUNDS.set(None);
+                    window.draw(cx).clear(cx);
+                    TOOLTIP_BOUNDS.take().is_some()
+                })
+                .map_err(|error| error.to_string())?;
+            if painted {
+                return Err(format!("a tooltip was painted at {position:?}"));
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+        Ok(())
     }
 
     #[test]

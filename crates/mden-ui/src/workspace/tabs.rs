@@ -596,15 +596,25 @@ impl Workspace {
             }
         };
         let owner = cx.weak_entity();
-        Some(menu::context_menu(
+        menu::context_menu(
             "tab-context-menu",
             menu.position,
             vec![
-                MenuItem::new("save-document", i18n.text(Message::Save), save(false))
-                    .shortcut("Ctrl+S")
-                    .enabled(can_save),
-                MenuItem::new("save-document-as", i18n.text(Message::SaveAs), save(true))
-                    .shortcut("Ctrl+Shift+S"),
+                MenuItem::new(
+                    "save-document",
+                    Icon::Save,
+                    i18n.text(Message::Save),
+                    save(false),
+                )
+                .shortcut("Ctrl+S")
+                .available(can_save),
+                MenuItem::new(
+                    "save-document-as",
+                    Icon::SaveAll,
+                    i18n.text(Message::SaveAs),
+                    save(true),
+                )
+                .shortcut("Ctrl+Shift+S"),
             ],
             self.palette(),
             move |_, cx| {
@@ -614,7 +624,7 @@ impl Workspace {
                     }
                 });
             },
-        ))
+        )
     }
 
     fn tab_drag_scroll(&self, drag: TabDrag, cx: &Context<Self>) -> impl IntoElement {

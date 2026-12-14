@@ -1480,6 +1480,7 @@ fn notice_button(id: &'static str, label: SharedString, theme: Palette) -> State
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::menu::begin_frame();
         self.update_notice(cx);
         if !self.dialog_open && !self.notices.is_empty() {
             cx.defer_in(window, Self::show_pending_notice);

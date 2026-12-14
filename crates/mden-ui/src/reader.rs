@@ -287,10 +287,9 @@ pub(crate) fn reader_menu(editor: &Entity<SourceEditor>, cx: &App) -> Option<Any
         return None;
     };
     let i18n = I18n::get(cx);
-    let selected = source
-        .reader_selection
-        .range(source.reader_revision())
-        .is_some();
+    let revision = source.reader_revision();
+    let selected = source.reader_selection.range(revision).is_some();
+    let empty = source.document().rope().len_bytes() == 0;
     let copy = |markdown: bool| {
         let editor = editor.clone();
         move |_: &mut Window, cx: &mut App| {
@@ -298,45 +297,49 @@ pub(crate) fn reader_menu(editor: &Entity<SourceEditor>, cx: &App) -> Option<Any
         }
     };
     let mut items = vec![
-        MenuItem::new("copy", i18n.text(Message::Copy), copy(false))
+        MenuItem::new("copy", Icon::Copy, i18n.text(Message::Copy), copy(false))
             .shortcut("Ctrl+C")
-            .enabled(selected),
+            .available(selected),
         MenuItem::new(
             "copy-as-markdown",
+            Icon::CodeXml,
             i18n.text(Message::CopyAsMarkdown),
             copy(true),
         )
         .shortcut("Ctrl+Shift+C")
-        .enabled(selected),
+        .available(selected),
     ];
     if let Some(link) = link.clone() {
         items.push(MenuItem::new(
             "copy-link-address",
+            Icon::Link,
             i18n.text(Message::CopyLinkAddress),
             move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.to_string())),
         ));
     }
     let all = editor.clone();
     items.push(
-        MenuItem::new("select-all", i18n.text(Message::SelectAll), move |_, cx| {
-            select_all(&all, cx)
-        })
+        MenuItem::new(
+            "select-all",
+            Icon::SquareDashedText,
+            i18n.text(Message::SelectAll),
+            move |_, cx| select_all(&all, cx),
+        )
         .shortcut("Ctrl+A")
+        .available(!empty && !source.reader_selection.selects_all(revision))
         .separated(),
     );
     let dismiss = editor.clone();
-    Some(
-        menu::context_menu(
-            "reader-context-menu",
-            menu.position,
-            items,
-            source.theme(),
-            move |_, cx| {
-                dismiss.update(cx, |source, cx| source.close_context_menu(cx));
-            },
-        )
-        .into_any_element(),
+    menu::context_menu(
+        "reader-context-menu",
+        menu.position,
+        items,
+        source.theme(),
+        move |_, cx| {
+            dismiss.update(cx, |source, cx| source.close_context_menu(cx));
+        },
     )
+    .map(IntoElement::into_any_element)
 }
 
 /// Marks a block row that changed in the last reload.
@@ -476,7 +479,7 @@ pub(crate) fn preview(
                     secondary.update(cx, |source, cx| {
                         if source.document().revision() == revision {
                             source.activate_at(start, window, cx);
-                            source.open_context_menu(event.position, MenuKind::Editor, cx);
+                            source.open_editor_menu(event.position, cx);
                         }
                     });
                 })
@@ -1530,7 +1533,7 @@ impl Inline {
                 interaction.editor.update(cx, |source, cx| {
                     if source.document().revision() == interaction.revision {
                         source.activate_at(target.source_byte(Some(index)), window, cx);
-                        source.open_context_menu(event.position, MenuKind::Editor, cx);
+                        source.open_editor_menu(event.position, cx);
                     }
                 });
                 cx.stop_propagation();

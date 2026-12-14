@@ -15,6 +15,7 @@ mod source;
 mod syntax;
 mod table;
 mod theme;
+mod words;
 mod workspace;
 
 pub use dimensions::{default_window_size, minimum_window_size};

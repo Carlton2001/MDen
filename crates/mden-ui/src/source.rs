@@ -25,6 +25,7 @@ use crate::{
 mod completion;
 mod context;
 pub(crate) mod markdown;
+mod navigation;
 mod wrap;
 use markdown::{Inline, Markdown};
 use wrap::WrapMap;
@@ -69,7 +70,7 @@ pub(crate) struct SourceEditor {
     wraps: WrapMap,
     reveal_source_caret: bool,
     caret_at_wrap_end: bool,
-    selecting: bool,
+    selecting: Option<navigation::Drag>,
     layout: Option<EditorLayout>,
     query: bool,
     live: Option<LivePreview>,
@@ -131,7 +132,7 @@ impl SourceEditor {
             wraps: WrapMap::default(),
             reveal_source_caret: false,
             caret_at_wrap_end: false,
-            selecting: false,
+            selecting: None,
             layout: None,
             query: false,
             live: None,
@@ -742,6 +743,23 @@ impl SourceEditor {
             match key.key.as_str() {
                 "space" if !self.query && self.completion.enabled() => self.refresh_completion(cx),
                 "a" => self.select_all(window, cx),
+                "left" | "right" => {
+                    let target = self.word_boundary(self.caret, key.key == "right");
+                    self.choose(target, extend, window, cx);
+                }
+                "home" => self.choose(0, extend, window, cx),
+                "end" => self.choose(self.document.rope().len_bytes(), extend, window, cx),
+                "backspace" | "delete" => {
+                    let range = if !selected.is_empty() {
+                        selected
+                    } else if key.key == "delete" {
+                        self.caret..self.word_boundary(self.caret, true)
+                    } else {
+                        self.word_boundary(self.caret, false)..self.caret
+                    };
+                    self.replace(range, "", window, cx);
+                    self.refresh_completion(cx);
+                }
                 "b" | "i" | "e" | "k" if !self.query && !selected.is_empty() => {
                     let action = match key.key.as_str() {
                         "b" => Markdown::Inline(Inline::Bold),
@@ -769,7 +787,7 @@ impl SourceEditor {
                     };
                     self.choose(next, extend, window, cx);
                 }
-                "up" | "down" | "home" | "end" => {
+                "up" | "down" | "home" | "end" | "pageup" | "pagedown" => {
                     if matches!(key.key.as_str(), "up" | "down")
                         && let Some((byte, wrap_end)) =
                             self.move_vertically(key.key == "down", window)
@@ -781,9 +799,15 @@ impl SourceEditor {
                     }
                     let rope = self.document.rope();
                     let (row, column) = self.position();
+                    let line_height = LINE_HEIGHT.to_pixels(self.source_rem_size);
+                    let page = ((self.source_height / line_height) as usize)
+                        .saturating_sub(1)
+                        .max(1);
                     let target = match key.key.as_str() {
                         "up" => row.saturating_sub(1),
                         "down" => (row + 1).min(rope.len_lines() - 1),
+                        "pageup" => row.saturating_sub(page),
+                        "pagedown" => (row + page).min(rope.len_lines() - 1),
                         _ => row,
                     };
                     let line = rope.line(target).to_string();
@@ -830,7 +854,7 @@ impl SourceEditor {
                     }
                     self.layout = None;
                     self.marked = None;
-                    self.selecting = false;
+                    self.selecting = None;
                     window.notify_text_input_changed(&self.focus);
                     cx.notify();
                 }
@@ -1403,9 +1427,6 @@ impl Render for SourceEditor {
 impl SourceEditor {
     pub fn surface(entity: gpui::Entity<Self>, accept_file_drop: bool) -> impl IntoElement {
         let down = entity.clone();
-        let move_mouse = entity.clone();
-        let up = entity.clone();
-        let up_out = entity.clone();
         let secondary = entity.clone();
         let scroll = entity.clone();
         let drop = entity.clone();
@@ -1419,11 +1440,13 @@ impl SourceEditor {
                 MouseButton::Left,
                 move |event: &gpui::MouseDownEvent, window, cx| {
                     down.update(cx, |this, cx| {
-                        window.focus(&this.focus, cx);
-                        this.selecting = true;
-                        if let Some((byte, wrap_end)) = this.byte_at(event.position) {
-                            this.choose_position(byte, wrap_end, event.modifiers.shift, window, cx);
-                        }
+                        this.press(
+                            event.position,
+                            event.click_count,
+                            event.modifiers.shift,
+                            window,
+                            cx,
+                        )
                     });
                 },
             )
@@ -1436,21 +1459,6 @@ impl SourceEditor {
                     cx.stop_propagation();
                 },
             )
-            .on_mouse_move(move |event: &gpui::MouseMoveEvent, window, cx| {
-                move_mouse.update(cx, |this, cx| {
-                    if this.selecting
-                        && let Some((byte, wrap_end)) = this.byte_at(event.position)
-                    {
-                        this.choose_position(byte, wrap_end, true, window, cx);
-                    }
-                });
-            })
-            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                up.update(cx, |this, _| this.selecting = false);
-            })
-            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                up_out.update(cx, |this, _| this.selecting = false);
-            })
             .on_scroll(move |event: &gpui::ScrollEvent, _, cx| {
                 scroll.update(cx, |this, cx| {
                     if this.query || this.live.is_some() {
@@ -1477,6 +1485,7 @@ impl SourceEditor {
                         entity.update(cx, |editor, _| editor.layout(bounds, window))
                     },
                     move |bounds, layout, window, cx| {
+                        follow_drag(painter.clone(), bounds, window);
                         painter.update(cx, |editor, cx| {
                             editor.paint(&layout, window, cx);
                             editor.position_completion(&layout, cx);
@@ -1644,4 +1653,48 @@ impl EntityInputHandler for SourceEditor {
         let (byte, _) = self.byte_at(point)?;
         Some(self.to_utf16(byte..byte).start)
     }
+}
+
+/// Follows a drag selection anywhere in the window, scrolling when the pointer leaves `bounds`.
+fn follow_drag(entity: gpui::Entity<SourceEditor>, bounds: Bounds<Pixels>, window: &mut Window) {
+    let dragged = entity.clone();
+    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+        if phase != gpui::DispatchPhase::Bubble {
+            return;
+        }
+        dragged.update(cx, |this, cx| {
+            if this.selecting.is_none() {
+                return;
+            }
+            if !event.dragging() {
+                this.selecting = None;
+                return;
+            }
+            let viewport = this
+                .live
+                .as_ref()
+                .map_or(bounds, |live| live.list.viewport_bounds());
+            let y = event.position.y;
+            let distance = if y < viewport.top() {
+                y - viewport.top()
+            } else if y > viewport.bottom() {
+                y - viewport.bottom()
+            } else {
+                Pixels::ZERO
+            };
+            if distance != Pixels::ZERO {
+                if let Some(live) = &this.live {
+                    live.list.scroll_by(distance);
+                } else if !this.query {
+                    this.scroll_source(this.scrollbar_position().1 + distance, cx);
+                }
+            }
+            this.drag_to(event.position, window, cx);
+        });
+    });
+    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+        if phase == gpui::DispatchPhase::Bubble && event.button == MouseButton::Left {
+            entity.update(cx, |this, _| this.selecting = None);
+        }
+    });
 }

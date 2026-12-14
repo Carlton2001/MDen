@@ -1,6 +1,6 @@
 //! Clipboard commands and the context menu of the source editor.
 
-use gpui::{AnyElement, ClipboardItem, Context, Pixels, Point, Window, prelude::*};
+use gpui::{AnyElement, ClipboardEntry, ClipboardItem, Context, Pixels, Point, Window, prelude::*};
 
 use super::{
     SourceEditor,
@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     i18n::{I18n, Message},
+    icons::Icon,
     menu::{self, ContextMenu, MenuItem, MenuKind},
 };
 
@@ -72,6 +73,18 @@ impl SourceEditor {
         self.choose(self.document.rope().len_bytes(), true, window, cx);
     }
 
+    /// Opens the editor menu, noting whether the clipboard holds something to paste.
+    pub(crate) fn open_editor_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let paste = cx.read_from_clipboard().is_some_and(|item| {
+            item.entries().iter().any(|entry| match entry {
+                ClipboardEntry::String(text) => !text.text().is_empty(),
+                ClipboardEntry::Image(_) => !self.query && self.document.path().is_some(),
+                _ => false,
+            })
+        });
+        self.open_context_menu(position, MenuKind::Editor { paste }, cx);
+    }
+
     /// Opens the menu, moving the caret under the pointer unless it points into the selection.
     pub(super) fn secondary_click(
         &mut self,
@@ -80,85 +93,115 @@ impl SourceEditor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        self.selecting = false;
+        self.selecting = None;
         if let Some((byte, wrap_end)) = self.byte_at(position) {
             let selected = self.selection();
             if selected.is_empty() || !(selected.start..=selected.end).contains(&byte) {
                 self.choose_position(byte, wrap_end, false, window, cx);
             }
         }
-        self.open_context_menu(position, MenuKind::Editor, cx);
+        self.open_editor_menu(position, cx);
     }
 
     pub(super) fn editor_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self
-            .context_menu
-            .as_ref()
-            .filter(|menu| menu.kind == MenuKind::Editor)?;
+        let menu = self.context_menu.as_ref()?;
+        let MenuKind::Editor { paste } = menu.kind else {
+            return None;
+        };
         let i18n = I18n::get(cx);
-        let selected = !self.selection().is_empty();
+        let selection = self.selection();
+        let selected = !selection.is_empty();
+        let length = self.document.rope().len_bytes();
         let owner = cx.weak_entity();
-        let item = |id: &'static str, label: Message, command: Command| {
+        let item = |id: &'static str, icon: Icon, label: Message, command: Command| {
             let owner = owner.clone();
-            MenuItem::new(id, i18n.text(label), move |window, cx| {
+            MenuItem::new(id, icon, i18n.text(label), move |window, cx| {
                 let _ = owner.update(cx, |editor, cx| command(editor, window, cx));
             })
         };
         let mut items = vec![
-            item("undo", Message::Undo, |editor, window, cx| {
+            item("undo", Icon::Undo, Message::Undo, |editor, window, cx| {
                 editor.step_history(false, window, cx)
             })
             .shortcut("Ctrl+Z")
-            .enabled(self.document.can_undo()),
-            item("redo", Message::Redo, |editor, window, cx| {
+            .available(self.document.can_undo()),
+            item("redo", Icon::Redo, Message::Redo, |editor, window, cx| {
                 editor.step_history(true, window, cx)
             })
             .shortcut("Ctrl+Y")
-            .enabled(self.document.can_redo()),
-            item("cut", Message::Cut, |editor, window, cx| {
+            .available(self.document.can_redo()),
+            item("cut", Icon::Scissors, Message::Cut, |editor, window, cx| {
                 editor.copy_selection(true, window, cx)
             })
             .shortcut("Ctrl+X")
-            .enabled(selected)
+            .available(selected)
             .separated(),
-            item("copy", Message::Copy, |editor, window, cx| {
+            item("copy", Icon::Copy, Message::Copy, |editor, window, cx| {
                 editor.copy_selection(false, window, cx)
             })
             .shortcut("Ctrl+C")
-            .enabled(selected),
-            item("paste", Message::Paste, |editor, window, cx| {
-                editor.paste(window, cx)
-            })
-            .shortcut("Ctrl+V"),
-            item("delete", Message::Delete, Self::delete_selection)
-                .shortcut(i18n.text(Message::DeleteKey))
-                .enabled(selected),
+            .available(selected),
+            item(
+                "paste",
+                Icon::ClipboardPaste,
+                Message::Paste,
+                |editor, window, cx| editor.paste(window, cx),
+            )
+            .shortcut("Ctrl+V")
+            .available(paste),
+            item(
+                "delete",
+                Icon::Trash,
+                Message::Delete,
+                Self::delete_selection,
+            )
+            .shortcut(i18n.text(Message::DeleteKey))
+            .available(selected),
         ];
         if !self.query {
-            let format: [(&'static str, Message, &'static str, Command); 4] = [
-                ("bold", Message::Bold, "Ctrl+B", |editor, window, cx| {
-                    editor.apply_markdown(Markdown::Inline(Inline::Bold), window, cx)
-                }),
-                ("italic", Message::Italic, "Ctrl+I", |editor, window, cx| {
-                    editor.apply_markdown(Markdown::Inline(Inline::Italic), window, cx)
-                }),
+            let format: [(&'static str, Icon, Message, &'static str, Command); 4] = [
+                (
+                    "bold",
+                    Icon::Bold,
+                    Message::Bold,
+                    "Ctrl+B",
+                    |editor, window, cx| {
+                        editor.apply_markdown(Markdown::Inline(Inline::Bold), window, cx)
+                    },
+                ),
+                (
+                    "italic",
+                    Icon::Italic,
+                    Message::Italic,
+                    "Ctrl+I",
+                    |editor, window, cx| {
+                        editor.apply_markdown(Markdown::Inline(Inline::Italic), window, cx)
+                    },
+                ),
                 (
                     "inline-code",
+                    Icon::Code,
                     Message::InlineCode,
                     "Ctrl+E",
                     |editor, window, cx| {
                         editor.apply_markdown(Markdown::Inline(Inline::Code), window, cx)
                     },
                 ),
-                ("link", Message::Link, "Ctrl+K", |editor, window, cx| {
-                    editor.apply_markdown(Markdown::Inline(Inline::Link), window, cx)
-                }),
+                (
+                    "link",
+                    Icon::Link,
+                    Message::Link,
+                    "Ctrl+K",
+                    |editor, window, cx| {
+                        editor.apply_markdown(Markdown::Inline(Inline::Link), window, cx)
+                    },
+                ),
             ];
             items.extend(format.into_iter().enumerate().map(
-                |(index, (id, label, shortcut, command))| {
-                    let format = item(id, label, command)
+                |(index, (id, icon, label, shortcut, command))| {
+                    let format = item(id, icon, label, command)
                         .shortcut(shortcut)
-                        .enabled(selected);
+                        .available(selected);
                     if index == 0 {
                         format.separated()
                     } else {
@@ -168,22 +211,26 @@ impl SourceEditor {
             ));
         }
         items.push(
-            item("select-all", Message::SelectAll, Self::select_all)
-                .shortcut("Ctrl+A")
-                .separated(),
-        );
-        Some(
-            menu::context_menu(
-                "editor-context-menu",
-                menu.position,
-                items,
-                self.theme,
-                move |_, cx| {
-                    let _ = owner.update(cx, |editor, cx| editor.close_context_menu(cx));
-                },
+            item(
+                "select-all",
+                Icon::SquareDashedText,
+                Message::SelectAll,
+                Self::select_all,
             )
-            .into_any_element(),
+            .shortcut("Ctrl+A")
+            .available(selection != (0..length))
+            .separated(),
+        );
+        menu::context_menu(
+            "editor-context-menu",
+            menu.position,
+            items,
+            self.theme,
+            move |_, cx| {
+                let _ = owner.update(cx, |editor, cx| editor.close_context_menu(cx));
+            },
         )
+        .map(IntoElement::into_any_element)
     }
 }
 

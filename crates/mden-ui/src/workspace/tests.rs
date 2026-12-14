@@ -4102,9 +4102,8 @@ fn the_tab_menu_saves_its_document_only_when_dirty() -> Result<(), Box<dyn std::
                 }
                 after_layout(window, move |window, cx| {
                     let first_item = gpui::point(px(22.), px(16.));
-                    click_at(clean_position + first_item, MouseButton::Left, window, cx);
-                    if root.read(cx).tab_menu.is_none_or(|menu| menu.id != active) {
-                        *finished.borrow_mut() = Err("Save was interactive for a clean document");
+                    if crate::menu::probe::shown() != ["save-document-as"] {
+                        *finished.borrow_mut() = Err("Save was offered for a clean document");
                         cx.quit();
                         return;
                     }
@@ -4480,6 +4479,49 @@ fn open_document_window(
     .ok()
 }
 
+/// Double-clicks at `from`, then drags to `to` with the button held.
+fn double_click_drag(from: Point<Pixels>, to: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    for click_count in [1, 2] {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: from,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            }),
+            cx,
+        );
+        if click_count == 1 {
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: from,
+                    button: MouseButton::Left,
+                    click_count,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+    }
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position: to,
+            button: MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
 fn press(value: &'static str, window: &mut Window, cx: &mut App) -> Result<(), String> {
     let key = Keystroke::parse(value).map_err(|error| error.to_string())?;
     window.dispatch_keystroke(key, cx);
@@ -4550,6 +4592,13 @@ fn the_reader_selects_copies_and_offers_a_context_menu() -> Result<(), Box<dyn s
                         {
                             return Err(format!("Ctrl+Shift+C copied {copied:?}"));
                         }
+                        let first = point("First", 1, cx)?;
+                        let with = point("with", 1, cx)?;
+                        double_click_drag(first, with, window, cx);
+                        let copied = crate::reader::selected_text(&editor, cx);
+                        if copied.as_deref() != Some("First paragraph with") {
+                            return Err(format!("double-click then drag selected {copied:?}"));
+                        }
                         let link = point("the site", 2, cx)?;
                         click_at(link, MouseButton::Right, window, cx);
                         let expected = MenuKind::Reader {
@@ -4619,7 +4668,10 @@ fn editors_open_their_context_menu_under_the_pointer() -> Result<(), Box<dyn std
                             .ok_or("the source did not paint")?;
                         click_at(inside, MouseButton::Right, window, cx);
                         let source = editor.read(cx);
-                        if source.context_menu().map(|menu| &menu.kind) != Some(&MenuKind::Editor) {
+                        if !matches!(
+                            source.context_menu().map(|menu| &menu.kind),
+                            Some(MenuKind::Editor { .. })
+                        ) {
                             return Err("right-clicking the source did not open its menu".into());
                         }
                         if source.selected_range() != (0..MARKDOWN.len()) {
@@ -4642,6 +4694,25 @@ fn editors_open_their_context_menu_under_the_pointer() -> Result<(), Box<dyn std
                                 source.position()
                             ));
                         }
+                        let alpha = editor.read(cx).point_for_byte(2).ok_or("no Alpha")?;
+                        let beta = editor.read(cx).point_for_byte(8).ok_or("no beta")?;
+                        double_click_drag(alpha, beta, window, cx);
+                        if editor.read(cx).selected_range() != (0..10) {
+                            return Err(format!(
+                                "double-click then drag selected {:?} instead of whole words",
+                                editor.read(cx).selected_range()
+                            ));
+                        }
+                        press("ctrl-home", window, cx)?;
+                        press("ctrl-right", window, cx)?;
+                        press("ctrl-right", window, cx)?;
+                        press("ctrl-shift-left", window, cx)?;
+                        if editor.read(cx).selected_range() != (6..10) {
+                            return Err(format!(
+                                "Ctrl+arrows selected {:?} instead of the second word",
+                                editor.read(cx).selected_range()
+                            ));
+                        }
                         press("ctrl-4", window, cx)?;
                         if editor.read(cx).context_menu().is_some() {
                             return Err("changing mode kept the editor menu".into());
@@ -4661,9 +4732,10 @@ fn editors_open_their_context_menu_under_the_pointer() -> Result<(), Box<dyn std
                                 .ok_or("the rendered paragraph did not paint")?;
                             click_at(target, MouseButton::Right, window, cx);
                             let source = editor.read(cx);
-                            if source.context_menu().map(|menu| &menu.kind)
-                                != Some(&MenuKind::Editor)
-                                || !source.live().is_some_and(|live| live.editing)
+                            if !matches!(
+                                source.context_menu().map(|menu| &menu.kind),
+                                Some(MenuKind::Editor { .. })
+                            ) || !source.live().is_some_and(|live| live.editing)
                                 || source.position().0 != 2
                             {
                                 return Err(
@@ -4677,6 +4749,62 @@ fn editors_open_their_context_menu_under_the_pointer() -> Result<(), Box<dyn std
                         cx.quit();
                     });
                 });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn context_menus_hide_tooltips_while_open() -> Result<(), Box<dyn std::error::Error>> {
+    const MARKDOWN: &str = "See [the site](https://example.com).\n";
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Some(handle) = open_document_window(MARKDOWN, themes, cx) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                let editor = root.read(cx).active().editor.clone();
+                let Some(link) = editor.read(cx).reader_selection.text_point("the site", 2) else {
+                    *finished.borrow_mut() = Err("the link did not paint".into());
+                    cx.quit();
+                    return;
+                };
+                // The folder button at the left end of the status bar.
+                let half = BAR_HEIGHT.to_pixels(window.rem_size()) / 2.;
+                let button = point(half, window.viewport_size().height - half);
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = async {
+                            crate::icons::tests::wait_for_tooltip(button, cx).await?;
+                            cx.update(|window, cx| click_at(link, MouseButton::Right, window, cx))
+                                .map_err(|error| error.to_string())?;
+                            crate::icons::tests::expect_no_tooltip(
+                                button,
+                                std::time::Duration::from_millis(1500),
+                                cx,
+                            )
+                            .await?;
+                            cx.update(|window, cx| press("escape", window, cx))
+                                .map_err(|error| error.to_string())??;
+                            crate::icons::tests::wait_for_tooltip(button, cx).await?;
+                            Ok::<(), String>(())
+                        }
+                        .await;
+                        *finished.borrow_mut() = result;
+                        let _ = cx.update(|_, cx| cx.quit());
+                    })
+                    .detach();
             });
         });
     });

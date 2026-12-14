@@ -15,7 +15,8 @@ use gpui::{
     AnyElement, Bounds, HighlightStyle, Hsla, Pixels, Point, SharedString, TextLayout, canvas,
     prelude::*,
 };
-use unicode_segmentation::UnicodeSegmentation;
+
+use crate::words;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TextPoint {
@@ -62,12 +63,24 @@ pub(super) struct Hit {
     links: Links,
 }
 
+/// What a drag extends the selection by, after one, two or three clicks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Unit {
+    #[default]
+    Character,
+    Word,
+    Line,
+}
+
 #[derive(Default)]
 pub(crate) struct Selection {
     anchor: TextPoint,
     head: TextPoint,
     revision: Revision,
-    selecting: bool,
+    /// Set while the button that started the selection is held.
+    selecting: Option<Unit>,
+    /// The word or line selected by the initial clicks, kept as the selection grows.
+    origin: (TextPoint, TextPoint),
     hits: Rc<RefCell<Vec<Hit>>>,
 }
 
@@ -78,19 +91,24 @@ impl Selection {
             .then(|| order(self.anchor, self.head))
     }
 
+    pub fn selects_all(&self, revision: Revision) -> bool {
+        self.revision == revision
+            && order(self.anchor, self.head) == (TextPoint::START, TextPoint::END)
+    }
+
     pub fn select_all(&mut self, revision: Revision) {
         self.anchor = TextPoint::START;
         self.head = TextPoint::END;
         self.revision = revision;
-        self.selecting = false;
+        self.selecting = None;
     }
 
     pub fn is_selecting(&self) -> bool {
-        self.selecting
+        self.selecting.is_some()
     }
 
     pub fn stop_selecting(&mut self) {
-        self.selecting = false;
+        self.selecting = None;
     }
 
     /// Starts a selection under the pointer. Two clicks select a word and three a line.
@@ -106,7 +124,7 @@ impl Selection {
             drop(hits);
             self.anchor = TextPoint::START;
             self.head = TextPoint::START;
-            self.selecting = false;
+            self.selecting = None;
             return;
         };
         let hit = &hits[hit];
@@ -115,37 +133,50 @@ impl Selection {
             fragment: hit.key.1,
             offset,
         };
-        let range = match clicks {
-            0 | 1 => None,
-            2 => Some(word_range(&hit.text, offset)),
-            _ => Some(line_range(&hit.text, offset)),
+        let unit = match clicks {
+            0 | 1 => Unit::Character,
+            2 => Unit::Word,
+            _ => Unit::Line,
         };
-        self.selecting = range.is_none();
-        if let Some(range) = range {
+        let range = unit_range(&hit.text, offset, unit);
+        if unit == Unit::Character && (!extend || self.revision != revision) {
+            self.anchor = point(offset);
+        } else if unit != Unit::Character {
             self.anchor = point(range.start);
-            self.head = point(range.end);
-        } else {
-            if !extend || self.revision != revision {
-                self.anchor = point(offset);
-            }
-            self.head = point(offset);
         }
+        self.head = point(range.end);
+        self.origin = (point(range.start), point(range.end));
+        self.selecting = Some(unit);
         self.revision = revision;
     }
 
     /// Moves the end of a selection that follows the pointer. Returns whether it changed.
     pub fn drag(&mut self, position: Point<Pixels>) -> bool {
+        let Some(unit) = self.selecting else {
+            return false;
+        };
         let hits = self.hits.borrow();
         let Some((hit, offset)) = locate(&hits, position) else {
             return false;
         };
-        let head = TextPoint {
-            row: hits[hit].key.0,
-            fragment: hits[hit].key.1,
+        let hit = &hits[hit];
+        let point = |offset| TextPoint {
+            row: hit.key.0,
+            fragment: hit.key.1,
             offset,
         };
+        let range = unit_range(&hit.text, offset, unit);
+        let (start, end) = (point(range.start), point(range.end));
         drop(hits);
-        let changed = head != self.head;
+        let (anchor, head) = if unit == Unit::Character {
+            (self.anchor, end)
+        } else if start < self.origin.0 {
+            (self.origin.1, start)
+        } else {
+            (self.origin.0, end.max(self.origin.1))
+        };
+        let changed = (anchor, head) != (self.anchor, self.head);
+        self.anchor = anchor;
         self.head = head;
         changed
     }
@@ -228,16 +259,12 @@ fn locate(hits: &[Hit], position: Point<Pixels>) -> Option<(usize, usize)> {
         .map(|(index, hit)| (index, hit.text.len()))
 }
 
-fn word_range(text: &str, offset: usize) -> Range<usize> {
-    text.split_word_bound_indices()
-        .map(|(start, word)| start..start + word.len())
-        .find(|range| range.contains(&offset))
-        .or_else(|| {
-            text.split_word_bound_indices()
-                .next_back()
-                .map(|(start, word)| start..start + word.len())
-        })
-        .unwrap_or(0..0)
+fn unit_range(text: &str, offset: usize, unit: Unit) -> Range<usize> {
+    match unit {
+        Unit::Character => offset..offset,
+        Unit::Word => words::word_at(text, offset),
+        Unit::Line => line_range(text, offset),
+    }
 }
 
 fn line_range(text: &str, offset: usize) -> Range<usize> {
@@ -529,8 +556,8 @@ mod tests {
     #[test]
     fn double_and_triple_clicks_select_words_and_lines() {
         let text = "Bonjour le monde\nseconde ligne";
-        assert_eq!(&text[word_range(text, 9)], "le");
-        assert_eq!(&text[word_range(text, text.len())], "ligne");
+        assert_eq!(&text[unit_range(text, 9, Unit::Word)], "le");
+        assert_eq!(&text[unit_range(text, text.len(), Unit::Word)], "ligne");
         assert_eq!(&text[line_range(text, 3)], "Bonjour le monde");
         assert_eq!(&text[line_range(text, 20)], "seconde ligne");
     }
