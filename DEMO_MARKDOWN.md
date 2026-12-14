@@ -6,6 +6,8 @@ tags: [commonmark, gfm, mden]
 
 Vedo solo la strada grigia e il cielo azzurro.
 
+$$\sum_{i=1}^n X_i$$
+
 # Démonstration Markdown et GFM
 
 Ouvrez ce fichier dans MDen en vue scindée (`Ctrl+3`) pour comparer la source et le rendu. En mode Lecture (`Ctrl+1`), essayez les liens, les cases à cocher et les sections repliables. L’export HTML montre le traitement du HTML brut et l’export PDF permet de vérifier les sauts de page.
