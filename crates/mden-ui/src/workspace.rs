@@ -415,6 +415,8 @@ pub struct Workspace {
     markdown_toolbar_scroll: ScrollHandle,
     table_grid: Option<(usize, usize)>,
     table_grid_focus: FocusHandle,
+    /// Whether the HTML tag menu of the Markdown toolbar is open.
+    html_menu: bool,
     session_path: Option<PathBuf>,
     recent_files: Vec<PathBuf>,
     recent_folders: Vec<PathBuf>,
@@ -574,6 +576,7 @@ impl Workspace {
             markdown_toolbar_scroll: ScrollHandle::new(),
             table_grid: None,
             table_grid_focus: cx.focus_handle(),
+            html_menu: false,
             session_path: None,
             recent_files: Vec::new(),
             recent_folders: Vec::new(),
@@ -671,6 +674,7 @@ impl Workspace {
     fn toggle_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.home_open = !self.home_open && !self.active().welcome;
         self.table_grid = None;
+        self.html_menu = false;
         self.tab_menu = None;
         self.picker = None;
         self.focus_panel(window, cx);
@@ -735,6 +739,7 @@ impl Workspace {
     fn change_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         self.home_open = false;
         self.table_grid = None;
+        self.html_menu = false;
         if mode != Mode::Reader {
             self.tabs[self.selected].welcome = false;
         }
@@ -817,6 +822,7 @@ impl Workspace {
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.home_open = false;
         self.table_grid = None;
+        self.html_menu = false;
         self.tab_menu = None;
         self.selected = index;
         if let Some(reload) = &mut self.tabs[index].reload {

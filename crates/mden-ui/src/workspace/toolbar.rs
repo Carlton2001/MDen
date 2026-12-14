@@ -11,6 +11,7 @@ use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
     i18n::{FluentArgs, I18n, Message},
     icons::Icon,
+    menu::{self, MenuItem},
     scrollbar::Axis,
     source::markdown::{Inline, Markdown, TABLE_GRID_SIZE},
     theme::Palette,
@@ -21,9 +22,40 @@ use super::{Workspace, bar_separator};
 const GRIP_WIDTH: gpui::Rems = rems(BAR_HEIGHT.0 / 2.);
 
 /// Tools preceded by a separator, which the toolbar lays out as its own item.
-const GROUP_STARTS: [&str; 4] = ["bold", "inline-code", "bullets", "link"];
+const GROUP_STARTS: [&str; 3] = ["code-block", "bullets", "link"];
 
 const TOOLS: &[(&str, Message, Icon, Markdown)] = &[
+    (
+        "bold",
+        Message::Bold,
+        Icon::Bold,
+        Markdown::Inline(Inline::Bold),
+    ),
+    (
+        "italic",
+        Message::Italic,
+        Icon::Italic,
+        Markdown::Inline(Inline::Italic),
+    ),
+    (
+        "strikethrough",
+        Message::Strikethrough,
+        Icon::Strikethrough,
+        Markdown::Inline(Inline::Strikethrough),
+    ),
+    (
+        "inline-code",
+        Message::InlineCode,
+        Icon::Code,
+        Markdown::Inline(Inline::Code),
+    ),
+    (
+        "code-block",
+        Message::CodeBlock,
+        Icon::SquareCode,
+        Markdown::CodeBlock,
+    ),
+    ("quote", Message::Quote, Icon::Quote, Markdown::Quote),
     (
         "heading-1",
         Message::Heading1,
@@ -60,37 +92,6 @@ const TOOLS: &[(&str, Message, Icon, Markdown)] = &[
         Icon::Heading6,
         Markdown::Heading(6),
     ),
-    (
-        "bold",
-        Message::Bold,
-        Icon::Bold,
-        Markdown::Inline(Inline::Bold),
-    ),
-    (
-        "italic",
-        Message::Italic,
-        Icon::Italic,
-        Markdown::Inline(Inline::Italic),
-    ),
-    (
-        "strikethrough",
-        Message::Strikethrough,
-        Icon::Strikethrough,
-        Markdown::Inline(Inline::Strikethrough),
-    ),
-    (
-        "inline-code",
-        Message::InlineCode,
-        Icon::Code,
-        Markdown::Inline(Inline::Code),
-    ),
-    (
-        "code-block",
-        Message::CodeBlock,
-        Icon::SquareCode,
-        Markdown::CodeBlock,
-    ),
-    ("quote", Message::Quote, Icon::Quote, Markdown::Quote),
     (
         "bullets",
         Message::BulletedList,
@@ -179,13 +180,13 @@ struct ToolbarMetrics {
     tolerance: Pixels,
 }
 
-/// The toolbar's natural length, including the grip, table button and room for fractional display
-/// scaling.
+/// The toolbar's natural length, including the grip, table and HTML buttons, the rule before the
+/// HTML button and room for fractional display scaling.
 fn toolbar_length() -> gpui::Rems {
     rems(
         GRIP_WIDTH.0
-            + BAR_HEIGHT.0 * (TOOLS.len() + 1) as f32
-            + GROUP_STARTS.len() as f32 * (RULE_WIDTH.0 + 0.375)
+            + BAR_HEIGHT.0 * (TOOLS.len() + 2) as f32
+            + (GROUP_STARTS.len() + 1) as f32 * (RULE_WIDTH.0 + 0.375)
             + 0.25,
     )
 }
@@ -246,6 +247,28 @@ fn drag_toolbar(
         }
     }
     (next, next.pin(position), grab)
+}
+
+/// Opens a toolbar popup away from the docked edge.
+fn popup_placement(dock: ToolbarDock) -> (fn(gpui::Div) -> gpui::Div, Anchor) {
+    match dock {
+        ToolbarDock::Bottom => (
+            |div| div.bottom(gpui::relative(1.)).mb(rems(0.125)).left_0(),
+            Anchor::BottomLeft,
+        ),
+        ToolbarDock::Left => (
+            |div| div.left(gpui::relative(1.)).ml(rems(0.125)).top_0(),
+            Anchor::TopLeft,
+        ),
+        ToolbarDock::Right => (
+            |div| div.right(gpui::relative(1.)).mr(rems(0.125)).top_0(),
+            Anchor::TopRight,
+        ),
+        ToolbarDock::Top | ToolbarDock::Floating => (
+            |div| div.top(gpui::relative(1.)).mt(rems(0.125)).left_0(),
+            Anchor::TopLeft,
+        ),
+    }
 }
 
 fn toolbar_rule(theme: Palette, vertical: bool) -> gpui::Div {
@@ -572,7 +595,9 @@ impl Workspace {
                         .into_iter()
                         .flatten()
                     }))
-                    .child(self.table_grid_button(dock, cx)),
+                    .child(self.table_grid_button(dock, cx))
+                    .child(toolbar_rule(theme, vertical))
+                    .child(self.html_menu_button(dock, cx)),
             )
             .when(arrows.overflow, |bar| {
                 bar.child(scroll_button(
@@ -640,8 +665,8 @@ impl Workspace {
         div()
             .relative()
             .flex_shrink_0()
-            .when(vertical, |trigger| trigger.mb_auto().w_full().h(BAR_HEIGHT))
-            .when(!vertical, |trigger| trigger.mr_auto().h_full())
+            .when(vertical, |trigger| trigger.w_full().h(BAR_HEIGHT))
+            .when(!vertical, |trigger| trigger.h_full())
             .child(
                 Icon::Grid
                     .bar_button_with_enabled(
@@ -677,25 +702,7 @@ impl Workspace {
                             .size_full(),
                     )
                     .child({
-                        // Open the picker away from the docked edge.
-                        let (place, anchor): (fn(gpui::Div) -> gpui::Div, _) = match dock {
-                            ToolbarDock::Bottom => (
-                                |div| div.bottom(gpui::relative(1.)).mb(rems(0.125)).left_0(),
-                                Anchor::BottomLeft,
-                            ),
-                            ToolbarDock::Left => (
-                                |div| div.left(gpui::relative(1.)).ml(rems(0.125)).top_0(),
-                                Anchor::TopLeft,
-                            ),
-                            ToolbarDock::Right => (
-                                |div| div.right(gpui::relative(1.)).mr(rems(0.125)).top_0(),
-                                Anchor::TopRight,
-                            ),
-                            ToolbarDock::Top | ToolbarDock::Floating => (
-                                |div| div.top(gpui::relative(1.)).mt(rems(0.125)).left_0(),
-                                Anchor::TopLeft,
-                            ),
-                        };
+                        let (place, anchor) = popup_placement(dock);
                         place(div().absolute()).child(deferred(
                             anchored()
                                 .anchor(anchor)
@@ -704,6 +711,146 @@ impl Workspace {
                         ))
                     })
             })
+    }
+
+    fn html_menu_button(&self, dock: ToolbarDock, cx: &mut Context<Self>) -> impl IntoElement {
+        let vertical = dock.vertical();
+        let enabled = self.markdown_tools_enabled(cx);
+        let theme = self.palette();
+        let trigger_bounds = Rc::new(Cell::new(Bounds::default()));
+        let measure = trigger_bounds.clone();
+        div()
+            .relative()
+            .flex_shrink_0()
+            .when(vertical, |trigger| trigger.mb_auto().w_full().h(BAR_HEIGHT))
+            .when(!vertical, |trigger| trigger.mr_auto().h_full())
+            .child(
+                canvas(move |bounds, _, _| measure.set(bounds), |_, (), _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .child(
+                Icon::CodeXml
+                    .bar_button_with_enabled(
+                        "html-tags",
+                        I18n::get(cx).text(Message::HtmlTags),
+                        false,
+                        self.html_menu,
+                        theme,
+                        enabled,
+                    )
+                    .when(vertical, |button| button.w_full())
+                    .when(enabled, |button| {
+                        button.on_click(cx.listener(|this, _, window, cx| {
+                            let open = this.html_menu;
+                            this.dismiss_table_grid(window, cx);
+                            this.html_menu = !open;
+                            cx.notify();
+                        }))
+                    }),
+            )
+            .when(self.html_menu, |trigger| {
+                let (place, anchor) = popup_placement(dock);
+                trigger.child(place(div().absolute()).children(self.html_menu(
+                    anchor,
+                    trigger_bounds,
+                    cx,
+                )))
+            })
+    }
+
+    fn html_menu(
+        &self,
+        anchor: Anchor,
+        trigger: Rc<Cell<Bounds<Pixels>>>,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let i18n = I18n::get(cx);
+        let item = |id: &'static str, icon, label, tag: &'static str, action| {
+            let owner = cx.weak_entity();
+            MenuItem::new(id, icon, i18n.text(label), move |window, cx| {
+                let _ = owner.update(cx, |this, cx| this.apply_markdown(action, window, cx));
+            })
+            .shortcut(tag)
+        };
+        let owner = cx.weak_entity();
+        menu::dropdown_menu(
+            "html-tag-menu",
+            anchor,
+            vec![
+                item(
+                    "html-underline",
+                    Icon::Underline,
+                    Message::Underline,
+                    "<ins>",
+                    Markdown::Inline(Inline::Underline),
+                ),
+                item(
+                    "html-highlight",
+                    Icon::Highlighter,
+                    Message::Highlight,
+                    "<mark>",
+                    Markdown::Inline(Inline::Highlight),
+                ),
+                item(
+                    "html-subscript",
+                    Icon::Subscript,
+                    Message::Subscript,
+                    "<sub>",
+                    Markdown::Inline(Inline::Subscript),
+                ),
+                item(
+                    "html-superscript",
+                    Icon::Superscript,
+                    Message::Superscript,
+                    "<sup>",
+                    Markdown::Inline(Inline::Superscript),
+                ),
+                item(
+                    "html-keyboard",
+                    Icon::Keyboard,
+                    Message::KeyboardKey,
+                    "<kbd>",
+                    Markdown::Inline(Inline::Keyboard),
+                ),
+                item(
+                    "html-line-break",
+                    Icon::CornerDownLeft,
+                    Message::LineBreak,
+                    "<br>",
+                    Markdown::LineBreak,
+                )
+                .separated(),
+                item(
+                    "html-anchor",
+                    Icon::Anchor,
+                    Message::Anchor,
+                    "<a name>",
+                    Markdown::Anchor,
+                ),
+                item(
+                    "html-details",
+                    Icon::ListCollapse,
+                    Message::CollapsibleSection,
+                    "<details>",
+                    Markdown::Details,
+                ),
+            ],
+            self.palette(),
+            move |window, cx| {
+                // A click on the trigger closes the menu through the trigger itself.
+                if trigger.get().contains(&window.mouse_position()) {
+                    return;
+                }
+                let _ = owner.update(cx, |this, cx| {
+                    if std::mem::take(&mut this.html_menu) {
+                        cx.notify();
+                    }
+                });
+            },
+        )
     }
 
     fn table_grid_popup(
@@ -806,8 +953,10 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes the table picker and the HTML tag menu.
     pub(super) fn dismiss_table_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.table_grid.take().is_some() {
+        let menu = std::mem::take(&mut self.html_menu);
+        if self.table_grid.take().is_some() || menu {
             let focus = self.active().editor.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
             cx.notify();
@@ -830,6 +979,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.table_grid = None;
+        self.html_menu = false;
         self.active().editor.update(cx, |editor, cx| {
             editor.apply_markdown(action, window, cx);
         });
@@ -1049,6 +1199,81 @@ mod tests {
                                         || editor.position() != (0, 2)
                                     {
                                         return Err("the picker did not insert the requested table and restore focus");
+                                    }
+                                    Ok(())
+                                })();
+                                cx.quit();
+                            });
+                        });
+                    });
+                });
+            });
+        });
+        outcome.replace(Ok(())).map_err(Into::into)
+    }
+
+    #[test]
+    #[ignore = "requires a native display server"]
+    fn the_html_button_toggles_a_menu_of_tags() -> Result<(), Box<dyn std::error::Error>> {
+        let themes = Themes::load()?;
+        let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+        let finished = outcome.clone();
+        let app = gpui_platform::application().with_assets(IconAssets);
+        app.run(move |cx| {
+            let bounds = WindowBounds::centered(None, size(px(1400.), px(600.)), cx);
+            let Ok(handle) = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(bounds),
+                    ..WindowOptions::default()
+                },
+                move |window, cx| {
+                    cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+                },
+            ) else {
+                *finished.borrow_mut() = Err("GPUI could not open the test window");
+                cx.quit();
+                return;
+            };
+            let _ = handle.update(cx, move |workspace, window, cx| {
+                workspace.change_mode(Mode::Source, window, cx);
+                let root = cx.entity();
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        // The table button, then the rule before the HTML button.
+                        let index = TOOLS.len() + GROUP_STARTS.len() + 2;
+                        let Some(trigger) =
+                            root.read(cx).markdown_toolbar_scroll.bounds_for_item(index)
+                        else {
+                            *finished.borrow_mut() = Err("the HTML button was not laid out");
+                            cx.quit();
+                            return;
+                        };
+                        click_at(trigger.center(), MouseButton::Left, window, cx);
+                        if !root.read(cx).html_menu {
+                            *finished.borrow_mut() = Err("the HTML button did not open its menu");
+                            cx.quit();
+                            return;
+                        }
+                        window.on_next_frame(move |window, _| {
+                            window.on_next_frame(move |window, cx| {
+                                *finished.borrow_mut() = (|| {
+                                    if menu::probe::shown()
+                                        != [
+                                            "html-underline",
+                                            "html-highlight",
+                                            "html-subscript",
+                                            "html-superscript",
+                                            "html-keyboard",
+                                            "html-line-break",
+                                            "html-anchor",
+                                            "html-details",
+                                        ]
+                                    {
+                                        return Err("the menu did not list the HTML tags");
+                                    }
+                                    click_at(trigger.center(), MouseButton::Left, window, cx);
+                                    if root.read(cx).html_menu {
+                                        return Err("a second click did not close the menu");
                                     }
                                     Ok(())
                                 })();

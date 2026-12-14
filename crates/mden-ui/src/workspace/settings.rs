@@ -59,6 +59,7 @@ impl Workspace {
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tab_menu = None;
         self.table_grid = None;
+        self.html_menu = false;
         self.settings_open = true;
         self.settings_selection = None;
         window.focus(&self.settings_focus, cx);

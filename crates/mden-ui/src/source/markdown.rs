@@ -118,6 +118,9 @@ pub(crate) enum Markdown {
         rows: usize,
     },
     TableTemplate,
+    LineBreak,
+    Details,
+    Anchor,
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +131,11 @@ pub(crate) enum Inline {
     Code,
     Link,
     Image,
+    Underline,
+    Highlight,
+    Subscript,
+    Superscript,
+    Keyboard,
 }
 
 impl SourceEditor {
@@ -320,6 +328,34 @@ impl Markdown {
                 let block = format!("{prefix}{content}");
                 Self::block(document, range, &block, Some(prefix.len()..block.len()))
             }
+            Self::LineBreak => Edit {
+                range: range.end..range.end,
+                text: "<br>".into(),
+                selection: None,
+            },
+            Self::Details => {
+                let selected = document.rope().byte_slice(range.clone()).to_string();
+                let content = selected.trim_matches(['\r', '\n']);
+                let content = if content.is_empty() {
+                    "Content"
+                } else {
+                    content
+                };
+                let prefix = "<details>\n<summary>";
+                let summary = "Summary";
+                let block = format!("{prefix}{summary}</summary>\n\n{content}\n\n</details>");
+                let label = prefix.len()..prefix.len() + summary.len();
+                Self::block(document, range, &block, Some(label))
+            }
+            Self::Anchor => {
+                let prefix = "<a name=\"";
+                let name = "anchor";
+                Edit {
+                    range: range.start..range.start,
+                    text: format!("{prefix}{name}\"></a>"),
+                    selection: Some(prefix.len()..prefix.len() + name.len()),
+                }
+            }
             Self::Inline(action) => action.edit(document, range),
         }
     }
@@ -409,6 +445,7 @@ impl Inline {
             Self::Link => "link text",
             Self::Image => "alt text",
             Self::Code => "code",
+            Self::Keyboard => "Ctrl",
             _ => "text",
         };
         let empty = content.is_empty();
@@ -420,6 +457,11 @@ impl Inline {
             Self::Strikethrough => ("~~", "~~"),
             Self::Link => ("[", "](url)"),
             Self::Image => ("![", "](url)"),
+            Self::Underline => ("<ins>", "</ins>"),
+            Self::Highlight => ("<mark>", "</mark>"),
+            Self::Subscript => ("<sub>", "</sub>"),
+            Self::Superscript => ("<sup>", "</sup>"),
+            Self::Keyboard => ("<kbd>", "</kbd>"),
             Self::Code => {
                 delimiter = "`".repeat(longest_backtick_run(content) + 1);
                 (delimiter.as_str(), delimiter.as_str())
@@ -634,5 +676,38 @@ mod tests {
         let link = Inline::Link.edit(&document, 3.."## Été".len());
         assert_eq!(link.text, "[Été](url)");
         assert_eq!(link.selection.map(|range| &link.text[range]), Some("url"));
+    }
+
+    #[test]
+    fn wraps_and_inserts_html_tags() {
+        let document = Document::new("Appuyez sur Entrée", None);
+        let key = Markdown::Inline(Inline::Keyboard).edit(&document, 12..19);
+        assert_eq!(key.text, "<kbd>Entrée</kbd>");
+        let empty = Markdown::Inline(Inline::Underline).edit(&document, 0..0);
+        assert_eq!(empty.text, "<ins>text</ins>");
+        assert_eq!(
+            empty.selection.map(|range| &empty.text[range]),
+            Some("text")
+        );
+
+        let line_break = Markdown::LineBreak.edit(&document, 0..7);
+        assert_eq!((line_break.range, line_break.text.as_str()), (7..7, "<br>"));
+
+        let anchor = Markdown::Anchor.edit(&document, 0..0);
+        assert_eq!(anchor.text, "<a name=\"anchor\"></a>");
+        assert_eq!(
+            anchor.selection.map(|range| &anchor.text[range]),
+            Some("anchor")
+        );
+
+        let details = Markdown::Details.edit(&document, 0.."Appuyez sur Entrée".len());
+        assert_eq!(
+            details.text,
+            "<details>\n<summary>Summary</summary>\n\nAppuyez sur Entrée\n\n</details>"
+        );
+        assert_eq!(
+            details.selection.map(|range| &details.text[range]),
+            Some("Summary")
+        );
     }
 }

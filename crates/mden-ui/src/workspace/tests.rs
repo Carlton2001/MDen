@@ -3300,7 +3300,7 @@ fn the_toolbar_docks_vertically_at_a_side_and_floats_again()
     let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
     let finished = outcome.clone();
     application().run(move |cx| {
-        let bounds = WindowBounds::centered(None, size(px(1200.), px(900.)), cx);
+        let bounds = WindowBounds::centered(None, size(px(1200.), px(1000.)), cx);
         let Ok(handle) = cx.open_window(
             WindowOptions {
                 window_bounds: Some(bounds),

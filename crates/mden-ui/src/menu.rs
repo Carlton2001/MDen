@@ -3,8 +3,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    App, ElementId, Pixels, Point, SharedString, Window, anchored, deferred, div, prelude::*, px,
-    rems, rgb,
+    Anchor, Anchored, App, ElementId, Pixels, Point, SharedString, Window, anchored, deferred, div,
+    prelude::*, px, rems, rgb,
 };
 
 use crate::{dimensions::RULE_WIDTH, icons::Icon, theme::Palette};
@@ -116,6 +116,42 @@ pub(crate) fn context_menu(
     theme: Palette,
     dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Option<impl IntoElement> {
+    menu(
+        anchored()
+            .position(position)
+            .snap_to_window_with_margin(px(4.)),
+        id,
+        items,
+        theme,
+        dismiss,
+    )
+}
+
+/// Renders a menu that drops from the element containing it, with its `anchor` corner on the
+/// container's origin, as [`context_menu`] does at a pointer position.
+pub(crate) fn dropdown_menu(
+    id: impl Into<ElementId>,
+    anchor: Anchor,
+    items: Vec<MenuItem>,
+    theme: Palette,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+) -> Option<impl IntoElement> {
+    menu(
+        anchored().anchor(anchor).snap_to_window_with_margin(px(4.)),
+        id,
+        items,
+        theme,
+        dismiss,
+    )
+}
+
+fn menu(
+    anchored: Anchored,
+    id: impl Into<ElementId>,
+    items: Vec<MenuItem>,
+    theme: Palette,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+) -> Option<impl IntoElement> {
     let items = visible(items);
     #[cfg(test)]
     probe::record(&items);
@@ -126,65 +162,62 @@ pub(crate) fn context_menu(
     let dismiss: Command = Rc::new(dismiss);
     let outside = dismiss.clone();
     Some(deferred(
-        anchored()
-            .position(position)
-            .snap_to_window_with_margin(px(4.))
-            .child(
-                div()
-                    .id(id)
-                    .role(gpui::Role::Menu)
-                    .occlude()
-                    // Grows with longer labels instead of squeezing the shortcuts.
-                    .min_w(rems(13.))
-                    .p_1()
-                    .rounded_lg()
-                    .border(RULE_WIDTH)
-                    .border_color(rgb(theme.border))
-                    .bg(rgb(theme.surface))
-                    .shadow_md()
-                    .on_mouse_down_out(move |_, window, cx| outside(window, cx))
-                    .children(items.into_iter().map(move |item| {
-                        let dismiss = dismiss.clone();
-                        let run = item.run;
-                        let row = div()
-                            .id(item.id)
-                            .role(gpui::Role::MenuItem)
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .text_sm()
-                            .text_color(rgb(theme.foreground))
-                            .hover(move |row| row.bg(rgb(theme.raised)))
-                            .child(item.icon.sized(theme.muted, rems(1.)))
-                            .child(div().flex_1().whitespace_nowrap().child(item.label))
-                            .children(item.shortcut.map(|shortcut| {
-                                div()
-                                    .flex_shrink_0()
-                                    .ml(rems(1.5))
-                                    .whitespace_nowrap()
-                                    .text_xs()
-                                    .text_color(rgb(theme.muted))
-                                    .child(shortcut)
-                            }))
-                            .on_click(move |_, window, cx| {
-                                run(window, cx);
-                                dismiss(window, cx);
-                                cx.stop_propagation();
-                            });
-                        div()
-                            .when(item.separated, |group| {
-                                group
-                                    .mt_1()
-                                    .pt_1()
-                                    .border_t(RULE_WIDTH)
-                                    .border_color(rgb(theme.border))
-                            })
-                            .child(row)
-                    })),
-            ),
+        anchored.child(
+            div()
+                .id(id)
+                .role(gpui::Role::Menu)
+                .occlude()
+                // Grows with longer labels instead of squeezing the shortcuts.
+                .min_w(rems(13.))
+                .p_1()
+                .rounded_lg()
+                .border(RULE_WIDTH)
+                .border_color(rgb(theme.border))
+                .bg(rgb(theme.surface))
+                .shadow_md()
+                .on_mouse_down_out(move |_, window, cx| outside(window, cx))
+                .children(items.into_iter().map(move |item| {
+                    let dismiss = dismiss.clone();
+                    let run = item.run;
+                    let row = div()
+                        .id(item.id)
+                        .role(gpui::Role::MenuItem)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_sm()
+                        .text_color(rgb(theme.foreground))
+                        .hover(move |row| row.bg(rgb(theme.raised)))
+                        .child(item.icon.sized(theme.muted, rems(1.)))
+                        .child(div().flex_1().whitespace_nowrap().child(item.label))
+                        .children(item.shortcut.map(|shortcut| {
+                            div()
+                                .flex_shrink_0()
+                                .ml(rems(1.5))
+                                .whitespace_nowrap()
+                                .text_xs()
+                                .text_color(rgb(theme.muted))
+                                .child(shortcut)
+                        }))
+                        .on_click(move |_, window, cx| {
+                            run(window, cx);
+                            dismiss(window, cx);
+                            cx.stop_propagation();
+                        });
+                    div()
+                        .when(item.separated, |group| {
+                            group
+                                .mt_1()
+                                .pt_1()
+                                .border_t(RULE_WIDTH)
+                                .border_color(rgb(theme.border))
+                        })
+                        .child(row)
+                })),
+        ),
     ))
 }
 

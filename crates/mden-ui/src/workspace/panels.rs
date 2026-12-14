@@ -727,6 +727,7 @@ impl Workspace {
         self.settings_open = false;
         self.settings_selection = None;
         self.table_grid = None;
+        self.html_menu = false;
         if self.picker != Some(picker) {
             self.query.update(cx, |query, cx| {
                 query.set_document(Document::new("", None), cx)
