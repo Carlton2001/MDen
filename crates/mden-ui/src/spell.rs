@@ -27,6 +27,8 @@ mod win32;
 
 /// Fewer letters than this leave the language of a block to the document.
 const DETECTION_LETTERS: usize = 40;
+/// Fewer distinct words than this keep the dictionary of a block even when most are unknown.
+const LANGUAGE_WORDS: usize = 4;
 /// The text sampled to detect the language of the document.
 const DOCUMENT_SAMPLE: usize = 16 * 1024;
 /// Checked words remembered per dictionary.
@@ -65,9 +67,21 @@ type Request = Box<dyn FnOnce(&mut dyn Backend) + Send>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Detected {
     Dictionary(usize),
-    /// A language without an installed dictionary, which is left unchecked.
+    /// A language reliably detected without an installed dictionary, which is left unchecked.
     Unsupported,
+    /// No language, or an unsure guess of one without a dictionary.
     Unknown,
+}
+
+/// A block about to be checked, with its words.
+struct Planned<'p> {
+    start: usize,
+    dictionary: usize,
+    /// Whether the user chose the dictionary, which is then kept.
+    chosen: bool,
+    /// Whether the block is written in a language without a dictionary.
+    skipped: bool,
+    words: Vec<(&'p Segment, Range<usize>)>,
 }
 
 pub(crate) struct Speller {
@@ -174,13 +188,16 @@ impl Speller {
         result.recv().ok()
     }
 
+    /// The language of `text`. An unsure guess is kept when the language has a dictionary, since
+    /// [`Self::check`] then verifies that most words are known.
     fn detect(&self, text: &str) -> Detected {
-        match whatlang::detect(text) {
-            Some(info) if info.is_reliable() => self
-                .languages
-                .get(&info.lang())
-                .map_or(Detected::Unsupported, |&index| Detected::Dictionary(index)),
-            _ => Detected::Unknown,
+        let Some(info) = whatlang::detect(text) else {
+            return Detected::Unknown;
+        };
+        match self.languages.get(&info.lang()) {
+            Some(&index) => Detected::Dictionary(index),
+            None if info.is_reliable() => Detected::Unsupported,
+            None => Detected::Unknown,
         }
     }
 
@@ -203,9 +220,10 @@ impl Speller {
     }
 
     /// Checks `prose`. The blocks starting in one of the `chosen` source ranges are checked with
-    /// its dictionary instead of a detected one.
+    /// its dictionary instead of a detected one. A block of which most words are unknown is
+    /// checked with another installed dictionary that knows most of them, or left unchecked
+    /// as written in a language without a dictionary.
     pub(crate) fn check(&self, prose: &Prose, chosen: &[(Range<usize>, usize)]) -> Checked {
-        let mut checked_blocks = Vec::new();
         let mut sample = String::new();
         for segment in prose.blocks.iter().flat_map(|block| &block.segments) {
             if sample.len() >= DOCUMENT_SAMPLE {
@@ -219,7 +237,7 @@ impl Speller {
             Detected::Unsupported => None,
             Detected::Unknown => Some(self.fallback),
         };
-        let mut words = Vec::new();
+        let mut plans: Vec<Planned> = Vec::new();
         {
             let mut blocks = self
                 .blocks
@@ -229,58 +247,162 @@ impl Speller {
                 blocks.clear();
             }
             for block in &prose.blocks {
-                if let Some(&(_, dictionary)) = chosen
+                let forced = chosen
                     .iter()
                     .find(|(range, _)| range.contains(&block.start))
-                {
-                    checked_blocks.push((block.start, dictionary));
-                    for segment in &block.segments {
-                        words.extend(
-                            self::words(&segment.text).map(|range| (dictionary, segment, range)),
-                        );
+                    .map(|&(_, dictionary)| dictionary);
+                let dictionary = match forced {
+                    Some(dictionary) => dictionary,
+                    None => {
+                        let detected = *blocks.entry(block.hash).or_insert_with(|| {
+                            let text = block
+                                .segments
+                                .iter()
+                                .map(|segment| segment.text.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            if text.chars().filter(|c| c.is_alphabetic()).count()
+                                < DETECTION_LETTERS
+                            {
+                                Detected::Unknown
+                            } else {
+                                self.detect(&text)
+                            }
+                        });
+                        match detected {
+                            Detected::Dictionary(index) => index,
+                            Detected::Unsupported => continue,
+                            Detected::Unknown => match document {
+                                Some(index) => index,
+                                None => continue,
+                            },
+                        }
                     }
-                    continue;
-                }
-                let detected = *blocks.entry(block.hash).or_insert_with(|| {
-                    let text = block
+                };
+                plans.push(Planned {
+                    start: block.start,
+                    dictionary,
+                    chosen: forced.is_some(),
+                    skipped: false,
+                    words: block
                         .segments
                         .iter()
-                        .map(|segment| segment.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    if text.chars().filter(|c| c.is_alphabetic()).count() < DETECTION_LETTERS {
-                        Detected::Unknown
-                    } else {
-                        self.detect(&text)
-                    }
+                        .flat_map(|segment| {
+                            self::words(&segment.text).map(move |range| (segment, range))
+                        })
+                        .collect(),
                 });
-                let dictionary = match detected {
-                    Detected::Dictionary(index) => index,
-                    Detected::Unsupported => continue,
-                    Detected::Unknown => match document {
-                        Some(index) => index,
-                        None => continue,
-                    },
-                };
-                checked_blocks.push((block.start, dictionary));
-                for segment in &block.segments {
-                    words.extend(
-                        self::words(&segment.text).map(|range| (dictionary, segment, range)),
+            }
+        }
+        let query: Vec<(usize, &str)> = plans
+            .iter()
+            .flat_map(|plan| {
+                plan.words
+                    .iter()
+                    .map(|(segment, range)| (plan.dictionary, &segment.text[range.clone()]))
+            })
+            .collect();
+        let mut verdicts: Vec<Vec<bool>> = Vec::with_capacity(plans.len());
+        let mut answers = self.correct(&query).into_iter();
+        for plan in &plans {
+            verdicts.push(answers.by_ref().take(plan.words.len()).collect());
+        }
+        self.reconsider(&mut plans, &mut verdicts);
+        let mut misspellings = Vec::new();
+        let mut checked = Vec::new();
+        for (plan, verdicts) in plans.iter().zip(&verdicts) {
+            if plan.skipped {
+                continue;
+            }
+            checked.push((plan.start, plan.dictionary));
+            misspellings.extend(
+                plan.words
+                    .iter()
+                    .zip(verdicts)
+                    .filter(|(_, correct)| !**correct)
+                    .map(|((segment, range), _)| Misspelling {
+                        range: segment.source(range.start, false)..segment.source(range.end, true),
+                        word: segment.text[range.clone()].to_owned(),
+                        dictionary: plan.dictionary,
+                    }),
+            );
+        }
+        Checked {
+            misspellings,
+            blocks: checked,
+        }
+    }
+
+    /// Checks the blocks of which most words are unknown with the other installed dictionaries,
+    /// keeping the one that knows most of them, or leaves them out when none does.
+    fn reconsider(&self, plans: &mut [Planned], verdicts: &mut [Vec<bool>]) {
+        let suspicious: Vec<usize> = plans
+            .iter()
+            .zip(verdicts.iter())
+            .enumerate()
+            .filter(|(_, (plan, verdicts))| !plan.chosen && foreign(plan, verdicts))
+            .map(|(index, _)| index)
+            .collect();
+        if suspicious.is_empty() {
+            return;
+        }
+        let mut alternatives: Vec<usize> = self.languages.values().copied().collect();
+        alternatives.sort_unstable();
+        alternatives.dedup();
+        let mut query = Vec::new();
+        for &index in &suspicious {
+            let plan = &plans[index];
+            for &dictionary in &alternatives {
+                if dictionary != plan.dictionary {
+                    query.extend(
+                        plan.words
+                            .iter()
+                            .map(|(segment, range)| (dictionary, &segment.text[range.clone()])),
                     );
                 }
             }
         }
+        let mut answers = self.correct(&query).into_iter();
+        for &index in &suspicious {
+            let plan = &mut plans[index];
+            let mut best: Option<(usize, Vec<bool>)> = None;
+            for &dictionary in &alternatives {
+                if dictionary == plan.dictionary {
+                    continue;
+                }
+                let found: Vec<bool> = answers.by_ref().take(plan.words.len()).collect();
+                let (unknown, _) = unknown_words(plan, &found);
+                if !foreign(plan, &found)
+                    && best
+                        .as_ref()
+                        .is_none_or(|(_, best)| unknown < unknown_words(plan, best).0)
+                {
+                    best = Some((dictionary, found));
+                }
+            }
+            match best {
+                Some((dictionary, found)) => {
+                    plan.dictionary = dictionary;
+                    verdicts[index] = found;
+                }
+                // Written in a language without a dictionary.
+                None => plan.skipped = true,
+            }
+        }
+    }
+
+    /// Whether each word is correct in its dictionary, asking the checker for those not cached.
+    fn correct(&self, words: &[(usize, &str)]) -> Vec<bool> {
         // Verdicts are read once, so that clearing the cache during the check loses none.
         let mut verdicts = Vec::with_capacity(words.len());
         let mut unknown: Vec<(usize, String)> = Vec::new();
         {
             let cache = self.words.lock().unwrap_or_else(|error| error.into_inner());
             let mut seen = HashSet::new();
-            for (dictionary, segment, range) in &words {
-                let word = &segment.text[range.clone()];
-                let verdict = cache[*dictionary].get(word).copied();
-                if verdict.is_none() && seen.insert((*dictionary, word)) {
-                    unknown.push((*dictionary, word.to_owned()));
+            for &(dictionary, word) in words {
+                let verdict = cache[dictionary].get(word).copied();
+                if verdict.is_none() && seen.insert((dictionary, word)) {
+                    unknown.push((dictionary, word.to_owned()));
                 }
                 verdicts.push(verdict);
             }
@@ -311,28 +433,19 @@ impl Speller {
             }
         }
         let cache = self.words.lock().unwrap_or_else(|error| error.into_inner());
-        let misspellings = words
-            .into_iter()
+        words
+            .iter()
             .zip(verdicts)
-            .filter(|((dictionary, segment, range), verdict)| {
-                let word = &segment.text[range.clone()];
-                cache[*dictionary]
+            .map(|(&(dictionary, word), verdict)| {
+                cache[dictionary]
                     .get(word)
                     .copied()
-                    .or(*verdict)
-                    .or_else(|| checked[*dictionary].get(word).copied())
-                    == Some(false)
+                    .or(verdict)
+                    .or_else(|| checked[dictionary].get(word).copied())
+                    // A word the checker could not answer for stays unmarked.
+                    .unwrap_or(true)
             })
-            .map(|((dictionary, segment, range), _)| Misspelling {
-                range: segment.source(range.start, false)..segment.source(range.end, true),
-                word: segment.text[range].to_owned(),
-                dictionary,
-            })
-            .collect();
-        Checked {
-            misspellings,
-            blocks: checked_blocks,
-        }
+            .collect()
     }
 
     /// Replacements for `word`, best first.
@@ -556,6 +669,23 @@ fn checkable(word: &str) -> bool {
         letters += usize::from(c.is_alphabetic());
     }
     letters >= 2
+}
+
+/// The distinct words of `plan` unknown to its dictionary, and all its distinct words.
+fn unknown_words(plan: &Planned, verdicts: &[bool]) -> (usize, usize) {
+    let mut words: HashMap<&str, bool> = HashMap::new();
+    for ((segment, range), &correct) in plan.words.iter().zip(verdicts) {
+        words.insert(&segment.text[range.clone()], correct);
+    }
+    let unknown = words.values().filter(|correct| !**correct).count();
+    (unknown, words.len())
+}
+
+/// Whether the dictionary of `plan` knows too few of its words for the block to be written in
+/// its language: half of the distinct words or more, from [`LANGUAGE_WORDS`] words.
+fn foreign(plan: &Planned, verdicts: &[bool]) -> bool {
+    let (unknown, words) = unknown_words(plan, verdicts);
+    words >= LANGUAGE_WORDS && unknown * 2 >= words
 }
 
 /// The language and region of a tag such as `fr_FR`, `en-US` or `sr-Latn-RS`.
@@ -888,7 +1018,9 @@ mod tests {
     fn clearing_the_cache_loses_no_misspelling() {
         let (mut speller, _) = speller("fr-FR");
         speller.capacity = 2;
-        let text = "Un chatt, un chiien, une sourris, une pluiie et un jardinn.";
+        // Enough known words for the block to stay in French.
+        let text = "Le chat dort sur le canapé du salon pendant que la pluie tombe doucement \
+                    sur le jardin, et il rêve: chatt, chiien, sourris, pluiie et jardinn.";
         let expected = ["chatt", "chiien", "sourris", "pluiie", "jardinn"];
         for _ in 0..2 {
             let found: Vec<String> = misspelt(&speller, text)
@@ -930,6 +1062,52 @@ mod tests {
                 .blocks,
             [(0, french), (second, english)]
         );
+    }
+
+    #[test]
+    #[ignore = "requires the French dictionary of the system"]
+    fn the_system_checker_leaves_italian_alone_but_not_french() {
+        let speller = Speller::system().expect("the system has no spell checker");
+        for italian in [
+            "Il gatto dorme sul divano del salotto mentre la pioggia cade dolcemente sul giardino.",
+            "Per installare il programma, aprire il terminale e digitare il comando.",
+            "Oggi è una bella giornata e andiamo al mare con gli amici.",
+        ] {
+            let text = format!(
+                "Le chat dort sur le canapé du salon pendant que la pluie tombe sur une sourris.\n\n{italian}\n"
+            );
+            let document = Document::new(&text, None);
+            let found: Vec<String> = speller
+                .misspellings(&Prose::new(&document), &[])
+                .into_iter()
+                .map(|misspelling| misspelling.word)
+                .collect();
+            assert_eq!(found, ["sourris"], "{italian}");
+        }
+    }
+
+    #[test]
+    fn leaves_paragraphs_in_languages_without_dictionary_unchecked() {
+        let (speller, _) = speller("fr-FR");
+        let text = "Le chat dort sur le canapé du salon pendant que la pluie tombe doucement sur le jardin, et il rêve de sourris.\n\n\
+                    Il gatto dorme sul divano del salotto mentre la pioggia cade dolcemente sul giardino.\n\n\
+                    The catt sleeps in the garden.\n";
+        let document = Document::new(text, None);
+        let checked = speller.check(&Prose::new(&document), &[]);
+        let found: Vec<(&str, &str)> = checked
+            .misspellings
+            .iter()
+            .map(|misspelling| {
+                (
+                    misspelling.word.as_str(),
+                    speller.dictionaries[misspelling.dictionary].as_str(),
+                )
+            })
+            .collect();
+        // The short English sentence is checked in English, the Italian one not at all.
+        assert_eq!(found, [("sourris", "fr_FR"), ("catt", "en_US")]);
+        let starts: Vec<usize> = checked.blocks.iter().map(|&(start, _)| start).collect();
+        assert_eq!(starts, [0, text.find("The").unwrap()]);
     }
 
     #[test]
