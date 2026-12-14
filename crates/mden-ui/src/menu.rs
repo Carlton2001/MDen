@@ -376,6 +376,11 @@ pub(crate) mod probe {
         })
     }
 
+    /// Forgets where menus were drawn, so that waiting for an item sees only the next menu.
+    pub fn forget() {
+        PLACED.with_borrow_mut(Vec::clear);
+    }
+
     pub(super) fn record(items: &[super::MenuItem]) {
         // Only the items drawn in this frame are placed.
         PLACED.with_borrow_mut(Vec::clear);

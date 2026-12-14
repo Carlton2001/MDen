@@ -25,4 +25,5 @@
 - Exécuter `cargo fmt --all` avant chaque commit.
 - Exécuter `cargo fmt --all -- --check`, `cargo check --workspace`, `cargo test --workspace` et `cargo clippy --workspace -- -D warnings` pour les modifications Rust.
 - Pendant les itérations, exécuter `cargo check` puis seulement les tests de la crate concernée avec un filtre (`cargo test -p <crate> <filtre>`). Réserver `cargo test --workspace` à une seule exécution, avant le commit final.
-- Pour les interactions GPUI, exécuter les tests concernés avec `--ignored` sur une session graphique native.
+- Pour les interactions GPUI, exécuter les tests concernés avec `--ignored` dans un Mutter headless (`scripts/headless.sh cargo test -p mden-ui <filtre> -- --ignored`), jamais sur le bureau de l’utilisateur. Y lancer aussi l’application pour les vérifications visuelles.
+- Dans ces tests, attendre ou dessiner un frame entre deux événements synthétiques qui dépendent de l’affichage : un frame peut être dessiné ou non entre eux selon le compositeur.

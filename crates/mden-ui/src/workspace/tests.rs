@@ -4796,7 +4796,7 @@ fn editors_open_their_context_menu_under_the_pointer() -> Result<(), Box<dyn std
                 let _ = press("ctrl-1", window, cx);
                 after_draw(window, move |window, cx| {
                     let editor = root.read(cx).active().editor.clone();
-                    let result = (|| {
+                    let result = (|| -> Result<Point<Pixels>, String> {
                         press("ctrl-a", window, cx)?;
                         let inside = editor
                             .read(cx)
@@ -4817,72 +4817,86 @@ fn editors_open_their_context_menu_under_the_pointer() -> Result<(), Box<dyn std
                         if editor.read(cx).context_menu().is_some() {
                             return Err("Escape did not close the editor menu".into());
                         }
-                        click_at(inside, MouseButton::Left, window, cx);
-                        let beta = editor
-                            .read(cx)
-                            .point_for_byte(7)
-                            .ok_or("the source did not paint")?;
-                        click_at(beta, MouseButton::Right, window, cx);
-                        let source = editor.read(cx);
-                        if !source.selected_range().is_empty() || source.position() != (0, 7) {
-                            return Err(format!(
-                                "right-clicking outside the selection left the caret at {:?}",
-                                source.position()
-                            ));
-                        }
-                        let alpha = editor.read(cx).point_for_byte(2).ok_or("no Alpha")?;
-                        let beta = editor.read(cx).point_for_byte(8).ok_or("no beta")?;
-                        double_click_drag(alpha, beta, window, cx);
-                        if editor.read(cx).selected_range() != (0..10) {
-                            return Err(format!(
-                                "double-click then drag selected {:?} instead of whole words",
-                                editor.read(cx).selected_range()
-                            ));
-                        }
-                        press("ctrl-home", window, cx)?;
-                        press("ctrl-right", window, cx)?;
-                        press("ctrl-right", window, cx)?;
-                        press("ctrl-shift-left", window, cx)?;
-                        if editor.read(cx).selected_range() != (6..10) {
-                            return Err(format!(
-                                "Ctrl+arrows selected {:?} instead of the second word",
-                                editor.read(cx).selected_range()
-                            ));
-                        }
-                        press("ctrl-4", window, cx)?;
-                        if editor.read(cx).context_menu().is_some() {
-                            return Err("changing mode kept the editor menu".into());
-                        }
-                        Ok(())
+                        Ok(inside)
                     })();
-                    if result.is_err() {
-                        *finished.borrow_mut() = result;
-                        cx.quit();
-                        return;
-                    }
-                    crate::reader::paint_probe::clear_hits();
+                    let inside = match result {
+                        Ok(inside) => inside,
+                        Err(error) => {
+                            *finished.borrow_mut() = Err(error);
+                            cx.quit();
+                            return;
+                        }
+                    };
+                    // Escape draws the open menu before closing it: click once it is gone.
                     after_draw(window, move |window, cx| {
                         let result = (|| {
-                            let gamma = MARKDOWN.find("Gamma").ok_or("missing paragraph")?;
-                            let target = crate::reader::paint_probe::hit(gamma)
-                                .ok_or("the rendered paragraph did not paint")?;
-                            click_at(target, MouseButton::Right, window, cx);
+                            click_at(inside, MouseButton::Left, window, cx);
+                            let beta = editor
+                                .read(cx)
+                                .point_for_byte(7)
+                                .ok_or("the source did not paint")?;
+                            click_at(beta, MouseButton::Right, window, cx);
                             let source = editor.read(cx);
-                            if !matches!(
-                                source.context_menu().map(|menu| &menu.kind),
-                                Some(MenuKind::Editor { .. })
-                            ) || !source.live().is_some_and(|live| live.editing)
-                                || source.position().0 != 2
-                            {
-                                return Err(
-                                    "right-clicking a rendered block did not edit it with the menu"
-                                        .into(),
-                                );
+                            if !source.selected_range().is_empty() || source.position() != (0, 7) {
+                                return Err(format!(
+                                    "right-clicking outside the selection left the caret at {:?}",
+                                    source.position()
+                                ));
+                            }
+                            let alpha = editor.read(cx).point_for_byte(2).ok_or("no Alpha")?;
+                            let beta = editor.read(cx).point_for_byte(8).ok_or("no beta")?;
+                            double_click_drag(alpha, beta, window, cx);
+                            if editor.read(cx).selected_range() != (0..10) {
+                                return Err(format!(
+                                    "double-click then drag selected {:?} instead of whole words",
+                                    editor.read(cx).selected_range()
+                                ));
+                            }
+                            press("ctrl-home", window, cx)?;
+                            press("ctrl-right", window, cx)?;
+                            press("ctrl-right", window, cx)?;
+                            press("ctrl-shift-left", window, cx)?;
+                            if editor.read(cx).selected_range() != (6..10) {
+                                return Err(format!(
+                                    "Ctrl+arrows selected {:?} instead of the second word",
+                                    editor.read(cx).selected_range()
+                                ));
+                            }
+                            press("ctrl-4", window, cx)?;
+                            if editor.read(cx).context_menu().is_some() {
+                                return Err("changing mode kept the editor menu".into());
                             }
                             Ok(())
                         })();
-                        *finished.borrow_mut() = result;
-                        cx.quit();
+                        if result.is_err() {
+                            *finished.borrow_mut() = result;
+                            cx.quit();
+                            return;
+                        }
+                        crate::reader::paint_probe::clear_hits();
+                        after_draw(window, move |window, cx| {
+                            let result = (|| {
+                                let gamma = MARKDOWN.find("Gamma").ok_or("missing paragraph")?;
+                                let target = crate::reader::paint_probe::hit(gamma)
+                                    .ok_or("the rendered paragraph did not paint")?;
+                                click_at(target, MouseButton::Right, window, cx);
+                                let source = editor.read(cx);
+                                if !matches!(
+                                    source.context_menu().map(|menu| &menu.kind),
+                                    Some(MenuKind::Editor { .. })
+                                ) || !source.live().is_some_and(|live| live.editing)
+                                    || source.position().0 != 2
+                                {
+                                    return Err(
+                                        "right-clicking a rendered block did not edit it with the menu"
+                                            .into(),
+                                    );
+                                }
+                                Ok(())
+                            })();
+                            *finished.borrow_mut() = result;
+                            cx.quit();
+                        });
                     });
                 });
             });
@@ -4918,7 +4932,8 @@ fn context_menus_hide_tooltips_while_open() -> Result<(), Box<dyn std::error::Er
                 };
                 // The folder button at the left end of the status bar.
                 let half = BAR_HEIGHT.to_pixels(window.rem_size()) / 2.;
-                let button = point(half, window.viewport_size().height - half);
+                let content = WindowFrame::new(window).content_bounds(window);
+                let button = point(content.left() + half, content.bottom() - half);
                 window
                     .spawn(cx, async move |cx| {
                         let result = async {
@@ -5401,11 +5416,23 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                                     .read(cx)
                                     .point_for_byte(word + 2)
                                     .ok_or("the source did not paint")?;
+                                // The last frame may still show the previous menu, since Escape draws
+                                // before closing it: let the user see it gone before right-clicking.
+                                window.draw(cx).clear(cx);
+                                crate::menu::probe::forget();
                                 click_at(target, MouseButton::Right, window, cx);
                                 Ok(())
                             })
                             .unwrap_or_else(|error| Err(error.to_string()));
-                        pause().await;
+                        // Wait for the menu to paint: a loaded machine can take several frames.
+                        for _ in 0..40 {
+                            pause().await;
+                            if crate::menu::probe::bounds("spelling-paragraph-language").is_some() {
+                                break;
+                            }
+                        }
+                        // Each hover draws at once: the compositor may report its own pointer
+                        // before the next frame.
                         result = result.and_then(|()| {
                             cx.update_window(handle.into(), |_, window, cx| {
                                 let parent =
@@ -5418,13 +5445,7 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                                     }),
                                     cx,
                                 );
-                                Ok(())
-                            })
-                            .unwrap_or_else(|error| Err(error.to_string()))
-                        });
-                        pause().await;
-                        result = result.and_then(|()| {
-                            cx.update_window(handle.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
                                 let item = crate::menu::probe::bounds(&choice)
                                     .ok_or(format!("hovering did not open {choice}"))?;
                                 // The pointer crosses the submenu before choosing an item.
@@ -5435,13 +5456,7 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                                     }),
                                     cx,
                                 );
-                                Ok(())
-                            })
-                            .unwrap_or_else(|error| Err(error.to_string()))
-                        });
-                        pause().await;
-                        result = result.and_then(|()| {
-                            cx.update_window(handle.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
                                 let item = crate::menu::probe::bounds(&choice)
                                     .ok_or(format!("hovering {choice} closed the submenu"))?;
                                 click_at(item.center(), MouseButton::Left, window, cx);
