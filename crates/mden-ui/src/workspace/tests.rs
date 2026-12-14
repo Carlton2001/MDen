@@ -5266,14 +5266,33 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                                     .point_for_byte(word + 2)
                                     .ok_or("the source did not paint")?;
                                 click_at(target, MouseButton::Right, window, cx);
-                                let suggestions = editor
-                                    .read(cx)
+                                Ok(())
+                            })
+                            .unwrap_or_else(|error| Err(error.to_string()));
+                    }
+                    if result.is_ok() {
+                        let mut suggestions = Vec::new();
+                        for _ in 0..100 {
+                            suggestions = editor.read_with(cx, |editor, _| {
+                                editor
                                     .correction_suggestions()
                                     .map(<[String]>::to_vec)
-                                    .unwrap_or_default();
-                                if !suggestions.iter().any(|word| word == "souris") {
-                                    return Err(format!("suggested {suggestions:?}"));
-                                }
+                                    .unwrap_or_default()
+                            });
+                            if !suggestions.is_empty() {
+                                break;
+                            }
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(20))
+                                .await;
+                        }
+                        if !suggestions.iter().any(|word| word == "souris") {
+                            result = Err(format!("suggested {suggestions:?}"));
+                        }
+                    }
+                    if result.is_ok() {
+                        result = cx
+                            .update_window(handle.into(), |_, window, cx| {
                                 press("escape", window, cx)?;
                                 if editor.read(cx).correction_suggestions().is_some() {
                                     return Err("closing the menu kept the correction".to_owned());

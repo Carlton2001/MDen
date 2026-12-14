@@ -30,6 +30,8 @@ const CACHED_WORDS: usize = 100_000;
 /// Languages remembered per block content.
 const CACHED_BLOCKS: usize = 20_000;
 const SUGGESTIONS: usize = 6;
+/// Words checked per request, so that suggestions need not wait for a whole document.
+const CHECK_BATCH: usize = 256;
 
 /// A spell checker of the system, used from the thread that opened it.
 pub(crate) trait Backend {
@@ -229,11 +231,12 @@ impl Speller {
                 .map(|(dictionary, word)| (dictionary, word.to_owned()))
                 .collect()
         };
-        if !unknown.is_empty() {
+        for batch in unknown.chunks(CHECK_BATCH) {
             let tags = self.dictionaries.clone();
+            let batch = batch.to_vec();
             let checked = self
                 .run(move |backend| {
-                    unknown
+                    batch
                         .into_iter()
                         .map(|(dictionary, word)| {
                             let correct = backend.check(&tags[dictionary], &word);

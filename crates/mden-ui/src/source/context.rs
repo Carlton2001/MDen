@@ -105,7 +105,7 @@ impl SourceEditor {
         }
         self.open_editor_menu(position, cx);
         if let Some((byte, _)) = byte {
-            self.prepare_correction(byte);
+            self.prepare_correction(byte, cx);
         }
     }
 

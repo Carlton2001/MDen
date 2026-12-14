@@ -34,7 +34,9 @@ pub(super) struct Correction {
     range: Range<usize>,
     word: String,
     dictionary: usize,
-    suggestions: Vec<String>,
+    /// Filled in when the checker answers, which can wait for a check in progress.
+    suggestions: Option<Vec<String>>,
+    _lookup: gpui::Task<()>,
 }
 
 impl Spelling {
@@ -160,8 +162,9 @@ impl SourceEditor {
         underline(runs, &marks, style)
     }
 
-    /// Notes the misspelt word at `byte`, if any, for the context menu about to open.
-    pub(super) fn prepare_correction(&mut self, byte: usize) {
+    /// Notes the misspelt word at `byte`, if any, for the context menu about to open, and
+    /// looks up its suggestions in the background.
+    pub(super) fn prepare_correction(&mut self, byte: usize, cx: &mut Context<Self>) {
         self.spelling.correction = None;
         let Some(misspelling) = self.spelling.at(self.document.revision(), byte).cloned() else {
             return;
@@ -174,11 +177,25 @@ impl SourceEditor {
             .rope()
             .byte_slice(misspelling.range.clone())
             .to_string();
+        let dictionary = misspelling.dictionary;
+        let lookup = word.clone();
+        let task = cx.spawn(async move |editor, cx| {
+            let suggestions = cx
+                .background_spawn(async move { speller.suggestions(dictionary, &lookup) })
+                .await;
+            let _ = editor.update(cx, |editor, cx| {
+                if let Some(correction) = &mut editor.spelling.correction {
+                    correction.suggestions = Some(suggestions);
+                    cx.notify();
+                }
+            });
+        });
         self.spelling.correction = Some(Correction {
-            suggestions: speller.suggestions(misspelling.dictionary, &word),
             range: misspelling.range,
             word,
-            dictionary: misspelling.dictionary,
+            dictionary,
+            suggestions: None,
+            _lookup: task,
         });
     }
 
@@ -193,6 +210,7 @@ impl SourceEditor {
         let mut items: Vec<MenuItem> = correction
             .suggestions
             .iter()
+            .flatten()
             .enumerate()
             .map(|(index, suggestion)| {
                 let owner = owner.clone();
@@ -213,7 +231,7 @@ impl SourceEditor {
                 )
             })
             .collect();
-        if items.is_empty() {
+        if correction.suggestions.as_ref().is_some_and(Vec::is_empty) {
             items.push(
                 MenuItem::new(
                     "spelling-no-suggestions",
@@ -266,7 +284,7 @@ impl SourceEditor {
         self.spelling
             .correction
             .as_ref()
-            .map(|correction| correction.suggestions.as_slice())
+            .and_then(|correction| correction.suggestions.as_deref())
     }
 
     #[cfg(test)]
