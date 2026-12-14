@@ -10,6 +10,11 @@ Behaviour of Source, the Code pane in Split and the block being edited in Visual
 * **Suggestions:** In `[label](…)` suggest local paths relative to the document, or to the workspace folder for an untitled draft. Include indexed Markdown files from the workspace. In `![alt](…)` suggest images from the configured asset directory and allow browsing typed relative paths. Inside a link destination beginning with `#`, suggest headings in the current document. HTML export emits the same unique heading anchors. PDF links to heading anchors jump to the corresponding headings. In `[^…]` and `[label][…]` suggest existing footnote and link reference labels. Use `Ctrl+Space` to reopen suggestions, the arrow keys to select, `Tab` or a click to accept, and `Esc` to dismiss.
 * **Tables.** In Source or Visual Editing, pressing `Tab` / `Shift+Tab` inside a table advances cells and auto-pads pipe columns.
 
+## Source editor
+
+* **Active source line.** Blend the accent over the editor background at 10% in light mode and 7% in dark mode, across all wrapped rows of the current line.
+* **Code minimap.** The MDen menu switch is off by default and restored with the session. In Source and the Code pane in Split, show a miniature overview of wrapped lines along the right edge. Keep rows compact at the top and compress only when the document exceeds the pane height. Use the source syntax colors, with number and keyword colors for bold and italic text respectively. Highlight the visible region at the same scale. Click to jump or drag to scroll, preserving Split synchronization.
+
 ## Spell checking
 
 * **Scope.** In Source (including the Code pane in Split) and the block being edited in Visual Editing, underline misspelt words with a wavy line in the danger color.
