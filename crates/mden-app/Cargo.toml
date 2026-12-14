@@ -5,8 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-default = ["pdf-export"]
-pdf-export = ["mden-export/pdf-export", "mden-ui/pdf-export"]
+default = ["math", "pdf-export"]
+math = ["mden-export/math"]
+pdf-export = ["math", "mden-export/pdf-export", "mden-ui/pdf-export"]
 
 [[bin]]
 name = "mden"

@@ -54,6 +54,9 @@ pub(crate) type Revision = (u64, u64);
 
 pub(crate) type Links = Rc<[(Range<usize>, SharedString)]>;
 
+/// Displayed ranges copied as other text, such as formulas copied as their source.
+pub(crate) type Replacements<'a> = &'a [(Range<usize>, SharedString)];
+
 /// A selectable text painted in the last frame.
 pub(super) struct Hit {
     key: (usize, usize),
@@ -362,6 +365,30 @@ pub(super) struct Slot {
     selected: Option<Range<usize>>,
 }
 
+impl Slot {
+    pub fn is_selected(&self) -> bool {
+        self.selected.is_some()
+    }
+}
+
+/// The selected part of `text`, with the replacements it touches.
+fn copied(text: &str, selected: Range<usize>, replacements: Replacements) -> String {
+    let mut copied = String::new();
+    let mut offset = selected.start;
+    for (range, replacement) in replacements {
+        if range.end <= offset || range.start >= selected.end {
+            continue;
+        }
+        copied.push_str(&text[offset..range.start.max(offset)]);
+        copied.push_str(replacement);
+        offset = range.end;
+    }
+    if offset < selected.end {
+        copied.push_str(&text[offset..selected.end]);
+    }
+    copied
+}
+
 impl Fragments {
     /// Paints a row of the reader and records where its texts are.
     pub fn painting(
@@ -391,6 +418,11 @@ impl Fragments {
     }
 
     pub fn slot(&self, text: &str, joiner: Joiner) -> Slot {
+        self.replacing_slot(text, joiner, &[])
+    }
+
+    /// A slot whose `replacements` are copied whole as soon as the selection touches them.
+    pub fn replacing_slot(&self, text: &str, joiner: Joiner, replacements: Replacements) -> Slot {
         let fragment = self.next.get();
         self.next.set(fragment + 1);
         let key = (self.row, fragment);
@@ -400,7 +432,7 @@ impl Fragments {
         if let (Sink::Collect(texts), Some(selected)) = (&self.sink, &selected) {
             texts
                 .borrow_mut()
-                .push((text[selected.clone()].to_owned(), joiner));
+                .push((copied(text, selected.clone(), replacements), joiner));
         }
         Slot { key, selected }
     }
@@ -551,6 +583,20 @@ mod tests {
             ],
         ]);
         assert_eq!(copied, "Title\n\nA\tB\n1\t2");
+    }
+
+    #[test]
+    fn copies_a_touched_formula_as_its_whole_source() {
+        let text = "a \u{202f}\u{202f} b";
+        let formula = 2..2 + 2 * '\u{202f}'.len_utf8();
+        let replacements = [(formula.clone(), SharedString::from("$x$"))];
+        assert_eq!(copied(text, 0..text.len(), &replacements), "a $x$ b");
+        assert_eq!(
+            copied(text, formula.start + 3..text.len(), &replacements),
+            "$x$ b"
+        );
+        assert_eq!(copied(text, 0..1, &replacements), "a");
+        assert_eq!(copied(text, formula.end..text.len(), &replacements), " b");
     }
 
     #[test]

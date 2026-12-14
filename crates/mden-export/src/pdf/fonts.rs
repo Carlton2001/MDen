@@ -46,7 +46,10 @@ fn metadata(data: &[u8], index: u32) -> Option<FontInfo> {
     }
     let info = FontInfo::new(data, index)?;
     // Locally installed versions must not change the bundled defaults.
-    if info.family.eq_ignore_ascii_case(TEXT) || info.family.eq_ignore_ascii_case(CODE) {
+    if [TEXT, CODE, mden_math::FONT_FAMILY]
+        .iter()
+        .any(|family| info.family.eq_ignore_ascii_case(family))
+    {
         return None;
     }
     Some(info)
@@ -60,6 +63,7 @@ impl Catalog {
             include_bytes!("../../../../assets/fonts/inter/Inter-SemiBold.ttf"),
             include_bytes!("../../../../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"),
             include_bytes!("../../../../assets/fonts/jetbrains-mono/JetBrainsMono-Italic.ttf"),
+            mden_math::FONT,
         ];
         let mut book = FontBook::new();
         let mut slots = Vec::new();
@@ -79,7 +83,7 @@ impl Catalog {
         let mut text = vec![TEXT.to_owned()];
         let mut code = vec![CODE.to_owned()];
         for (name, mut faces) in book.families() {
-            if name != TEXT && name != CODE {
+            if name != TEXT && name != CODE && name != mden_math::FONT_FAMILY {
                 text.push(name.to_owned());
                 if faces.all(|face| face.flags.contains(FontFlags::MONOSPACE)) {
                     code.push(name.to_owned());

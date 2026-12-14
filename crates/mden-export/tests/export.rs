@@ -456,3 +456,38 @@ fn pdf_break_positions_follow_visible_blocks() -> io::Result<()> {
     assert!(source[second[0].byte..].starts_with("| A"));
     Ok(())
 }
+
+const MATH: &str = "# Formules\n\nInline $a^2 + b^2 = c^2$ for 5 $ only, and $\\frac{1}$.\n\n$$\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}$$\n";
+
+#[cfg(feature = "math")]
+#[test]
+fn html_draws_formulas_as_images_and_shows_invalid_ones_as_source() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("math.html");
+    Format::Html.write(&Document::new(MATH, None), &output)?;
+    let html = fs::read_to_string(output)?;
+    assert_eq!(
+        html.matches("<img src=\"data:image/svg+xml;base64,")
+            .count(),
+        2
+    );
+    assert!(html.contains("alt=\"a^2 + b^2 = c^2\""));
+    assert!(html.contains("<span class=\"math-display\"><img"));
+    assert!(html.contains("vertical-align: -"));
+    assert!(html.contains("<code class=\"math-inline math-error\">$\\frac{1}$</code>"));
+    assert!(html.contains("for 5 $ only"));
+    Ok(())
+}
+
+#[cfg(feature = "pdf-export")]
+#[test]
+fn pdf_typesets_formulas_with_the_math_font() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("math.pdf");
+    Format::Pdf.write(&Document::new(MATH, None), &output)?;
+    let bytes = fs::read(output)?;
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert!(pdf.contains("NewCMMath-Regular"));
+    assert!(pdf.contains("JetBrainsMono-Regular"));
+    Ok(())
+}

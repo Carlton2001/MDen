@@ -18,6 +18,8 @@ install -Dm644 assets/icons/mden/mden-48.png "$stage/share/icons/hicolor/48x48/a
 install -Dm644 packaging/linux/mden-markdown.xml "$stage/share/mime/packages/mden-markdown.xml"
 install -Dm644 assets/fonts/inter/OFL.txt "$stage/share/licenses/mden/Inter-OFL.txt"
 install -Dm644 assets/fonts/jetbrains-mono/OFL.txt "$stage/share/licenses/mden/JetBrainsMono-OFL.txt"
+install -Dm644 assets/fonts/newcm/GUST-FONT-LICENSE.txt "$stage/share/licenses/mden/NewComputerModern-GUST-FONT-LICENSE.txt"
+install -Dm644 assets/math/mitex/LICENSE "$stage/share/licenses/mden/MiTeX-LICENSE.txt"
 install -Dm644 assets/icons/lucide/LICENSE "$stage/share/licenses/mden/Lucide-LICENSE.txt"
 install -Dm644 assets/syntaxes/*.txt assets/syntaxes/*.md -t "$stage/share/licenses/mden/"
 mkdir -p target/dist

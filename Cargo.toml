@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/mden-app", "crates/mden-core", "crates/mden-export", "crates/mden-ui"]
+members = [
+    "crates/mden-app",
+    "crates/mden-core",
+    "crates/mden-export",
+    "crates/mden-math",
+    "crates/mden-ui",
+]
 resolver = "3"
 
 [workspace.package]
@@ -12,12 +18,14 @@ gpui = { git = "https://github.com/zed-industries/zed.git", rev = "d62d34e7670e8
 gpui_platform = { git = "https://github.com/zed-industries/zed.git", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", default-features = false }
 mden-core = { path = "crates/mden-core" }
 mden-export = { path = "crates/mden-export" }
+mden-math = { path = "crates/mden-math" }
 mden-ui = { path = "crates/mden-ui" }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }
 regex = "1"
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
+typst = "0.13.1"
 unicode-segmentation = "1"
 
 # Line tables keep file and line in backtraces; full debug information makes

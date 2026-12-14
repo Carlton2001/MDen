@@ -16,6 +16,8 @@ use typst::{
     utils::LazyHash,
 };
 
+use mden_math::quoted;
+
 use crate::{image, presentation, safe_link, title};
 
 static LIBRARY: LazyLock<LazyHash<Library>> = LazyLock::new(|| LazyHash::new(Library::default()));
@@ -143,6 +145,14 @@ impl PdfSource {
 #let quote-background = rgb("{QUOTE_BACKGROUND:06x}")
 #let table-header = rgb("{TABLE_HEADER:06x}")
 #let table-text = rgb("{TABLE_TEXT:06x}")"#
+        )
+        .unwrap();
+        conversion.output.push_str(mden_math::IMPORT);
+        writeln!(
+            conversion.output,
+            "#show math.equation: set text(font: {}, size: {}em)",
+            quoted(mden_math::FONT_FAMILY),
+            mden_math::SCALE
         )
         .unwrap();
         conversion.output.push_str(
@@ -343,6 +353,13 @@ impl World for PdfWorld<'_> {
     fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.main() {
             Ok(self.source.clone())
+        } else if let Some(text) = id
+            .package()
+            .is_none()
+            .then(|| mden_math::library_source(&id.vpath().as_rooted_path().to_string_lossy()))
+            .flatten()
+        {
+            Ok(Source::new(id, text.into()))
         } else {
             Err(FileError::AccessDenied)
         }
@@ -387,6 +404,8 @@ impl<'a> Conversion<'a> {
                 Event::Code(code) => {
                     write!(self.output, "#raw({})", quoted(code)).ok();
                 }
+                Event::InlineMath(latex) => self.math(latex, false),
+                Event::DisplayMath(latex) => self.math(latex, true),
                 Event::Html(text) => {
                     let mut raw = text.to_string();
                     while let Some(SpannedEvent {
@@ -595,7 +614,10 @@ impl<'a> Conversion<'a> {
                         break;
                     }
                 }
-                Event::Text(text) | Event::Code(text) => alt.push_str(text),
+                Event::Text(text)
+                | Event::Code(text)
+                | Event::InlineMath(text)
+                | Event::DisplayMath(text) => alt.push_str(text),
                 Event::SoftBreak | Event::HardBreak => alt.push(' '),
                 _ => {}
             }
@@ -680,23 +702,19 @@ impl<'a> Conversion<'a> {
     fn text(&mut self, text: &str) {
         write!(self.output, "#text({})", quoted(text)).ok();
     }
-}
 
-fn quoted(text: &str) -> String {
-    let mut output = String::from("\"");
-    for character in text.chars() {
-        match character {
-            '"' => output.push_str("\\\""),
-            '\\' => output.push_str("\\\\"),
-            '\n' => output.push_str("\\n"),
-            '\r' => output.push_str("\\r"),
-            '\t' => output.push_str("\\t"),
-            control if control.is_control() => {
-                write!(output, "\\u{{{:x}}}", control as u32).ok();
+    /// Typesets a formula, or shows its source when Typst cannot.
+    fn math(&mut self, latex: &str, display: bool) {
+        match mden_math::render(latex, display)
+            .ok()
+            .and_then(|_| mden_math::expression(latex, display).ok())
+        {
+            Some(expression) => write!(self.output, "#{expression}").ok(),
+            None => {
+                let delimiter = if display { "$$" } else { "$" };
+                let source = format!("{delimiter}{latex}{delimiter}");
+                write!(self.output, "#raw({})", quoted(&source)).ok()
             }
-            character => output.push(character),
-        }
+        };
     }
-    output.push('"');
-    output
 }

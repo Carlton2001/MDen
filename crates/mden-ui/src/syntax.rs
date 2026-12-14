@@ -34,6 +34,44 @@ fn fences(ast: &DocumentAst) -> impl Iterator<Item = (CodeId, &[SpannedEvent])> 
     })
 }
 
+/// Source ranges of inline and display formulas, in order.
+fn formulas(ast: &DocumentAst) -> Vec<Range<usize>> {
+    ast.blocks
+        .iter()
+        .flat_map(|block| &block.events)
+        .filter(|span| matches!(span.event, Event::InlineMath(_) | Event::DisplayMath(_)))
+        .map(|span| span.byte_range.clone())
+        .collect()
+}
+
+/// The parts of `spans` outside the sorted, disjoint `ranges`.
+fn outside(spans: Vec<Span>, ranges: &[Range<usize>]) -> Vec<Span> {
+    let mut parts = Vec::with_capacity(spans.len());
+    for span in spans {
+        let mut start = span.range.start;
+        let first = ranges.partition_point(|range| range.end <= start);
+        for range in ranges[first..]
+            .iter()
+            .take_while(|range| range.start < span.range.end)
+        {
+            if start < range.start {
+                parts.push(Span {
+                    range: start..range.start,
+                    kind: span.kind,
+                });
+            }
+            start = start.max(range.end);
+        }
+        if start < span.range.end {
+            parts.push(Span {
+                range: start..span.range.end,
+                kind: span.kind,
+            });
+        }
+    }
+    parts
+}
+
 #[derive(Default)]
 pub(crate) struct Syntax {
     source: Vec<Span>,
@@ -323,7 +361,15 @@ impl Syntax {
                 }
             }
         }
-        if !self.blocks.is_empty() {
+        let formulas = formulas(ast);
+        if !formulas.is_empty() {
+            // Formulas own their content: Markdown marks such as `_` do not apply inside them.
+            let spans = std::mem::take(&mut self.source);
+            self.source = outside(spans, &formulas);
+            self.source
+                .extend(formulas.into_iter().map(|range| Span { range, kind: 3 }));
+            self.source.sort_by_key(|s| s.range.start);
+        } else if !self.blocks.is_empty() {
             self.source.sort_by_key(|s| s.range.start);
         }
     }
@@ -478,6 +524,28 @@ mod tests {
             syntax.minimap_colors(url, theme.foreground, theme)(url),
             theme.keyword
         );
+    }
+
+    #[test]
+    fn formulas_are_coloured_as_a_whole() {
+        let text = "*Aire* $a_1 * b_2$ et\n\n$$x_{i}$$\n";
+        let doc = Document::new(text, None);
+        let mut syntax = Syntax::default();
+        let jobs = syntax.prepare(&doc);
+        syntax.finish(doc.ast(), jobs.analyse());
+        let spans: Vec<_> = syntax
+            .source
+            .iter()
+            .map(|span| (&text[span.range.clone()], span.kind))
+            .collect();
+        assert!(spans.contains(&("$a_1 * b_2$", 3)), "{spans:?}");
+        assert!(spans.contains(&("$$x_{i}$$", 3)), "{spans:?}");
+        assert!(spans.contains(&("Aire", 10)), "{spans:?}");
+        assert!(syntax.source.is_sorted_by_key(|span| span.range.start));
+        let formula = text.find('$').unwrap()..text.find(" et").unwrap();
+        assert!(syntax.source.iter().all(|span| span.kind == 3
+            || span.range.end <= formula.start
+            || span.range.start >= formula.end));
     }
 
     #[test]

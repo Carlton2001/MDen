@@ -258,3 +258,32 @@ fn footnotes_keep_their_number_and_follow_edits() {
         doc.apply_edit(0..0, "Intro\n\n").unwrap();
     }
 }
+
+#[test]
+fn parses_inline_and_display_math_but_leaves_prices_as_text() {
+    let source = "# Aire $\\pi r^2$\n\nPrix : 5 $ ou 10 $, et $a+b$.\n\n$$\\sum_i x_i$$\n";
+    let ast = DocumentAst::parse(source);
+    assert_eq!(ast.outline[0].title, "Aire \\pi r^2");
+    let math: Vec<_> = ast
+        .blocks
+        .iter()
+        .flat_map(|block| &block.events)
+        .filter_map(|span| match &span.event {
+            Event::InlineMath(text) => {
+                Some((false, text.to_string(), &source[span.byte_range.clone()]))
+            }
+            Event::DisplayMath(text) => {
+                Some((true, text.to_string(), &source[span.byte_range.clone()]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        math,
+        [
+            (false, "\\pi r^2".into(), "$\\pi r^2$"),
+            (false, "a+b".into(), "$a+b$"),
+            (true, "\\sum_i x_i".into(), "$$\\sum_i x_i$$"),
+        ]
+    );
+}

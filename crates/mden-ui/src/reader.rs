@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Div, Entity,
     ExternalPaths, FontStyle, FontWeight, HighlightStyle, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Rems, Resource, SharedString, StyledText, TextAlign,
-    TextLayout, Window, canvas, div, list, point, prelude::*, quad, rems, rgb, rgba, size,
+    TextLayout, Window, canvas, div, list, point, prelude::*, quad, rems, rgb, size,
 };
 
 use mden_core::{
@@ -28,11 +28,12 @@ use crate::{
     menu::{self, MenuItem, MenuKind},
     source::{LINE_HEIGHT, NavigateToLine, OpenMarkdownLink, SourceEditor},
     syntax::Syntax,
-    theme::{MONOSPACE, Palette},
+    theme::{INTERFACE_FONT, MONOSPACE, Palette},
 };
 
 mod html_image;
 mod links;
+mod math;
 mod selection;
 use links::LinkAction;
 use selection::{Fragments, Joiner};
@@ -41,6 +42,8 @@ pub(crate) use selection::{Revision, Selection};
 pub(crate) const READING_COLUMN_WIDTH: Rems = rems(60.);
 pub(crate) const COLUMN_PADDING: Rems = rems(1.5);
 const READING_FONT_SIZE: Rems = rems(1.);
+/// Size of superscripts and subscripts relative to the text.
+const SCRIPT_SCALE: f32 = 0.7;
 
 pub(crate) fn reader(
     editor: gpui::Entity<SourceEditor>,
@@ -117,6 +120,7 @@ fn reader_row(
                 revision: document.revision(),
                 live: false,
                 rem_size,
+                text_system: cx.text_system().clone(),
                 i18n: I18n::get(cx),
                 fragments: Some(fragments),
             },
@@ -438,6 +442,7 @@ pub(crate) fn preview(
                     revision: document.revision(),
                     live: true,
                     rem_size,
+                    text_system: cx.text_system().clone(),
                     i18n: I18n::get(cx),
                     fragments: None,
                 },
@@ -611,7 +616,7 @@ fn metadata(
 
 fn metadata_contents(contents: &str, theme: Palette, fragments: Option<&Rc<Fragments>>) -> Div {
     let content = SharedString::from(contents.to_owned());
-    let (text, hit) = selectable(&content, Vec::new(), fragments, Joiner::Line, None);
+    let (text, hit) = selectable(&content, Vec::new(), fragments, Joiner::Line, None, &[]);
     div()
         .rounded_md()
         .bg(rgb(theme.surface))
@@ -629,6 +634,7 @@ fn selectable(
     fragments: Option<&Rc<Fragments>>,
     joiner: Joiner,
     links: Option<selection::Links>,
+    replacements: selection::Replacements,
 ) -> (StyledText, Option<AnyElement>) {
     let Some(fragments) = fragments else {
         return (
@@ -636,7 +642,7 @@ fn selectable(
             None,
         );
     };
-    let slot = fragments.slot(content, joiner);
+    let slot = fragments.replacing_slot(content, joiner, replacements);
     let text =
         StyledText::new(content.clone()).with_highlights(fragments.highlights(highlights, &slot));
     let hit = fragments
@@ -680,6 +686,7 @@ struct Interaction {
     revision: u64,
     live: bool,
     rem_size: Pixels,
+    text_system: std::sync::Arc<gpui::TextSystem>,
     i18n: I18n,
     /// Numbers the selectable texts of a reader row.
     fragments: Option<Rc<Fragments>>,
@@ -781,6 +788,7 @@ fn render_code(
         interaction.fragments.as_ref(),
         Joiner::Line,
         None,
+        &[],
     );
     let copy = content.clone();
     div()
@@ -854,7 +862,7 @@ fn render_flow(
     syntax: &Syntax,
     interaction: &Interaction,
 ) -> Div {
-    let mut inline = Inline::new(theme, interaction.rem_size);
+    let mut inline = Inline::new(theme, interaction.rem_size).measured(interaction);
     let mut containers = Vec::new();
     let mut lists = Vec::new();
     let mut markers = Vec::new();
@@ -974,7 +982,10 @@ fn render_flow(
                                 break;
                             }
                         }
-                        Event::Text(text) | Event::Code(text) => alt.push_str(text),
+                        Event::Text(text)
+                        | Event::Code(text)
+                        | Event::InlineMath(text)
+                        | Event::DisplayMath(text) => alt.push_str(text),
                         Event::SoftBreak | Event::HardBreak => alt.push(' '),
                         _ => {}
                     }
@@ -988,6 +999,17 @@ fn render_flow(
                         alt,
                         title.to_string(),
                         theme,
+                    ));
+            }
+            Event::DisplayMath(latex) => {
+                body = inline
+                    .append_to(body, ("math-before", index), interaction)
+                    .child(math::display(
+                        index,
+                        latex,
+                        span.byte_range.start,
+                        theme,
+                        interaction,
                     ));
             }
             _ => inline.mapped_event(span, interaction.live, document),
@@ -1086,7 +1108,7 @@ fn render_table(
         .border_color(rgb(theme.border))
         .overflow_hidden();
     let mut row = div();
-    let mut cell = Inline::new(theme, interaction.rem_size);
+    let mut cell = Inline::new(theme, interaction.rem_size).measured(interaction);
     let mut align = &[][..];
     let mut column = 0;
     let mut row_number: usize = 0;
@@ -1116,17 +1138,19 @@ fn render_table(
             }
             Event::End(TagEnd::TableCell) => {
                 let id = ("table-cell", row_number * align.len() + column);
-                let rendered =
-                    std::mem::replace(&mut cell, Inline::new(theme, interaction.rem_size))
-                        .interactive(
-                            id,
-                            interaction,
-                            if column > 0 {
-                                Joiner::Cell
-                            } else {
-                                Joiner::Line
-                            },
-                        );
+                let rendered = std::mem::replace(
+                    &mut cell,
+                    Inline::new(theme, interaction.rem_size).measured(interaction),
+                )
+                .interactive(
+                    id,
+                    interaction,
+                    if column > 0 {
+                        Joiner::Cell
+                    } else {
+                        Joiner::Line
+                    },
+                );
                 row = row.child(
                     div()
                         .flex_1()
@@ -1176,6 +1200,8 @@ struct ScriptRun {
     style: HighlightStyle,
     superscript: bool,
     code: bool,
+    /// The text drawn over spaces reserving its reduced width, or none when the range holds it.
+    text: Option<SharedString>,
 }
 
 struct Inline {
@@ -1192,6 +1218,11 @@ struct Inline {
     mark: usize,
     script: Vec<InlineStyle>,
     scripts: Vec<ScriptRun>,
+    formulas: Vec<math::InlineMath>,
+    /// Formulas and scripts copied as their source text.
+    sources: Vec<(Range<usize>, SharedString)>,
+    /// Measures scripts so that they only take their reduced width.
+    text_system: Option<std::sync::Arc<gpui::TextSystem>>,
     destination: Option<String>,
     trailing_separator: bool,
     has_explicit_break: bool,
@@ -1216,6 +1247,9 @@ impl Inline {
             mark: 0,
             script: Vec::new(),
             scripts: Vec::new(),
+            formulas: Vec::new(),
+            sources: Vec::new(),
+            text_system: None,
             destination: None,
             trailing_separator: false,
             has_explicit_break: false,
@@ -1223,6 +1257,30 @@ impl Inline {
             links: Vec::new(),
             strikethrough_thickness: RULE_WIDTH.to_pixels(rem_size),
         }
+    }
+
+    fn measured(mut self, interaction: &Interaction) -> Self {
+        self.text_system = Some(interaction.text_system.clone());
+        self
+    }
+
+    /// The width in ems of `text` drawn as a superscript or subscript, when it can be measured.
+    fn script_width(&self, text: &str, code: bool) -> Option<f32> {
+        let text_system = self.text_system.as_ref()?;
+        let mut font = gpui::font(if code { MONOSPACE } else { INTERFACE_FONT });
+        if self.strong > 0 {
+            font.weight = FontWeight::SEMIBOLD;
+        }
+        if self.emphasis > 0 {
+            font.style = FontStyle::Italic;
+        }
+        let font = text_system.resolve_font(&font);
+        let size = gpui::px(100.);
+        let mut width = Pixels::ZERO;
+        for character in text.chars() {
+            width += text_system.advance(font, size, character).ok()?.width;
+        }
+        Some(width / size * SCRIPT_SCALE)
     }
 
     fn line_break(&mut self) {
@@ -1235,9 +1293,18 @@ impl Inline {
     fn push(&mut self, text: &str, code: bool) {
         let start = self.text.len();
         self.trailing_separator = false;
-        self.text.push_str(text);
         let code = code || self.html_code > 0;
-        if code {
+        // A script reserves its reduced width with spaces and the overlay draws its text.
+        let script = if self.script.is_empty() || text.contains('\n') {
+            None
+        } else {
+            self.script_width(text, code)
+        };
+        match script {
+            Some(width) => self.text.push_str(&math::placeholder(width)),
+            None => self.text.push_str(text),
+        }
+        if code && script.is_none() {
             self.code_ranges.push(start..self.text.len());
         }
         if self.strong > 0
@@ -1265,14 +1332,21 @@ impl Inline {
                 }),
                 ..Default::default()
             };
-            if let Some(script) = self.script.last() {
+            if let Some(kind) = self.script.last() {
+                let replaced = script.map(|_| SharedString::from(text.to_owned()));
+                if let Some(text) = &replaced {
+                    self.sources.push((range.clone(), text.clone()));
+                }
                 self.scripts.push(ScriptRun {
                     range: range.clone(),
                     style,
-                    superscript: *script == InlineStyle::Superscript,
+                    superscript: *kind == InlineStyle::Superscript,
                     code,
+                    text: replaced,
                 });
-                style.color = Some(rgba(0).into());
+                // Text styles blend highlight colours, so only fading hides the full-size glyphs.
+                style.color = None;
+                style.fade_out = Some(1.);
                 style.underline = None;
                 style.strikethrough = None;
             }
@@ -1286,6 +1360,7 @@ impl Inline {
                 self.push(text, false)
             }
             Event::Code(text) => self.push(text, true),
+            Event::InlineMath(latex) => self.math(latex),
 
             Event::SoftBreak if !self.text.ends_with('\n') => self.push(" ", false),
             Event::HardBreak => self.explicit_break(),
@@ -1304,6 +1379,36 @@ impl Inline {
             Event::Start(Tag::Strikethrough) => self.strike += 1,
             Event::End(TagEnd::Strikethrough) => self.strike = self.strike.saturating_sub(1),
             _ => {}
+        }
+    }
+
+    /// Reserves the width of a formula, or shows its source when Typst cannot typeset it.
+    fn math(&mut self, latex: &str) {
+        let source = math::source(latex, false);
+        let start = self.text.len();
+        match mden_math::render(latex, false) {
+            Ok(formula) => {
+                self.trailing_separator = false;
+                self.text
+                    .push_str(&math::placeholder(formula.width * mden_math::SCALE));
+                let range = start..self.text.len();
+                self.formulas.push(math::InlineMath {
+                    range: range.clone(),
+                    formula,
+                    color: (self.link > 0).then(|| rgb(self.theme.accent).into()),
+                });
+                self.sources.push((range, source));
+            }
+            Err(_) => {
+                self.push(&source, true);
+                // Highlights must not overlap: recolour the one `push` gave the source.
+                if mden_math::ENABLED
+                    && let Some((range, style)) = self.highlights.last_mut()
+                    && range.start == start
+                {
+                    style.color = Some(rgb(self.theme.danger).into());
+                }
+            }
         }
     }
 
@@ -1416,6 +1521,8 @@ impl Inline {
             highlights: std::mem::take(&mut self.highlights),
             code_ranges: std::mem::take(&mut self.code_ranges),
             scripts: std::mem::take(&mut self.scripts),
+            formulas: std::mem::take(&mut self.formulas),
+            sources: std::mem::take(&mut self.sources),
             trailing_separator: std::mem::take(&mut self.trailing_separator),
             has_explicit_break: std::mem::take(&mut self.has_explicit_break),
             targets: std::mem::take(&mut self.targets),
@@ -1456,6 +1563,7 @@ impl Inline {
             interaction.fragments.as_ref(),
             joiner,
             Some(links),
+            &self.sources,
         );
         let text =
             text.with_font_family_overrides(self.code_ranges.into_iter().filter_map(|range| {
@@ -1465,6 +1573,7 @@ impl Inline {
         if hit.is_none()
             && self.targets.is_empty()
             && self.scripts.is_empty()
+            && self.formulas.is_empty()
             && self.links.is_empty()
         {
             return text.into_any_element();
@@ -1486,6 +1595,9 @@ impl Inline {
             .children(hit)
             .when(!self.scripts.is_empty(), |text| {
                 text.child(script_overlay(layout.clone(), content, self.scripts))
+            })
+            .when(!self.formulas.is_empty(), |text| {
+                text.child(math::overlay(layout.clone(), self.formulas))
             })
             .when(!tasks.is_empty(), |text| {
                 let layout = layout.clone();
@@ -1619,6 +1731,28 @@ fn script_overlay(layout: TextLayout, text: SharedString, runs: Vec<ScriptRun>) 
                 if run.code {
                     style.font_family = MONOSPACE.into();
                 }
+                let shift = font_size * if run.superscript { -0.22 } else { 0.23 };
+                if let Some(script) = &run.text {
+                    let Some(start) = layout.position_for_index(run.range.start) else {
+                        continue;
+                    };
+                    let line = window.text_system().shape_line(
+                        script.clone(),
+                        font_size * SCRIPT_SCALE,
+                        &[style.to_run(script.len())],
+                        None,
+                    );
+                    // Centre the text on the reserved spaces unless a line wraps inside them.
+                    let left = match layout.position_for_index(run.range.end) {
+                        Some(end) if end.y == start.y => {
+                            start.x + (end.x - start.x - line.width) / 2.
+                        }
+                        _ => start.x,
+                    };
+                    let position = point(left, start.y + shift);
+                    let _ = line.paint(position, line_height, TextAlign::Left, None, window, cx);
+                    continue;
+                }
                 for (offset, cluster) in text[run.range.clone()].grapheme_indices(true) {
                     if cluster.contains('\n') {
                         continue;
@@ -1627,10 +1761,10 @@ fn script_overlay(layout: TextLayout, text: SharedString, runs: Vec<ScriptRun>) 
                     else {
                         continue;
                     };
-                    position.y += font_size * if run.superscript { -0.22 } else { 0.23 };
+                    position.y += shift;
                     let line = window.text_system().shape_line(
                         cluster.to_owned().into(),
-                        font_size * 0.7,
+                        font_size * SCRIPT_SCALE,
                         &[style.to_run(cluster.len())],
                         None,
                     );
@@ -1759,5 +1893,28 @@ pub(crate) mod paint_probe {
 
     pub fn clear_hits() {
         PAINTED_TARGETS.with_borrow_mut(Vec::clear);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TextStyle;
+
+    use super::*;
+
+    #[test]
+    fn scripts_hide_their_full_size_glyphs_under_the_overlay()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let theme = crate::Themes::load()?.light;
+        let mut inline = Inline::new(theme, DEFAULT_REM_SIZE);
+        inline.push("x", false);
+        inline.html_style(InlineStyle::Superscript, true);
+        inline.push("2", false);
+        inline.html_style(InlineStyle::Superscript, false);
+        let (range, style) = inline.highlights.last().ok_or("no highlight")?;
+        assert_eq!(&inline.text[range.clone()], "2");
+        assert_eq!(TextStyle::default().highlight(*style).color.a, 0.);
+        assert_eq!(inline.scripts.len(), 1);
+        Ok(())
     }
 }

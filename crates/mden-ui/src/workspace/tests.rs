@@ -477,7 +477,7 @@ fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
                     if workspace.folder.as_ref() != Some(&folder)
                         || !workspace.sidebar_open
                         || workspace.tabs.len() != 1
-                        || workspace.active().editor.read(cx).document().path() != Some(&first)
+                        || workspace.active().editor.read(cx).document().path() != Some(first.as_path())
                     {
                         *finished.borrow_mut() = Err("the drop on the empty workspace did not open the folder and file");
                         cx.quit();
@@ -497,7 +497,7 @@ fn dropping_paths_opens_tabs_and_a_folder_from_the_workspace_and_source()
                         after_draw(window, move |window, cx| {
                             let workspace = root.read(cx);
                             if workspace.tabs.len() != 2
-                                || workspace.active().editor.read(cx).document().path() != Some(&first)
+                                || workspace.active().editor.read(cx).document().path() != Some(first.as_path())
                             {
                                 *finished.borrow_mut() = Err("the drop over Source did not open the new file and select the existing tab");
                                 cx.quit();
@@ -1740,7 +1740,7 @@ fn relative_markdown_links_open_and_reuse_tabs_from_the_rendered_pane()
                 click_at(hit, MouseButton::Left, window, cx);
                 after_draw(window, move |window, cx| {
                     let opened = weak.update(cx, |workspace, cx| {
-                        if workspace.active().editor.read(cx).document().path() != Some(&target) {
+                        if workspace.active().editor.read(cx).document().path() != Some(target.as_path()) {
                             return None;
                         }
                         workspace.select_tab(source, window, cx);
@@ -1763,7 +1763,7 @@ fn relative_markdown_links_open_and_reuse_tabs_from_the_rendered_pane()
                         after_draw(window, move |_, cx| {
                             *finished.borrow_mut() = weak.update(cx, |workspace, cx| {
                                 let editor = workspace.active().editor.read(cx);
-                                if editor.document().path() == Some(&target)
+                                if editor.document().path() == Some(target.as_path())
                                     && editor.position().0 == 2
                                     && workspace.tabs.len() == tab_count
                                     && workspace.mode == Mode::Split
@@ -4709,6 +4709,59 @@ fn the_reader_selects_copies_and_offers_a_context_menu() -> Result<(), Box<dyn s
                             || !copied.ends_with("See the site.")
                         {
                             return Err(format!("Ctrl+A then Ctrl+C copied {copied:?}"));
+                        }
+                        Ok(())
+                    })();
+                    *finished.borrow_mut() = result;
+                    cx.quit();
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_reader_copies_formulas_and_scripts_as_their_source() -> Result<(), Box<dyn std::error::Error>>
+{
+    const MARKDOWN: &str =
+        "Area $\\pi r^2$ and $\\frac{1}$.\n\n$$\\sum_{i=1}^{n} i$$\n\nEnd with H<sub>2</sub>O.\n";
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Some(handle) = open_document_window(MARKDOWN, themes, cx) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                let _ = press("ctrl-2", window, cx);
+                after_draw(window, move |window, cx| {
+                    let result = (|| {
+                        let editor = root.read(cx).active().editor.clone();
+                        let area = editor
+                            .read(cx)
+                            .reader_selection
+                            .text_point("Area", 0)
+                            .ok_or("the paragraph did not paint")?;
+                        let end = editor
+                            .read(cx)
+                            .reader_selection
+                            .text_point("O.", 1)
+                            .ok_or("the last paragraph did not paint")?;
+                        drag(area, end, window, cx);
+                        let copied = crate::reader::selected_text(&editor, cx);
+                        let expected =
+                            "Area $\\pi r^2$ and $\\frac{1}$.\n\n$$\\sum_{i=1}^{n} i$$\n\nEnd with H2O";
+                        if copied.as_deref() != Some(expected) {
+                            return Err(format!("copied {copied:?}"));
                         }
                         Ok(())
                     })();

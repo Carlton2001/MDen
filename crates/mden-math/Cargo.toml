@@ -1,0 +1,16 @@
+[package]
+name = "mden-math"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Typesets formulas with Typst; without it every formula is shown as written.
+typeset = ["dep:mitex", "dep:mitex-spec-gen", "dep:typst", "dep:typst-svg"]
+
+[dependencies]
+mitex = { version = "0.2.4", optional = true }
+# Use the specification shipped with MiTeX rather than generating it with a local Typst.
+mitex-spec-gen = { version = "0.2.4", features = ["prebuilt"], optional = true }
+typst = { workspace = true, optional = true }
+typst-svg = { version = "0.13.1", optional = true }

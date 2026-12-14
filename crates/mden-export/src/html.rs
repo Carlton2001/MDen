@@ -18,6 +18,9 @@ const HEADER: &str = r#"<!doctype html>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 "#;
 
+/// The color of the body text, also used to draw formulas.
+const TEXT_COLOR: &str = "#24292f";
+
 const STYLE: &str = r#"
 body { max-width: 76ch; margin: 3rem auto; padding: 0 1.25rem; color: #24292f; background: #fff; font: 1rem/1.65 system-ui, sans-serif; overflow-wrap: anywhere; }
 img { max-width: 100%; height: auto; }
@@ -34,6 +37,8 @@ table { border-collapse: collapse; }
 .footnote-definition-label { float: left; margin-inline-start: -1.5em; }
 .footnote-definition > p { margin-block: .3em; }
 .page-break { border-top: 1px dashed #9ca8b3; margin-block: 2rem; }
+.math-display { display: block; margin-block: .8em; text-align: center; overflow-x: auto; }
+.math-error { color: #b42318; }
 @media print {
   @page { size: A4; margin: 20mm; }
   body { max-width: none; margin: 0; padding: 0; font-size: 11pt; line-height: 1.45; }
@@ -71,7 +76,11 @@ static SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
         .add_tag_attributes("img", &["srcset", "style"])
         .add_tag_attributes("td", &["style"])
         .add_tag_attributes("th", &["style"])
-        .filter_style_properties(["text-align", "width"].into_iter().collect())
+        .filter_style_properties(
+            ["text-align", "width", "vertical-align"]
+                .into_iter()
+                .collect(),
+        )
         .url_schemes(
             ["http", "https", "ftp", "mailto", "xmpp", "data"]
                 .into_iter()
@@ -210,6 +219,8 @@ tbody tr:nth-child(even) {{ background: #{SURFACE:06x}; }}"#).unwrap();
                                 Event::Html(raw) | Event::InlineHtml(raw) => {
                                     Event::Html(tagfilter(raw).into_owned().into())
                                 }
+                                Event::InlineMath(latex) => Event::Html(math(latex, false).into()),
+                                Event::DisplayMath(latex) => Event::Html(math(latex, true).into()),
                                 event => event.clone(),
                             })
                         }
@@ -324,6 +335,36 @@ fn inline_html(html: &InlineHtml) -> Option<Event<'static>> {
         InlineHtml::Omit => return None,
     };
     Some(Event::Html(markup))
+}
+
+/// A formula drawn as an SVG image in the color of the text, or its source when invalid.
+fn math(latex: &str, display: bool) -> String {
+    let class = if display {
+        "math-display"
+    } else {
+        "math-inline"
+    };
+    let Ok(formula) = mden_math::render(latex, display) else {
+        let delimiter = if display { "$$" } else { "$" };
+        let error = if mden_math::ENABLED {
+            " math-error"
+        } else {
+            ""
+        };
+        return format!(
+            "<code class=\"{class}{error}\">{}</code>",
+            escape(&format!("{delimiter}{latex}{delimiter}"))
+        );
+    };
+    let svg = String::from_utf8_lossy(&formula.svg).replace("#000000", TEXT_COLOR);
+    let scale = mden_math::SCALE;
+    format!(
+        "<span class=\"{class}\"><img src=\"data:image/svg+xml;base64,{}\" alt=\"{}\" style=\"width: {:.3}em; vertical-align: {:.3}em\"></span>",
+        STANDARD.encode(svg),
+        escape(latex),
+        formula.width * scale,
+        (formula.ascent - formula.height) * scale,
+    )
 }
 
 fn escape(text: &str) -> String {

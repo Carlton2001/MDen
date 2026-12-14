@@ -151,6 +151,7 @@ fn parse(source: &str, previous: DocumentAst, edit: Option<&EditSpan>) -> Docume
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_GFM
+        | Options::ENABLE_MATH
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
     let line_starts: Vec<_> = std::iter::once(0)
@@ -379,6 +380,9 @@ fn append_outline(
                 }
             }
             Event::Text(text) | Event::Code(text) if let Some(item) = &mut heading => {
+                item.title.push_str(text)
+            }
+            Event::InlineMath(text) | Event::DisplayMath(text) if let Some(item) = &mut heading => {
                 item.title.push_str(text)
             }
             Event::SoftBreak | Event::HardBreak if let Some(item) = &mut heading => {
