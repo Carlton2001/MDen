@@ -81,6 +81,14 @@ pub(crate) struct Speller {
     blocks: Mutex<HashMap<u64, Detected>>,
 }
 
+/// The result of a check of the prose.
+#[derive(Debug, Default)]
+pub(crate) struct Checked {
+    pub misspellings: Vec<Misspelling>,
+    /// Where each checked block starts, with its dictionary, in document order.
+    pub blocks: Vec<(usize, usize)>,
+}
+
 /// A misspelt word of the document, with the dictionary it was checked against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Misspelling {
@@ -188,13 +196,16 @@ impl Speller {
         languages
     }
 
-    /// The misspelt words of `prose`, in document order. The blocks starting in one of the
-    /// `chosen` source ranges are checked with its dictionary instead of a detected one.
-    pub(crate) fn misspellings(
-        &self,
-        prose: &Prose,
-        chosen: &[(Range<usize>, usize)],
-    ) -> Vec<Misspelling> {
+    /// The misspelt words of `prose`, in document order.
+    #[cfg(test)]
+    fn misspellings(&self, prose: &Prose, chosen: &[(Range<usize>, usize)]) -> Vec<Misspelling> {
+        self.check(prose, chosen).misspellings
+    }
+
+    /// Checks `prose`. The blocks starting in one of the `chosen` source ranges are checked with
+    /// its dictionary instead of a detected one.
+    pub(crate) fn check(&self, prose: &Prose, chosen: &[(Range<usize>, usize)]) -> Checked {
+        let mut checked_blocks = Vec::new();
         let mut sample = String::new();
         for segment in prose.blocks.iter().flat_map(|block| &block.segments) {
             if sample.len() >= DOCUMENT_SAMPLE {
@@ -222,6 +233,7 @@ impl Speller {
                     .iter()
                     .find(|(range, _)| range.contains(&block.start))
                 {
+                    checked_blocks.push((block.start, dictionary));
                     for segment in &block.segments {
                         words.extend(
                             self::words(&segment.text).map(|range| (dictionary, segment, range)),
@@ -250,6 +262,7 @@ impl Speller {
                         None => continue,
                     },
                 };
+                checked_blocks.push((block.start, dictionary));
                 for segment in &block.segments {
                     words.extend(
                         self::words(&segment.text).map(|range| (dictionary, segment, range)),
@@ -298,7 +311,7 @@ impl Speller {
             }
         }
         let cache = self.words.lock().unwrap_or_else(|error| error.into_inner());
-        words
+        let misspellings = words
             .into_iter()
             .zip(verdicts)
             .filter(|((dictionary, segment, range), verdict)| {
@@ -315,7 +328,11 @@ impl Speller {
                 word: segment.text[range].to_owned(),
                 dictionary,
             })
-            .collect()
+            .collect();
+        Checked {
+            misspellings,
+            blocks: checked_blocks,
+        }
     }
 
     /// Replacements for `word`, best first.
@@ -906,6 +923,13 @@ mod tests {
         };
         assert_eq!(found(&[]), ["sourris", "The", "catt", "sleeps"]);
         assert_eq!(found(&[(second..text.len(), english)]), ["sourris", "catt"]);
+        let french = speller.languages[&Lang::Fra];
+        assert_eq!(
+            speller
+                .check(&Prose::new(&document), &[(second..text.len(), english)])
+                .blocks,
+            [(0, french), (second, english)]
+        );
     }
 
     #[test]

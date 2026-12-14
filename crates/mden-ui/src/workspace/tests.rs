@@ -5272,6 +5272,11 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                                             .to_owned(),
                                     );
                                 }
+                                if !editor.read(cx).offers_paragraph_language() {
+                                    return Err(
+                                        "a correct word offered no paragraph language".to_owned()
+                                    );
+                                }
                                 press("escape", window, cx)?;
                                 let target = editor
                                     .read(cx)

@@ -24,6 +24,8 @@ pub(super) struct Spelling {
     shown: Option<u64>,
     task: Option<gpui::Task<()>>,
     misspellings: Vec<Misspelling>,
+    /// Where each checked block starts in the revision `shown`, with its dictionary.
+    blocks: Vec<(usize, usize)>,
     /// Whether the caret was last moved by typing, which hides the word being typed.
     pub(super) typing: bool,
     pub(super) correction: Option<Correction>,
@@ -105,6 +107,16 @@ impl Spelling {
             } else if misspelling.range.start > old.end {
                 misspelling.range = misspelling.range.start - old.end + new_end
                     ..misspelling.range.end - old.end + new_end;
+                true
+            } else {
+                false
+            }
+        });
+        self.blocks.retain_mut(|(start, _)| {
+            if *start < old.start {
+                true
+            } else if *start > old.end {
+                *start = *start - old.end + new_end;
                 true
             } else {
                 false
@@ -193,15 +205,16 @@ impl SourceEditor {
             }) else {
                 return;
             };
-            let misspellings = cx
+            let checked = cx
                 .background_spawn(async move {
-                    Speller::system().map(|speller| speller.misspellings(&prose, &chosen))
+                    Speller::system().map(|speller| speller.check(&prose, &chosen))
                 })
                 .await
                 .unwrap_or_default();
             let _ = editor.update(cx, |editor, cx| {
                 if editor.document.revision() == revision {
-                    editor.spelling.misspellings = misspellings;
+                    editor.spelling.misspellings = checked.misspellings;
+                    editor.spelling.blocks = checked.blocks;
                     editor.spelling.shown = Some(revision);
                     cx.notify();
                 }
@@ -338,8 +351,7 @@ impl SourceEditor {
         items
     }
 
-    /// Notes the checked block containing `byte`, whose language the menu offers to change when
-    /// it holds a misspelt word or its language was chosen.
+    /// Notes the checked block containing `byte`, whose language the menu offers to change.
     fn prepare_paragraph(&mut self, byte: usize) {
         if !self.spelling.enabled {
             return;
@@ -362,17 +374,19 @@ impl SourceEditor {
                     .map(|&(_, dictionary)| dictionary)
             })
             .flatten();
-        let misspelt = self
-            .spelling
-            .at(revision, byte)
-            .map(|misspelling| misspelling.dictionary);
-        if chosen.is_none() && misspelt.is_none() {
-            return;
-        }
+        let checked = (self.spelling.shown == Some(revision))
+            .then(|| {
+                self.spelling
+                    .blocks
+                    .iter()
+                    .find(|&&(start, _)| start == range.start)
+                    .map(|&(_, dictionary)| dictionary)
+            })
+            .flatten();
         self.spelling.paragraph = Some(Paragraph {
             revision,
             range,
-            dictionary: chosen.or(misspelt),
+            dictionary: chosen.or(checked),
             chosen: chosen.is_some(),
         });
     }
@@ -437,8 +451,7 @@ impl SourceEditor {
             Icon::Languages,
             i18n.text(Message::ParagraphLanguage),
             items,
-        )
-        .separated();
+        );
         vec![match current {
             Some(current) => menu.shortcut(current),
             None => menu,
@@ -495,6 +508,11 @@ impl SourceEditor {
     #[cfg(test)]
     pub(crate) fn has_correction(&self) -> bool {
         self.spelling.correction.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn offers_paragraph_language(&self) -> bool {
+        self.spelling.paragraph.is_some()
     }
 
     #[cfg(test)]
@@ -600,9 +618,11 @@ mod tests {
                     dictionary: 0,
                 })
                 .collect(),
+            blocks: vec![(0, 0), (9, 1), (10, 1)],
             ..Spelling::default()
         };
         spelling.edit(8..9, 11, 1, 2);
+        assert_eq!(spelling.blocks, [(0, 0), (12, 1)]);
         let ranges: Vec<_> = spelling
             .misspellings
             .iter()
