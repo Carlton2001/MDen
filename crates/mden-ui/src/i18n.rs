@@ -188,6 +188,7 @@ messages! {
     PlainText => "plain-text",
     Details => "details",
     CopyCode => "copy-code",
+    AddBlock => "add-block",
     Undo => "undo",
     Redo => "redo",
     Cut => "cut",

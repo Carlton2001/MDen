@@ -116,6 +116,7 @@ metadata = Metadata
 plain-text = Plain text
 details = Details
 copy-code = Copy code
+add-block = Add block
 undo = Undo
 redo = Redo
 cut = Cut

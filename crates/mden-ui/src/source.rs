@@ -22,6 +22,7 @@ use crate::{
     theme::{INTERFACE_FONT, MONOSPACE, Palette},
 };
 
+mod blocks;
 mod completion;
 mod context;
 pub(crate) mod markdown;
@@ -82,6 +83,8 @@ pub(crate) struct SourceEditor {
     changes: Option<ChangeMarks>,
     context_menu: Option<ContextMenu>,
     pub(crate) reader_selection: reader::Selection,
+    new_block: Option<blocks::NewBlock>,
+    insert_gap: Option<crate::live::Gap>,
 }
 
 struct EditorLayout {
@@ -144,6 +147,8 @@ impl SourceEditor {
             changes: None,
             context_menu: None,
             reader_selection: reader::Selection::default(),
+            new_block: None,
+            insert_gap: None,
         }
     }
 
@@ -208,13 +213,20 @@ impl SourceEditor {
                 live.list.set_scroll_handler(move |_, _, cx| {
                     let entity = entity.clone();
                     cx.defer(move |cx| {
-                        let _ = entity.update(cx, |_, cx| cx.notify());
+                        let _ = entity.update(cx, |this, cx| {
+                            // The gap moves with the blocks until the pointer moves again.
+                            this.insert_gap = None;
+                            cx.notify();
+                        });
                     });
                 });
                 self.live = Some(live);
                 self.reveal_disclosures_at(line);
             }
-            (true, false) => self.live = None,
+            (true, false) => {
+                self.discard_new_block();
+                self.live = None;
+            }
             _ => return,
         }
         self.layout = None;
@@ -341,7 +353,7 @@ impl SourceEditor {
             && live.full_width != full_width
         {
             live.full_width = full_width;
-            live.height = None;
+            live.reset_height();
             live.list.remeasure();
             cx.notify();
         }
@@ -366,9 +378,10 @@ impl SourceEditor {
         self.reveal_source_caret = false;
         self.caret_at_wrap_end = false;
         self.restored_preview = None;
+        self.forget_new_block();
         if let Some(live) = &mut self.live {
             live.refresh(&self.document);
-            live.height = None;
+            live.reset_height();
             live.show_line(0);
             live.editing = self.document.rope().len_bytes() == 0;
         }
@@ -537,6 +550,8 @@ impl SourceEditor {
         let start = range.start;
         let old_end = range.end;
         let revision = self.document.revision();
+        // An edit elsewhere keeps the new block, which no longer needs removing.
+        self.forget_new_block_outside(self.document.rope().byte_to_line(start));
         let rope = self.document.rope();
         let old_lines = rope.byte_to_line(start)..rope.byte_to_line(range.end) + 1;
         let unedited = self.document.rope().len_bytes() - range.len();
@@ -572,6 +587,7 @@ impl SourceEditor {
     }
 
     fn reveal_caret(&mut self) {
+        self.keep_new_block_at_caret();
         let row = self.position().0;
         if self.live.is_some() {
             self.reveal_disclosures_at(row);
@@ -626,6 +642,7 @@ impl SourceEditor {
     }
 
     pub fn step_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_new_block();
         let changed = if redo {
             self.document.redo()
         } else {
@@ -837,6 +854,7 @@ impl SourceEditor {
                     self.replace(range, "", window, cx);
                     self.refresh_completion(cx);
                 }
+                "enter" if !extend && self.on_empty_new_block() => self.close_block(window, cx),
                 "enter" => {
                     if !extend
                         && selected.is_empty()
@@ -849,14 +867,7 @@ impl SourceEditor {
                     }
                 }
                 "escape" if self.live.as_ref().is_some_and(|live| live.editing) => {
-                    if let Some(live) = &mut self.live {
-                        live.editing = false;
-                    }
-                    self.layout = None;
-                    self.marked = None;
-                    self.selecting = None;
-                    window.notify_text_input_changed(&self.focus);
-                    cx.notify();
+                    self.close_block(window, cx);
                 }
                 "tab" => {
                     if let Some(edit) = table::tab(&self.document, self.caret, extend) {
@@ -1378,13 +1389,39 @@ impl Render for SourceEditor {
         } else {
             Self::surface(entity.clone(), !self.query).into_any_element()
         };
+        let live = self.live.is_some();
+        let insertion = self.insertion_control(window, cx);
         div()
+            .id("editor-pane")
             .relative()
             .track_focus(&self.focus)
             .size_full()
             .overflow_hidden()
             .on_key_down(cx.listener(Self::key_down))
+            .when(live, |pane| {
+                pane.on_mouse_move(
+                    cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                        if event.pressed_button.is_none() {
+                            this.hover_gaps(event.position, window, cx);
+                        }
+                    }),
+                )
+                .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                    if !hovered {
+                        this.leave_gaps(window, cx);
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                        if this.below_document(event.position) {
+                            this.close_block(window, cx);
+                        }
+                    }),
+                )
+            })
             .child(body)
+            .children(insertion)
             .when_some(self.completion_popup(window, cx), |pane, popup| {
                 pane.child(popup)
             })

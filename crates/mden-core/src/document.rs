@@ -248,6 +248,27 @@ impl Document {
         true
     }
 
+    /// Revert the last edit and forget it if the document is still at `revision`, the revision
+    /// that edit produced. Redo stays unavailable.
+    pub fn retract(&mut self, revision: u64) -> bool {
+        if self.revision != revision
+            || self
+                .history
+                .undo
+                .last()
+                .is_none_or(|edit| edit.after != revision)
+        {
+            return false;
+        }
+        let Some(edit) = self.history.undo.pop() else {
+            return false;
+        };
+        self.replace(edit.start..edit.start + edit.inserted.len(), &edit.removed);
+        self.revision = edit.before;
+        self.history.last_typing = None;
+        true
+    }
+
     pub fn redo(&mut self) -> bool {
         let Some(edit) = self.history.redo.pop() else {
             return false;
@@ -309,6 +330,24 @@ mod tests {
         assert!(document.is_dirty());
         document.apply_edit(0..2, "a")?;
         assert!(!document.redo());
+        Ok(())
+    }
+
+    #[test]
+    fn retracting_the_last_edit_leaves_no_history() -> Result<(), EditError> {
+        let mut document = Document::new("a\n", None);
+        document.apply_edit(2..2, "b")?;
+        let kept = document.revision();
+        document.apply_edit(3..3, "\n\n")?;
+        let inserted = document.revision();
+        assert!(!document.retract(kept));
+        assert!(document.retract(inserted));
+        assert_eq!(document.rope(), "a\nb");
+        assert_eq!(document.revision(), kept);
+        assert!(!document.redo());
+        assert!(!document.retract(inserted));
+        assert!(document.undo());
+        assert_eq!(document.rope(), "a\n");
         Ok(())
     }
 

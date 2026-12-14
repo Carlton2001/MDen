@@ -1013,7 +1013,7 @@ impl Workspace {
         let theme = self.palette();
         match self.mode {
             Mode::Source => self.source_panel(cx).into_any_element(),
-            Mode::LivePreview => self.active().editor.clone().into_any_element(),
+            Mode::LivePreview => self.source_panel(cx).into_any_element(),
             Mode::Split => {
                 let source = self.source_panel(cx).into_any_element();
                 let reader = self.reader_panel(self.active().id(), cx).into_any_element();
@@ -1157,7 +1157,10 @@ impl Workspace {
                 )
             })
             .when(
-                matches!(current_mode, Some(Mode::Source | Mode::Split)),
+                matches!(
+                    current_mode,
+                    Some(Mode::Source | Mode::Split | Mode::LivePreview)
+                ),
                 |bar| {
                     bar.child(
                         Icon::Pilcrow

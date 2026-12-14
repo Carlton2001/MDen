@@ -1,9 +1,9 @@
 use std::ops::Range;
 
-use gpui::{ListAlignment, ListOffset, ListState, Pixels, Rems, px, rems};
+use gpui::{Bounds, ListAlignment, ListOffset, ListState, Pixels, Point, Rems, px, rems};
 use mden_core::Document;
 
-use crate::{dimensions::LIST_OVERDRAW, scrollbar::LIST_ROW_HINT};
+use crate::{dimensions::LIST_OVERDRAW, scrollbar::LIST_ROW_HINT, source::LINE_HEIGHT};
 
 pub(crate) const ROW_PADDING: Rems = rems(0.5);
 pub(crate) const FIRST_ROW_TOP_PADDING: Rems = rems(2.);
@@ -14,6 +14,21 @@ pub enum Content {
     Frontmatter,
     Source,
 }
+
+/// Where a new block can be inserted between two rendered blocks, in window coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gap {
+    /// The line before which the new block is inserted.
+    pub line: usize,
+    /// The vertical center of the space between the blocks.
+    pub y: Pixels,
+    /// The horizontal extent of the reading column.
+    pub left: Pixels,
+    pub right: Pixels,
+}
+
+/// How far from the center of a gap the pointer reveals its insertion control.
+const GAP_REACH: Rems = rems(0.75);
 
 pub struct Row {
     pub lines: Range<usize>,
@@ -34,6 +49,8 @@ pub struct LivePreview {
     pub editing: bool,
     pub full_width: bool,
     pub height: Option<Pixels>,
+    /// The active row's height and line count when editing began.
+    entry: Option<(Pixels, usize)>,
     pub scroll: Pixels,
     rem_size: Pixels,
 }
@@ -60,6 +77,7 @@ impl LivePreview {
             editing: document.rope().len_bytes() == 0,
             full_width: false,
             height: None,
+            entry: None,
             scroll: Pixels::ZERO,
             rem_size,
         }
@@ -118,7 +136,14 @@ impl LivePreview {
             };
             self.height = bounds
                 .map(|bounds| bounds.size.height - (top + ROW_PADDING).to_pixels(self.rem_size));
+            self.entry = self
+                .height
+                .map(|height| (height, self.rows[row].lines.len()));
             self.scroll = Pixels::ZERO;
+        } else if let (Some(_), Some((height, lines))) = (self.height, self.entry) {
+            // Opening a block keeps its rendered height. Lines added while editing extend it.
+            let added = self.rows[row].lines.len().saturating_sub(lines);
+            self.height = Some(height + LINE_HEIGHT.to_pixels(self.rem_size) * added as f32);
         }
         self.editing = true;
         if bounds.is_none_or(|bounds| {
@@ -132,13 +157,105 @@ impl LivePreview {
         }
     }
 
+    /// Measure the active row again on the next frame.
+    pub fn reset_height(&mut self) {
+        self.height = None;
+        self.entry = None;
+    }
+
+    /// Size a row that was just inserted, which the list has not measured yet, to its lines.
+    pub fn size_new_row(&mut self) {
+        let lines = self.rows[self.active].lines.len();
+        let height = LINE_HEIGHT.to_pixels(self.rem_size) * lines as f32;
+        self.height = Some(height);
+        self.entry = Some((height, lines));
+    }
+
     pub fn set_rem_size(&mut self, rem_size: Pixels) {
         if self.rem_size != rem_size {
             self.scroll *= rem_size / self.rem_size;
             self.rem_size = rem_size;
             self.height = None;
+            self.entry = None;
             self.list.remeasure();
         }
+    }
+}
+
+impl LivePreview {
+    /// The space between blocks, or before the first and after the last, under the pointer.
+    pub fn gap_at(&self, pointer: Point<Pixels>, column_width: Option<Pixels>) -> Option<Gap> {
+        let viewport = self.list.viewport_bounds();
+        if !viewport.contains(&pointer) {
+            return None;
+        }
+        let rem_size = self.rem_size;
+        let padding = ROW_PADDING.to_pixels(rem_size);
+        let reach = GAP_REACH.to_pixels(rem_size);
+        let is_block = |row: &Row| matches!(row.content, Content::Block(_) | Content::Frontmatter);
+        let first = self.rows.iter().position(is_block)?;
+        let last = self.rows.iter().rposition(is_block)?;
+        let gap = |line, y, bounds: Bounds<Pixels>| {
+            let width =
+                column_width.map_or(bounds.size.width, |width| width.min(bounds.size.width));
+            let left = bounds.left() + (bounds.size.width - width) / 2.;
+            Gap {
+                line,
+                y,
+                left,
+                right: left + width,
+            }
+        };
+        let start = self.list.logical_scroll_top().item_ix.saturating_sub(1);
+        let mut previous: Option<(usize, Bounds<Pixels>)> = None;
+        for index in start..self.rows.len() {
+            if !is_block(&self.rows[index]) {
+                continue;
+            }
+            // Collapsed sections leave rows without height.
+            let Some(bounds) = self
+                .list
+                .bounds_for_item(index)
+                .filter(|bounds| bounds.size.height > px(1.))
+            else {
+                continue;
+            };
+            let top_padding = if index == 0 {
+                FIRST_ROW_TOP_PADDING.to_pixels(rem_size)
+            } else {
+                padding
+            };
+            let text_top = bounds.top() + top_padding;
+            let candidate = if let Some((before, above)) = previous {
+                let text_bottom = above.bottom() - padding;
+                Some((
+                    self.rows[before].lines.end,
+                    (text_bottom + text_top) / 2.,
+                    ((text_top - text_bottom) / 2.).max(reach),
+                ))
+            } else if index == first {
+                Some((
+                    self.rows[index].lines.start,
+                    (bounds.top() + text_top) / 2.,
+                    (top_padding / 2.).max(reach),
+                ))
+            } else {
+                None
+            };
+            if let Some((line, y, half)) = candidate
+                && (pointer.y - y).abs() <= half
+            {
+                return Some(gap(line, y, bounds));
+            }
+            if bounds.top() > viewport.bottom() {
+                return None;
+            }
+            previous = Some((index, bounds));
+        }
+        let (index, bounds) = previous.filter(|(index, _)| *index == last)?;
+        let text_bottom = bounds.bottom() - padding;
+        (pointer.y >= text_bottom && pointer.y <= bounds.bottom() + reach * 2.)
+            .then(|| gap(self.rows[index].lines.end, bounds.bottom(), bounds))
     }
 }
 

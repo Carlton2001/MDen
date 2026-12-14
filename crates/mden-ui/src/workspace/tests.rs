@@ -9,7 +9,12 @@ use mden_core::BlockKind;
 
 use super::frame::WindowFrame;
 use super::*;
-use crate::{dimensions::BAR_HEIGHT, i18n::Language, menu::MenuKind};
+use crate::{
+    dimensions::BAR_HEIGHT,
+    i18n::Language,
+    menu::MenuKind,
+    source::markdown::{Inline, Markdown},
+};
 
 fn application() -> gpui::Application {
     gpui_platform::application().with_assets(crate::IconAssets)
@@ -4876,6 +4881,258 @@ fn context_menus_hide_tooltips_while_open() -> Result<(), Box<dyn std::error::Er
                         let _ = cx.update(|_, cx| cx.quit());
                     })
                     .detach();
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn visual_editing_adds_blocks_between_blocks_and_drops_empty_ones()
+-> Result<(), Box<dyn std::error::Error>> {
+    const MARKDOWN: &str = "# Title\nPara one\n\nPara two";
+    const OPENED: &str = "# Title\n\n\n\nPara one\n\nPara two";
+
+    fn key(value: &'static str, window: &mut Window, cx: &mut App) -> Result<(), String> {
+        let key = Keystroke::parse(value).map_err(|error| error.to_string())?;
+        window.dispatch_keystroke(key, cx);
+        Ok(())
+    }
+
+    fn text(editor: &Entity<crate::source::SourceEditor>, cx: &App) -> String {
+        editor.read(cx).document().rope().to_string()
+    }
+
+    fn editing(editor: &Entity<crate::source::SourceEditor>, cx: &App) -> bool {
+        editor.read(cx).live().is_some_and(|live| live.editing)
+    }
+
+    fn open(
+        editor: &Entity<crate::source::SourceEditor>,
+        line: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let revision = editor.read(cx).document().revision();
+        editor.update(cx, |source, cx| {
+            source.insert_block(revision, line, window, cx)
+        });
+    }
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        bind_keys(cx);
+        let bounds = Bounds::centered(None, size(px(940.), px(620.)), cx);
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| {
+                    Workspace::new(
+                        Some(Document::new(MARKDOWN, None)),
+                        None,
+                        themes,
+                        None,
+                        window,
+                        cx,
+                    )
+                })
+            },
+        ) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.change_mode(Mode::LivePreview, window, cx);
+            let root = cx.entity();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    let painted = crate::reader::paint_probe::take();
+                    let row = |index| {
+                        painted
+                            .iter()
+                            .rev()
+                            .find(|(painted, _)| *painted == index)
+                            .map(|(_, bounds)| *bounds)
+                    };
+                    let (Some(title), Some(para)) = (row(0), row(1)) else {
+                        *finished.borrow_mut() = Err("the blocks did not paint".to_owned());
+                        cx.quit();
+                        return;
+                    };
+                    let rem = window.rem_size();
+                    let padding = rems(0.5).to_pixels(rem);
+                    let middle = ((title.bottom() - padding) + (para.top() + padding)) / 2.;
+                    let plus = point(title.left() + rems(0.75).to_pixels(rem), middle);
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: point(title.center().x, middle),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    let finished = finished.clone();
+                    window.on_next_frame(move |window, _| {
+                        // Moving onto the button keeps it, though it covers the editor.
+                        window.on_next_frame(move |window, cx| {
+                            window.dispatch_event(
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    position: plus,
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                            window.on_next_frame(move |window, cx| {
+                        let result = (|| {
+                            let editor = root.read(cx).active().editor.clone();
+                            if root.read(cx).markdown_tools_enabled(cx) {
+                                return Err("the toolbar was enabled with no block open".to_owned());
+                            }
+                            if !editor.read(cx).insertion_shown() {
+                                return Err("the plus disappeared under the pointer".to_owned());
+                            }
+                            click_at(plus, MouseButton::Left, window, cx);
+                            if text(&editor, cx) != OPENED
+                                || editor.read(cx).position() != (2, 0)
+                                || !editing(&editor, cx)
+                            {
+                                return Err(format!(
+                                    "the plus between the blocks produced {:?}",
+                                    text(&editor, cx)
+                                ));
+                            }
+                            if !root.read(cx).markdown_tools_enabled(cx) {
+                                return Err(
+                                    "the toolbar stayed disabled in the new block".to_owned()
+                                );
+                            }
+                            key("escape", window, cx)?;
+                            if text(&editor, cx) != MARKDOWN || editing(&editor, cx) {
+                                return Err("Escape kept the empty block".to_owned());
+                            }
+                            key("ctrl-z", window, cx)?;
+                            if text(&editor, cx) != MARKDOWN {
+                                return Err("undo brought back the removed block".to_owned());
+                            }
+
+                            open(&editor, 1, window, cx);
+                            key("enter", window, cx)?;
+                            if text(&editor, cx) != MARKDOWN || editing(&editor, cx) {
+                                return Err("Enter kept the empty block".to_owned());
+                            }
+
+                            open(&editor, 0, window, cx);
+                            if text(&editor, cx) != format!("\n\n{MARKDOWN}")
+                                || editor.read(cx).position() != (0, 0)
+                            {
+                                return Err(
+                                    "the plus before the first block misplaced it".to_owned()
+                                );
+                            }
+                            let start = MARKDOWN.find("Para two").ok_or("missing block")? + 2;
+                            editor.update(cx, |source, cx| source.activate_at(start, window, cx));
+                            if text(&editor, cx) != MARKDOWN || editor.read(cx).position() != (3, 0)
+                            {
+                                return Err(
+                                    "leaving the empty block for another kept it".to_owned()
+                                );
+                            }
+
+                            open(&editor, 1, window, cx);
+                            root.update(cx, |workspace, cx| {
+                                workspace.apply_markdown(Markdown::Inline(Inline::Bold), window, cx)
+                            });
+                            key("x", window, cx)?;
+                            key("escape", window, cx)?;
+                            let written = "# Title\n\n**x**\n\nPara one\n\nPara two";
+                            if text(&editor, cx) != written {
+                                return Err("the toolbar did not format the new block".to_owned());
+                            }
+
+                            let last = editor.read(cx).document().rope().len_lines();
+                            open(&editor, last, window, cx);
+                            key("y", window, cx)?;
+                            key("backspace", window, cx)?;
+                            if text(&editor, cx) != format!("{written}\n\n") {
+                                return Err("the plus after the last block misplaced it".to_owned());
+                            }
+                            let viewport = editor
+                                .read(cx)
+                                .live()
+                                .ok_or("preview went away")?
+                                .list
+                                .viewport_bounds();
+                            click_at(
+                                point(viewport.center().x, viewport.bottom() - px(8.)),
+                                MouseButton::Left,
+                                window,
+                                cx,
+                            );
+                            if text(&editor, cx) != written || editing(&editor, cx) {
+                                return Err(format!(
+                                    "clicking below the document kept the emptied block: {:?}",
+                                    text(&editor, cx)
+                                ));
+                            }
+                            open(&editor, 1, window, cx);
+                            let line = crate::source::LINE_HEIGHT.to_pixels(window.rem_size());
+                            if editor
+                                .read(cx)
+                                .live()
+                                .and_then(|live| live.height)
+                                .is_none_or(|height| (height - line).abs() > px(0.5))
+                            {
+                                return Err("the new block did not open one line high".to_owned());
+                            }
+                            root.update(cx, |workspace, cx| {
+                                workspace.apply_markdown(
+                                    Markdown::Table {
+                                        columns: 8,
+                                        rows: 8,
+                                    },
+                                    window,
+                                    cx,
+                                )
+                            });
+                            Ok(editor)
+                        })();
+                        let editor = match result {
+                            Ok(editor) => editor,
+                            Err(error) => {
+                                *finished.borrow_mut() = Err(error);
+                                cx.quit();
+                                return;
+                            }
+                        };
+                        window.on_next_frame(move |window, cx| {
+                            *finished.borrow_mut() = (|| {
+                                let source = editor.read(cx);
+                                let live = source.live().ok_or("preview went away")?;
+                                let lines = live.rows[live.active].lines.len();
+                                let height = live.height.ok_or("the table row was not measured")?;
+                                let needed = crate::source::LINE_HEIGHT.to_pixels(window.rem_size())
+                                    * lines as f32;
+                                if lines != 9 || (height - needed).abs() > px(0.5) {
+                                    return Err(format!(
+                                        "the new table has {lines} lines in {height:?}, below {needed:?}"
+                                    ));
+                                }
+                                Ok(())
+                            })();
+                            cx.quit();
+                        });
+                    });
+                        });
+                    });
+                });
             });
         });
     });

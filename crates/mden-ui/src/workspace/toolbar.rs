@@ -1,9 +1,9 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Anchor, Bounds, Context, DispatchPhase, Focusable, HitboxBehavior, KeyDownEvent, Pixels, Point,
-    ScrollEvent, Size, Window, anchored, canvas, deferred, div, point, prelude::*, px, rems, rgb,
-    size,
+    Anchor, App, Bounds, Context, DispatchPhase, Focusable, HitboxBehavior, KeyDownEvent, Pixels,
+    Point, ScrollEvent, Size, Window, anchored, canvas, deferred, div, point, prelude::*, px, rems,
+    rgb, size,
 };
 use serde::{Deserialize, Serialize};
 
@@ -262,6 +262,7 @@ fn toolbar_rule(theme: Palette, vertical: bool) -> gpui::Div {
 }
 
 impl Workspace {
+    /// The editor with the Markdown toolbar, in Source, Split's Code pane and Visual Editing.
     pub(super) fn source_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dock = self.markdown_toolbar.then_some(self.toolbar_dock);
         div()
@@ -436,6 +437,7 @@ impl Workspace {
         let arrows = strip.arrows();
         let scroll = self.markdown_toolbar_scroll.clone();
         let i18n = I18n::get(cx);
+        let enabled = self.markdown_tools_enabled(cx);
         let scroll_button = |icon: Icon, id, label, direction, enabled| {
             let strip = strip.clone();
             let scroll = scroll.clone();
@@ -546,20 +548,21 @@ impl Workspace {
                             _ => None,
                         };
                         let first = id == TOOLS[0].0;
-                        let button = orient(icon.bar_button(
+                        let button = orient(icon.bar_button_with_enabled(
                             id,
                             (i18n.text(label), shortcut),
                             false,
                             false,
                             theme,
+                            enabled,
                         ))
                         .when(first && vertical, |button| button.mt_auto())
                         .when(first && !vertical, |button| button.ml_auto())
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
+                        .when(enabled, |button| {
+                            button.on_click(cx.listener(move |this, _, window, cx| {
                                 this.apply_markdown(action, window, cx);
-                            },
-                        ));
+                            }))
+                        });
                         [
                             GROUP_STARTS
                                 .contains(&id)
@@ -633,6 +636,7 @@ impl Workspace {
     fn table_grid_button(&self, dock: ToolbarDock, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.table_grid.is_some();
         let vertical = dock.vertical();
+        let enabled = self.markdown_tools_enabled(cx);
         div()
             .relative()
             .flex_shrink_0()
@@ -640,23 +644,26 @@ impl Workspace {
             .when(!vertical, |trigger| trigger.mr_auto().h_full())
             .child(
                 Icon::Grid
-                    .bar_button(
+                    .bar_button_with_enabled(
                         "table-grid",
                         I18n::get(cx).text(Message::InsertTable),
                         false,
                         open,
                         self.palette(),
+                        enabled,
                     )
                     .when(vertical, |button| button.w_full())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.table_grid.is_some() {
-                            this.dismiss_table_grid(window, cx);
-                        } else {
-                            this.table_grid = Some((1, 1));
-                            window.focus(&this.table_grid_focus, cx);
-                            cx.notify();
-                        }
-                    })),
+                    .when(enabled, |button| {
+                        button.on_click(cx.listener(|this, _, window, cx| {
+                            if this.table_grid.is_some() {
+                                this.dismiss_table_grid(window, cx);
+                            } else {
+                                this.table_grid = Some((1, 1));
+                                window.focus(&this.table_grid_focus, cx);
+                                cx.notify();
+                            }
+                        }))
+                    }),
             )
             .when_some(self.table_grid, |trigger, (columns, rows)| {
                 let trigger_bounds = Rc::new(Cell::new(Bounds::default()));
@@ -807,7 +814,21 @@ impl Workspace {
         }
     }
 
-    fn apply_markdown(&mut self, action: Markdown, window: &mut Window, cx: &mut Context<Self>) {
+    /// Visual Editing applies the tools only to the block being edited.
+    pub(super) fn markdown_tools_enabled(&self, cx: &App) -> bool {
+        self.active()
+            .editor
+            .read(cx)
+            .live()
+            .is_none_or(|live| live.editing)
+    }
+
+    pub(super) fn apply_markdown(
+        &mut self,
+        action: Markdown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.table_grid = None;
         self.active().editor.update(cx, |editor, cx| {
             editor.apply_markdown(action, window, cx);

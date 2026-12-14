@@ -39,7 +39,7 @@ use selection::{Fragments, Joiner};
 pub(crate) use selection::{Revision, Selection};
 
 pub(crate) const READING_COLUMN_WIDTH: Rems = rems(60.);
-const COLUMN_PADDING: Rems = rems(1.5);
+pub(crate) const COLUMN_PADDING: Rems = rems(1.5);
 const READING_FONT_SIZE: Rems = rems(1.);
 
 pub(crate) fn reader(
