@@ -15,6 +15,8 @@ mod platform;
 #[path = "ipc/windows.rs"]
 mod platform;
 
+pub use platform::Lifetime;
+
 #[cfg(test)]
 mod tests;
 
@@ -30,7 +32,7 @@ pub struct Request {
     pub token: Option<String>,
 }
 
-pub fn start(request: &Request) -> io::Result<Option<(platform::Lifetime, Receiver<Request>)>> {
+pub fn start(request: &Request) -> io::Result<Option<(Lifetime, Receiver<Request>)>> {
     let endpoint = platform::Endpoint::current()?;
     start_at(&endpoint, request)
 }
@@ -38,7 +40,7 @@ pub fn start(request: &Request) -> io::Result<Option<(platform::Lifetime, Receiv
 fn start_at(
     endpoint: &platform::Endpoint,
     request: &Request,
-) -> io::Result<Option<(platform::Lifetime, Receiver<Request>)>> {
+) -> io::Result<Option<(Lifetime, Receiver<Request>)>> {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         if let Some(primary) = endpoint.claim()? {

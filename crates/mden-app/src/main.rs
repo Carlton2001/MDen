@@ -75,11 +75,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             None
         },
     )?;
-    let Some((_ipc_lifetime, requests)) = ipc::start(&request)? else {
+    let Some((ipc_lifetime, requests)) = ipc::start(&request)? else {
         return Ok(());
     };
     let themes = Themes::load()?;
-    launch(request.path, themes, requests)
+    launch(request.path, themes, requests, ipc_lifetime)
 }
 
 fn load(path: PathBuf) -> std::io::Result<Document> {
@@ -102,6 +102,7 @@ fn launch(
     open_path: Option<PathBuf>,
     themes: Themes,
     requests: async_channel::Receiver<ipc::Request>,
+    ipc_lifetime: ipc::Lifetime,
 ) -> Result<(), Box<dyn Error>> {
     let session_file = session_path();
     let (session, session_error) = match session_file.as_deref().map(Session::load).transpose() {
@@ -206,6 +207,14 @@ fn launch(
             })
         }) {
             Ok(window) => {
+                // The session is saved before the last window closes. Exiting here skips the
+                // GPU teardown, which can block for seconds in some Vulkan drivers.
+                let mut ipc_lifetime = Some(ipc_lifetime);
+                cx.on_app_quit(move |_| {
+                    ipc_lifetime.take();
+                    async { std::process::exit(0) }
+                })
+                .detach();
                 cx.spawn(async move |cx| {
                     let activation = activation::Activation::default();
                     while let Ok(request) = requests.recv().await {
