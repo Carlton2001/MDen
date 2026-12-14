@@ -389,34 +389,34 @@ fn unchecked(tag: &Tag) -> bool {
 
 /// The words of `text` worth checking: no numbers, acronyms, inner capitals, single letters,
 /// file names, paths, addresses or e-mails.
+///
+/// Each run without whitespace is examined once, so that long runs stay linear.
 pub(crate) fn words(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
-    text.split_word_bound_indices()
-        .filter(move |&(start, word)| {
-            let mut letters = 0;
-            for (index, c) in word.chars().enumerate() {
-                if c.is_numeric() || c == '_' || c == '.' || (index > 0 && c.is_uppercase()) {
-                    return false;
-                }
-                letters += usize::from(c.is_alphabetic());
-            }
-            if letters < 2 {
-                return false;
-            }
-            let end = start + word.len();
-            let token_start = text[..start]
-                .char_indices()
-                .rev()
-                .find(|(_, c)| c.is_whitespace())
-                .map_or(0, |(index, c)| index + c.len_utf8());
-            let token_end = text[end..]
-                .find(char::is_whitespace)
-                .map_or(text.len(), |index| end + index);
-            let token = &text[token_start..token_end];
-            !(token.contains("://")
-                || token.contains(['@', '/', '\\'])
-                || token.starts_with("www."))
+    text.split(char::is_whitespace)
+        .filter(|token| {
+            !token.is_empty()
+                && !(token.contains("://")
+                    || token.contains(['@', '/', '\\'])
+                    || token.starts_with("www."))
         })
-        .map(|(start, word)| start..start + word.len())
+        .flat_map(move |token| {
+            let base = token.as_ptr() as usize - text.as_ptr() as usize;
+            token
+                .split_word_bound_indices()
+                .filter(|(_, word)| checkable(word))
+                .map(move |(start, word)| base + start..base + start + word.len())
+        })
+}
+
+fn checkable(word: &str) -> bool {
+    let mut letters = 0;
+    for (index, c) in word.chars().enumerate() {
+        if c.is_numeric() || c == '_' || c == '.' || (index > 0 && c.is_uppercase()) {
+            return false;
+        }
+        letters += usize::from(c.is_alphabetic());
+    }
+    letters >= 2
 }
 
 /// The language and region of a tag such as `fr_FR`, `en-US` or `sr-Latn-RS`.
@@ -700,6 +700,18 @@ mod tests {
         assert!(misspelt(&speller, "Un chatt").is_empty());
         speller.run(|_| ()).unwrap();
         assert_eq!(*added.lock().unwrap(), ["chatt"]);
+    }
+
+    #[test]
+    fn long_runs_without_spaces_split_in_linear_time() {
+        let text = "mot,".repeat(250_000);
+        let started = std::time::Instant::now();
+        assert_eq!(words(&text).count(), 250_000);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let words: Vec<_> = words("Un été, voir https://exemple.fr/a et a/b ou x@y.fr fin")
+            .map(|range| range.start)
+            .collect();
+        assert_eq!(words, [0, 3, 10, 36, 43, 53]);
     }
 
     #[test]
