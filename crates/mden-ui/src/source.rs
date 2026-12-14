@@ -392,6 +392,33 @@ impl SourceEditor {
         self.top_line
     }
 
+    /// The caret's line when it is shown on screen: in the source view, or in the block being
+    /// edited in Visual Editing.
+    pub(crate) fn visible_caret_line(&self) -> Option<usize> {
+        let line = self.document.rope().byte_to_line(self.caret);
+        if let Some(live) = &self.live {
+            let viewport = live.list.viewport_bounds();
+            return (live.editing
+                && live.list.bounds_for_item(live.active).is_some_and(|row| {
+                    row.top() < viewport.bottom() && row.bottom() > viewport.top()
+                }))
+            .then_some(line);
+        }
+        let line_height = LINE_HEIGHT.to_pixels(self.source_rem_size);
+        let row = if self.wraps.matches(&self.document) {
+            self.wraps.caret_row(
+                line,
+                self.caret - self.document.rope().line_to_byte(line),
+                self.caret_at_wrap_end,
+            ) as f32
+                - self.wraps.row_at_line(self.top_line)
+        } else {
+            line as f32 - self.top_line
+        };
+        let top = TOP.to_pixels(self.source_rem_size) + line_height * row;
+        (top + line_height > Pixels::ZERO && top < self.source_height).then_some(line)
+    }
+
     pub fn scroll_to_line(&mut self, line: f32, cx: &mut Context<Self>) {
         self.top_line = if self.wraps.matches(&self.document) {
             let last_row = self.scroll_limit() / LINE_HEIGHT.to_pixels(self.source_rem_size);

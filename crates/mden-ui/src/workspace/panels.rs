@@ -545,18 +545,40 @@ impl Workspace {
         self.reveal_outline(self.outline_line(cx), cx);
     }
 
-    pub(super) fn reveal_outline(&self, line: f32, cx: &Context<Self>) {
+    /// Reveals the active heading in the outline when it changes, leaving the outline where the
+    /// user scrolled it otherwise.
+    pub(super) fn follow_outline(&mut self, cx: &Context<Self>) {
+        let index = self.active_outline_heading(cx);
+        if index != self.outline_revealed {
+            self.reveal_outline_heading(index);
+        }
+    }
+
+    pub(super) fn reveal_outline(&mut self, line: f32, cx: &Context<Self>) {
+        let index = self.outline_heading(line, cx);
+        self.reveal_outline_heading(index);
+    }
+
+    fn reveal_outline_heading(&mut self, index: Option<usize>) {
+        self.outline_revealed = index;
         if self.outline_open
-            && let Some(index) = self.outline_heading(line, cx)
+            && let Some(index) = index
         {
             self.outline_scroll
                 .scroll_to_item(index, ScrollStrategy::Nearest);
         }
     }
 
-    fn outline_line(&self, cx: &Context<Self>) -> f32 {
+    /// The line whose section the outline highlights: the caret's while it is on screen,
+    /// otherwise the top of the document view.
+    fn outline_line(&self, cx: &App) -> f32 {
         let tab = self.active();
         let editor = tab.editor.read(cx);
+        if self.mode != Mode::Reader
+            && let Some(line) = editor.visible_caret_line()
+        {
+            return line as f32;
+        }
         match self.mode {
             Mode::Source => editor.top_line(),
             Mode::LivePreview => editor.live().map_or(0., |live| live.top_line() as f32),
@@ -564,7 +586,11 @@ impl Workspace {
         }
     }
 
-    fn outline_heading(&self, line: f32, cx: &Context<Self>) -> Option<usize> {
+    pub(super) fn active_outline_heading(&self, cx: &App) -> Option<usize> {
+        self.outline_heading(self.outline_line(cx), cx)
+    }
+
+    fn outline_heading(&self, line: f32, cx: &App) -> Option<usize> {
         self.active()
             .editor
             .read(cx)
@@ -631,7 +657,7 @@ impl Workspace {
         let tab = self.active();
         let editor = tab.editor.clone();
         let count = editor.read(cx).document().ast().outline.len();
-        let active = self.outline_heading(self.outline_line(cx), cx);
+        let active = self.active_outline_heading(cx);
         let owner = cx.weak_entity();
         let list = uniform_list(
             ("outline-headings", tab.id()),

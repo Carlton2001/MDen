@@ -5138,3 +5138,74 @@ fn visual_editing_adds_blocks_between_blocks_and_drops_empty_ones()
     });
     outcome.replace(Ok(())).map_err(Into::into)
 }
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_outline_follows_the_visible_caret_and_otherwise_the_view()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::time::Duration;
+
+    let themes = Themes::load()?;
+    let fixture = (0..80)
+        .map(|index| format!("# Heading {index}\n\nParagraph {index}.\n\n"))
+        .collect::<String>();
+    let outcome = Rc::new(RefCell::new(
+        Err("the window did not finish drawing".into()),
+    ));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                Workspace::new(Some(Document::new(&fixture, None)), None, themes, None, window, cx)
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let result = async {
+                let timer = cx.background_executor().clone();
+                handle.update(cx, |workspace, window, cx| {
+                    workspace.outline_open = true;
+                    workspace.change_mode(Mode::Source, window, cx);
+                    workspace.go_to_document_line(12, window, cx);
+                })?;
+                timer.timer(Duration::from_millis(120)).await;
+                handle.update(cx, |workspace, _, cx| {
+                    workspace
+                        .active()
+                        .editor
+                        .update(cx, |editor, cx| editor.scroll_to_line(0., cx));
+                })?;
+                timer.timer(Duration::from_millis(120)).await;
+                let active = handle.update(cx, |workspace, _, cx| workspace.active_outline_heading(cx))?;
+                if active != Some(3) {
+                    return Err(format!("the outline did not follow the visible caret: {active:?}").into());
+                }
+                handle.update(cx, |workspace, _, cx| {
+                    workspace
+                        .active()
+                        .editor
+                        .update(cx, |editor, cx| editor.scroll_to_line(200., cx));
+                })?;
+                timer.timer(Duration::from_millis(120)).await;
+                let (active, revealed) = handle.update(cx, |workspace, _, cx| {
+                    (workspace.active_outline_heading(cx), workspace.outline_revealed)
+                })?;
+                if active != Some(50) || revealed != Some(50) {
+                    return Err(format!(
+                        "the outline did not follow the view once the caret left it: {active:?}, {revealed:?}"
+                    )
+                    .into());
+                }
+                Ok::<_, Box<dyn std::error::Error>>(())
+            }
+            .await;
+            *finished.borrow_mut() = result;
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    outcome.replace(Ok(()))
+}

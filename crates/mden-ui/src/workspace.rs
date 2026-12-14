@@ -174,6 +174,7 @@ impl Tab {
                 }
             }
             if workspace.active().id() == id {
+                workspace.follow_outline(cx);
                 cx.notify();
             }
         });
@@ -190,7 +191,7 @@ impl Tab {
                             workspace.follow_source(event.line, cx);
                         }
                     }
-                    workspace.reveal_outline(event.line, cx);
+                    workspace.follow_outline(cx);
                 }
             });
         let weak = cx.weak_entity();
@@ -447,6 +448,8 @@ pub struct Workspace {
     outline_open: bool,
     outline_width: f32,
     outline_scroll: UniformListScrollHandle,
+    /// The heading last revealed in the outline.
+    outline_revealed: Option<usize>,
     folder: Option<PathBuf>,
     project_folder: Option<PathBuf>,
     project_tree: Option<ProjectTree>,
@@ -607,6 +610,7 @@ impl Workspace {
             outline_open: false,
             outline_width: split::DEFAULT_NAVIGATION_WIDTH,
             outline_scroll: UniformListScrollHandle::new(),
+            outline_revealed: None,
             folder: None,
             project_folder: None,
             project_tree: None,
@@ -813,9 +817,7 @@ impl Workspace {
                     .update(cx, |editor, cx| editor.scroll_to_line(source_line, cx));
             }
         }
-        if let Some(line) = line {
-            self.reveal_outline(line, cx);
-        }
+        self.follow_outline(cx);
         cx.notify();
     }
 
