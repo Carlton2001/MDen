@@ -2,7 +2,8 @@
 
 ## Documentation
 
-- Tenir [SPECS.md](SPECS.md) à jour avec les changements de comportement, d’interface et de réglages.
+- Tenir [docs/](docs/README.md) à jour avec les changements de comportement, d’interface et de réglages, dans le fichier du domaine concerné.
+- Inscrire les fonctionnalités prévues et les lacunes connues dans [ROADMAP.md](ROADMAP.md), et les déplacer dans `docs/` une fois livrées.
 - Consigner ici les conventions permanentes du dépôt à mesure qu’elles sont établies.
 
 ## Interface

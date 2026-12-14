@@ -1,0 +1,84 @@
+# Architecture
+
+MDen is a native Markdown reader and editor written in Rust with Zed's GPUI, for Windows 11 and native Wayland on Linux. GPUI draws the whole interface with the renderer selected by `gpui_platform` (Direct3D 11 on Windows, `gpui_wgpu` on Linux); there is no WebView.
+
+## Workspace
+
+```text
+mden/
+├── Cargo.toml            # Workspace manifest, shared dependencies, release profile
+├── AGENTS.md             # Repository conventions and verification commands
+├── ROADMAP.md            # Planned work and known gaps
+├── docs/                 # Behaviour reference (this folder)
+├── locales/              # Fluent catalogs (fr.ftl, en.ftl)
+├── packaging/            # Linux and Windows packaging metadata
+├── scripts/              # headless.sh: commands in a headless Mutter
+├── assets/
+│   ├── fonts/            # Inter, JetBrains Mono, New Computer Modern Math and their licences
+│   ├── icons/            # lucide/ command icons, mden/ logo variants
+│   ├── math/             # MiTeX Typst definitions and their licence
+│   ├── syntaxes/         # Precompiled extra grammars and their licences
+│   └── themes/           # dark.toml, light.toml
+└── crates/
+    ├── mden-core/        # Rope document, undo, Markdown block index, outline, change comparison
+    ├── mden-math/        # LaTeX formulas: MiTeX conversion, optional Typst typesetting to SVG
+    ├── mden-export/      # Standalone HTML exporter and optional Typst PDF generator
+    ├── mden-ui/          # GPUI views, editors, workspace, spell checking, desktop accent
+    └── mden-app/         # Entry point, CLI, single-instance IPC, file watcher, Wayland activation
+```
+
+Dependencies form a strict DAG:
+
+* `mden-core`, `mden-math`: no workspace dependency.
+* `mden-export` → `mden-core`, `mden-math`
+* `mden-ui` → `mden-core`, `mden-export`, `mden-math`
+* `mden-app` → `mden-ui`, `mden-core`, `mden-export`
+
+Add a crate when a responsibility is self-contained and shared by several crates, as `mden-math` is by the reader and the exporters, and update this page. Platform integration lives in target-gated modules of `mden-app`, with dependencies under `[target.'cfg(...)'.dependencies]`; the desktop accent and the spell checker stay in target-gated modules of `mden-ui`, which uses them directly.
+
+## Features
+
+`mden-app` enables `math` and `pdf-export` by default (`pdf-export` implies `math`). `--no-default-features` builds the lightweight HTML-only application, where formulas show their source.
+
+## Main dependencies
+
+| Responsibility | Crates |
+| :--- | :--- |
+| UI, text shaping, windowing, file dialogs | `gpui`, `gpui_platform` (Git, pinned to Zed `v1.31.0`, `default-features = false`, `wayland` on Linux) |
+| Text buffer | `ropey` |
+| Markdown | `pulldown-cmark` with exact source offsets |
+| Highlighting | `syntect`, `two-face`, plus a precompiled PowerShell grammar |
+| Spell checking | Enchant 2 loaded at run time (`libloading`), Windows spell checking API (`windows`), `whatlang` |
+| File watching | `notify` |
+| Single instance | Unix socket and Wayland protocols on Linux, named pipe through `windows-sys` on Windows |
+| Formulas | `mitex`, `typst`, `typst-svg` (feature `typeset` of `mden-math`) |
+| PDF | `typst` (feature `pdf-export`) |
+
+Validate a GPUI update on Windows 11 and native Wayland before moving the pinned revision. `mden-app` boots through `gpui_platform::application()`.
+
+## Core model (`mden-core`)
+
+`mden-core` has no dependency on GPUI or windowing APIs, so parsing, editing and undo are tested headlessly with `cargo test -p mden-core`.
+
+* **Document.** A `ropey::Rope` with its path, dirty flag, detected line ending (preserved on save) and undo stack. Every mutation goes through `Document::apply_edit(byte_range, replacement)`, which records the inverse in the undo stack (coalescing typing within 400 ms), updates the rope, refreshes the AST and records the change as `Document::last_change`, also updated by undo, redo and retraction, so views shift their marks without comparing texts.
+* **DocumentAst.** Top-level `BlockNode`s with a stable `BlockId`, a `BlockKind` (heading, paragraph, code block, list, table, block quote, callout with its kind, thematic break, page break, HTML block, footnote), exact byte and line ranges and a content hash; plus the outline, front matter, `<details>` disclosures, link reference labels, footnotes and named anchors.
+* **Parsing.** The whole document is reparsed after each transaction. Blocks are matched with the previous revision by content, position and edit range, so repeated identical blocks keep distinct identities. A changed link reference re-renders the distant blocks that use it. `parse_edit` benchmarks the parse and reindex (target: < 1 ms p95 on the standard corpus).
+* **Changes.** `DocumentChanges::compare` diffs two ASTs block by block for the reload marks (see [system.md](system.md)).
+
+## Performance targets
+
+Measured in release mode with default features, one window and one document, on fixtures covering prose, tables, code and local images. Not yet covered by automated benchmarks except parsing.
+
+* Cold start < 50 ms p95 to the first frame showing the document.
+* Peak memory < 40 MB for files under 5,000 lines, < 80 MB for 50,000-line files.
+* An updated frame on at least 95% of refreshes while scrolling at 120 Hz.
+* Typing latency < 8 ms p95 from input to the first frame showing the edit.
+* Stripped lightweight binary (`--no-default-features`) < 25 MB.
+
+## Code conventions
+
+See [AGENTS.md](../AGENTS.md) for repository conventions and verification commands.
+
+* Library crates (`mden-core`, `mden-math`, `mden-export`, `mden-ui`) propagate errors instead of panicking. `expect` is acceptable only for invariants that cannot fail at run time, such as a static regex or writing to a `String`, with a message naming the invariant.
+* Never import `gpui` in `mden-core`, `mden-math` or `mden-export`.
+* Validate UTF-8 byte ranges with `Rope::get_byte_slice` before converting them to character offsets.

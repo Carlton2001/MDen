@@ -105,7 +105,7 @@ Ce bloc est formé avec quatre espaces d’indentation.
 ### Liens et images
 
 - Lien direct avec titre. [Spécification CommonMark](https://spec.commonmark.org/0.31.2/ "CommonMark 0.31.2")
-- Lien relatif vers les [spécifications de MDen](SPECS.md).
+- Lien relatif vers les [documentation de MDen](docs/README.md).
 - Lien vers une [ancre générée à partir d’un titre](#liens-et-images).
 - Référence complète vers la [spécification GFM][spec-gfm], référence abrégée [Référence GFM][] et raccourci [Référence GFM].
 - Liens automatiques entre chevrons. <https://example.org> et <bonjour@example.org>
