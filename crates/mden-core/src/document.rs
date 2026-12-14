@@ -101,6 +101,16 @@ impl UndoStack {
     }
 }
 
+/// The latest change of the text: `old` became the text ending at `new_end`, taking the
+/// document from revision `before` to `after`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextChange {
+    pub before: u64,
+    pub after: u64,
+    pub old: Range<usize>,
+    pub new_end: usize,
+}
+
 pub struct Document {
     id: DocumentId,
     path: Option<PathBuf>,
@@ -112,6 +122,7 @@ pub struct Document {
     revision: u64,
     next_revision: u64,
     saved_revision: u64,
+    last_change: Option<TextChange>,
 }
 
 impl Document {
@@ -128,6 +139,7 @@ impl Document {
             revision: 0,
             next_revision: 1,
             saved_revision: 0,
+            last_change: None,
         }
     }
 
@@ -167,6 +179,11 @@ impl Document {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The latest edit, undo, redo or retraction.
+    pub fn last_change(&self) -> Option<&TextChange> {
+        self.last_change.as_ref()
     }
 
     pub fn matches_saved_text(&self, source: &str) -> bool {
@@ -222,8 +239,7 @@ impl Document {
             before: self.revision,
             after: self.next_revision,
         };
-        self.replace(byte_range, &edit.inserted);
-        self.revision = edit.after;
+        self.replace(byte_range, &edit.inserted, edit.after);
         self.next_revision += 1;
         self.history.record(edit, now);
         Ok(true)
@@ -241,8 +257,11 @@ impl Document {
         let Some(edit) = self.history.undo.pop() else {
             return false;
         };
-        self.replace(edit.start..edit.start + edit.inserted.len(), &edit.removed);
-        self.revision = edit.before;
+        self.replace(
+            edit.start..edit.start + edit.inserted.len(),
+            &edit.removed,
+            edit.before,
+        );
         self.history.last_typing = None;
         self.history.redo.push(edit);
         true
@@ -263,8 +282,11 @@ impl Document {
         let Some(edit) = self.history.undo.pop() else {
             return false;
         };
-        self.replace(edit.start..edit.start + edit.inserted.len(), &edit.removed);
-        self.revision = edit.before;
+        self.replace(
+            edit.start..edit.start + edit.inserted.len(),
+            &edit.removed,
+            edit.before,
+        );
         self.history.last_typing = None;
         true
     }
@@ -273,14 +295,18 @@ impl Document {
         let Some(edit) = self.history.redo.pop() else {
             return false;
         };
-        self.replace(edit.start..edit.start + edit.removed.len(), &edit.inserted);
-        self.revision = edit.after;
+        self.replace(
+            edit.start..edit.start + edit.removed.len(),
+            &edit.inserted,
+            edit.after,
+        );
         self.history.last_typing = None;
         self.history.undo.push(edit);
         true
     }
 
-    fn replace(&mut self, byte_range: Range<usize>, replacement: &str) {
+    /// Replaces the text of `byte_range` and moves the document to `revision`.
+    fn replace(&mut self, byte_range: Range<usize>, replacement: &str, revision: u64) {
         let start = self.rope.byte_to_char(byte_range.start);
         let end = self.rope.byte_to_char(byte_range.end);
         if start != end {
@@ -289,8 +315,16 @@ impl Document {
         if !replacement.is_empty() {
             self.rope.insert(start, replacement);
         }
+        let new_end = byte_range.start + replacement.len();
+        self.last_change = Some(TextChange {
+            before: self.revision,
+            after: revision,
+            old: byte_range.clone(),
+            new_end,
+        });
+        self.revision = revision;
         let edit = EditSpan {
-            new_end: byte_range.start + replacement.len(),
+            new_end,
             old: byte_range,
         };
         self.ast.reparse(&self.rope.to_string(), &edit);
@@ -310,6 +344,28 @@ mod tests {
         assert_eq!(document.rope(), "aé🤍");
         assert!(!document.is_dirty());
         assert!(!document.undo());
+    }
+
+    #[test]
+    fn the_last_change_follows_edits_undo_and_redo() -> Result<(), EditError> {
+        let mut document = Document::new("un mot", None);
+        assert!(document.last_change().is_none());
+        document.apply_edit(3..6, "texte")?;
+        let edited = document.revision();
+        let change = |before, after, old, new_end| TextChange {
+            before,
+            after,
+            old,
+            new_end,
+        };
+        assert_eq!(document.last_change(), Some(&change(0, edited, 3..6, 8)));
+        assert!(document.undo());
+        assert_eq!(document.last_change(), Some(&change(edited, 0, 3..8, 6)));
+        assert!(document.redo());
+        assert_eq!(document.last_change(), Some(&change(0, edited, 3..6, 8)));
+        assert!(document.retract(edited));
+        assert_eq!(document.last_change(), Some(&change(edited, 0, 3..8, 6)));
+        Ok(())
     }
 
     #[test]

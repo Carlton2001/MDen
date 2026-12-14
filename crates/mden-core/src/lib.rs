@@ -14,5 +14,5 @@ pub use ast::{
 };
 pub use changes::{BlockChange, DocumentChanges};
 pub use disclosure::{Disclosure, Disclosures};
-pub use document::{Document, DocumentId, EditError, LineEnding};
+pub use document::{Document, DocumentId, EditError, LineEnding, TextChange};
 pub use search::{SearchMatch, SearchQuery};

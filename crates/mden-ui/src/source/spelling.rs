@@ -61,6 +61,20 @@ impl Spelling {
         self.shown = Some(after);
     }
 
+    /// Follows the latest change of `document` made without [`Self::edit`], such as an undo.
+    fn follow(&mut self, document: &mden_core::Document) {
+        if let Some(change) = document.last_change()
+            && change.after == document.revision()
+        {
+            self.edit(
+                change.old.clone(),
+                change.new_end,
+                change.before,
+                change.after,
+            );
+        }
+    }
+
     pub(super) fn reset(&mut self) {
         *self = Self {
             enabled: self.enabled,
@@ -102,6 +116,7 @@ impl SourceEditor {
     pub(crate) fn prepare_spelling(&mut self, cx: &mut Context<Self>) {
         let revision = self.document.revision();
         self.spelling.revision = Some(revision);
+        self.spelling.follow(&self.document);
         let delay = if self.spelling.shown.is_some() {
             DELAY
         } else {
@@ -394,5 +409,42 @@ mod tests {
         assert_eq!(ranges, [0..3, 12..14]);
         assert_eq!(spelling.at(2, 13).map(|m| m.range.clone()), Some(12..14));
         assert!(spelling.at(1, 13).is_none());
+    }
+
+    #[test]
+    fn undo_keeps_the_misspellings_outside_the_change() {
+        let mut document = mden_core::Document::new("Un chatt et une sourris.", None);
+        let mut spelling = Spelling {
+            enabled: true,
+            shown: Some(document.revision()),
+            misspellings: [3..8, 16..23]
+                .into_iter()
+                .map(|range| Misspelling {
+                    range,
+                    word: String::new(),
+                    dictionary: 0,
+                })
+                .collect(),
+            ..Spelling::default()
+        };
+        let before = document.revision();
+        document.apply_edit(0..2, "Le").unwrap();
+        spelling.edit(0..2, 2, before, document.revision());
+        document.apply_edit(0..0, "Oui, ").unwrap();
+        spelling.edit(
+            0..0,
+            5,
+            document.last_change().unwrap().before,
+            document.revision(),
+        );
+        assert!(document.undo());
+        spelling.follow(&document);
+        assert_eq!(spelling.shown, Some(document.revision()));
+        let ranges: Vec<_> = spelling
+            .misspellings
+            .iter()
+            .map(|misspelling| misspelling.range.clone())
+            .collect();
+        assert_eq!(ranges, [3..8, 16..23]);
     }
 }
