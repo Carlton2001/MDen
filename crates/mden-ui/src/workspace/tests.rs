@@ -9,7 +9,7 @@ use mden_core::BlockKind;
 
 use super::frame::WindowFrame;
 use super::*;
-use crate::{dimensions::BAR_HEIGHT, i18n::Language};
+use crate::{dimensions::BAR_HEIGHT, i18n::Language, menu::MenuKind};
 
 fn application() -> gpui::Application {
     gpui_platform::application().with_assets(crate::IconAssets)
@@ -4439,6 +4439,242 @@ fn drag_panel_grip_to_occupied_right_edge() -> Result<(), Box<dyn std::error::Er
                             };
                             cx.quit();
                         });
+                    });
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+fn open_document_window(
+    markdown: &'static str,
+    themes: Themes,
+    cx: &mut App,
+) -> Option<gpui::WindowHandle<Workspace>> {
+    bind_keys(cx);
+    let bounds = Bounds::centered(None, size(px(940.), px(620.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_decorations: Some(WindowDecorations::Client),
+            titlebar: Some(TitlebarOptions {
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        move |window, cx| {
+            cx.new(move |cx| {
+                Workspace::new(
+                    Some(Document::new(markdown, None)),
+                    None,
+                    themes,
+                    None,
+                    window,
+                    cx,
+                )
+            })
+        },
+    )
+    .ok()
+}
+
+fn press(value: &'static str, window: &mut Window, cx: &mut App) -> Result<(), String> {
+    let key = Keystroke::parse(value).map_err(|error| error.to_string())?;
+    window.dispatch_keystroke(key, cx);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_reader_selects_copies_and_offers_a_context_menu() -> Result<(), Box<dyn std::error::Error>> {
+    const MARKDOWN: &str = "# Title\n\nFirst paragraph with words.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nSee [the site](https://example.com).\n";
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Some(handle) = open_document_window(MARKDOWN, themes, cx) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                let result = (|| {
+                    press("ctrl-1", window, cx)?;
+                    if root.read(cx).mode != Mode::Source {
+                        return Err("Ctrl+1 did not select Source".to_owned());
+                    }
+                    press("ctrl-2", window, cx)?;
+                    if root.read(cx).mode != Mode::Reader {
+                        return Err("Ctrl+2 did not select Reader".to_owned());
+                    }
+                    Ok(())
+                })();
+                if result.is_err() {
+                    *finished.borrow_mut() = result;
+                    cx.quit();
+                    return;
+                }
+                after_draw(window, move |window, cx| {
+                    let result = (|| {
+                        let editor = root.read(cx).active().editor.clone();
+                        let point = |needle, offset, cx: &App| {
+                            editor
+                                .read(cx)
+                                .reader_selection
+                                .text_point(needle, offset)
+                                .ok_or(format!("{needle:?} did not paint"))
+                        };
+                        let from = point("First", 0, cx)?;
+                        let to = point("2", 1, cx)?;
+                        drag(from, to, window, cx);
+                        if !root.read(cx).reader_has_focus(window) {
+                            return Err("selecting did not give the reader the keyboard".into());
+                        }
+                        // The test window cannot read back the platform clipboard.
+                        let copied = crate::reader::selected_text(&editor, cx);
+                        if copied.as_deref() != Some("First paragraph with words.\n\nA\tB\n1\t2") {
+                            return Err(format!("Ctrl+C copied {copied:?}"));
+                        }
+                        let copied = crate::reader::selected_markdown(&editor, cx);
+                        if copied.as_deref()
+                            != Some(
+                                "First paragraph with words.\n\n| A | B |\n|---|---|\n| 1 | 2 |",
+                            )
+                        {
+                            return Err(format!("Ctrl+Shift+C copied {copied:?}"));
+                        }
+                        let link = point("the site", 2, cx)?;
+                        click_at(link, MouseButton::Right, window, cx);
+                        let expected = MenuKind::Reader {
+                            link: Some("https://example.com".into()),
+                        };
+                        if editor.read(cx).context_menu().map(|menu| &menu.kind) != Some(&expected)
+                        {
+                            return Err("right-clicking a link did not open the reader menu".into());
+                        }
+                        if editor
+                            .read(cx)
+                            .reader_selection
+                            .range(editor.read(cx).reader_revision())
+                            .is_none()
+                        {
+                            return Err("opening the menu cleared the selection".into());
+                        }
+                        press("escape", window, cx)?;
+                        if editor.read(cx).context_menu().is_some() {
+                            return Err("Escape did not close the reader menu".into());
+                        }
+                        press("ctrl-a", window, cx)?;
+                        let copied = crate::reader::selected_text(&editor, cx).unwrap_or_default();
+                        if !copied.starts_with("Title\n\nFirst")
+                            || !copied.ends_with("See the site.")
+                        {
+                            return Err(format!("Ctrl+A then Ctrl+C copied {copied:?}"));
+                        }
+                        Ok(())
+                    })();
+                    *finished.borrow_mut() = result;
+                    cx.quit();
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn editors_open_their_context_menu_under_the_pointer() -> Result<(), Box<dyn std::error::Error>> {
+    const MARKDOWN: &str = "Alpha beta\n\nGamma **delta**\n";
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Some(handle) = open_document_window(MARKDOWN, themes, cx) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                let _ = press("ctrl-1", window, cx);
+                after_draw(window, move |window, cx| {
+                    let editor = root.read(cx).active().editor.clone();
+                    let result = (|| {
+                        press("ctrl-a", window, cx)?;
+                        let inside = editor
+                            .read(cx)
+                            .point_for_byte(3)
+                            .ok_or("the source did not paint")?;
+                        click_at(inside, MouseButton::Right, window, cx);
+                        let source = editor.read(cx);
+                        if source.context_menu().map(|menu| &menu.kind) != Some(&MenuKind::Editor) {
+                            return Err("right-clicking the source did not open its menu".into());
+                        }
+                        if source.selected_range() != (0..MARKDOWN.len()) {
+                            return Err("right-clicking the selection changed it".into());
+                        }
+                        press("escape", window, cx)?;
+                        if editor.read(cx).context_menu().is_some() {
+                            return Err("Escape did not close the editor menu".into());
+                        }
+                        click_at(inside, MouseButton::Left, window, cx);
+                        let beta = editor
+                            .read(cx)
+                            .point_for_byte(7)
+                            .ok_or("the source did not paint")?;
+                        click_at(beta, MouseButton::Right, window, cx);
+                        let source = editor.read(cx);
+                        if !source.selected_range().is_empty() || source.position() != (0, 7) {
+                            return Err(format!(
+                                "right-clicking outside the selection left the caret at {:?}",
+                                source.position()
+                            ));
+                        }
+                        press("ctrl-4", window, cx)?;
+                        if editor.read(cx).context_menu().is_some() {
+                            return Err("changing mode kept the editor menu".into());
+                        }
+                        Ok(())
+                    })();
+                    if result.is_err() {
+                        *finished.borrow_mut() = result;
+                        cx.quit();
+                        return;
+                    }
+                    crate::reader::paint_probe::clear_hits();
+                    after_draw(window, move |window, cx| {
+                        let result = (|| {
+                            let gamma = MARKDOWN.find("Gamma").ok_or("missing paragraph")?;
+                            let target = crate::reader::paint_probe::hit(gamma)
+                                .ok_or("the rendered paragraph did not paint")?;
+                            click_at(target, MouseButton::Right, window, cx);
+                            let source = editor.read(cx);
+                            if source.context_menu().map(|menu| &menu.kind)
+                                != Some(&MenuKind::Editor)
+                                || !source.live().is_some_and(|live| live.editing)
+                                || source.position().0 != 2
+                            {
+                                return Err(
+                                    "right-clicking a rendered block did not edit it with the menu"
+                                        .into(),
+                                );
+                            }
+                            Ok(())
+                        })();
+                        *finished.borrow_mut() = result;
+                        cx.quit();
                     });
                 });
             });

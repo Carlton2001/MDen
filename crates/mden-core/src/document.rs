@@ -229,6 +229,14 @@ impl Document {
         Ok(true)
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.history.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.history.redo.is_empty()
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(edit) = self.history.undo.pop() else {
             return false;

@@ -3,9 +3,9 @@ use std::{path::Path, rc::Rc};
 use chrono::{DateTime, Local};
 use gpui::{
     AnimationExt, AnyElement, App, Context, Decorations, Div, EntityId, ExternalPaths, Focusable,
-    FontWeight, KeyDownEvent, MouseButton, Pixels, Point, Rems, Role, ScrollStrategy, SharedString,
-    SpringAnimation, SpringConfig, Stateful, TextRun, UniformList, UniformListScrollHandle, Window,
-    canvas, div, prelude::*, rems, rgb, uniform_list,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Rems, Role,
+    ScrollStrategy, SharedString, SpringAnimation, SpringConfig, Stateful, TextRun, UniformList,
+    UniformListScrollHandle, Window, canvas, div, prelude::*, rems, rgb, uniform_list,
 };
 use mden_core::{Document, LineEnding};
 use unicode_segmentation::UnicodeSegmentation;
@@ -15,7 +15,7 @@ use crate::{
     files::{FolderEntry, fuzzy_score},
     i18n::{FluentArgs, I18n, Message},
     icons::{ControlLabel, Icon, attach_tooltip},
-    reader::{READING_COLUMN_WIDTH, reader},
+    reader::{READING_COLUMN_WIDTH, copy_selection, reader, reader_menu, select_all},
     scroll,
     scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
     theme::{INTERFACE_FONT, Palette},
@@ -957,9 +957,16 @@ impl Workspace {
             let _ = scroll_owner.update(cx, |workspace, cx| workspace.reader_scrolled(id, cx));
         });
         let width_limit = (!self.full_width).then_some(READING_COLUMN_WIDTH);
+        let focus =
+            |this: &mut Self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+                window.focus(&this.focus, cx);
+            };
         div()
             .relative()
             .size_full()
+            .on_mouse_down(MouseButton::Left, cx.listener(focus))
+            .on_mouse_down(MouseButton::Right, cx.listener(focus))
+            .children(reader_menu(&tab.editor, cx))
             .child(reader(
                 tab.editor.clone(),
                 tab.reader.clone(),
@@ -1065,14 +1072,14 @@ impl Workspace {
         let reader = item(
             Icon::BookOpen,
             "reader",
-            (i18n.text(Message::Reader), "Ctrl+1").into(),
+            (i18n.text(Message::Reader), "Ctrl+2").into(),
             Mode::Reader,
             cx,
         );
         let source = item(
             Icon::CodeXml,
             "source",
-            (i18n.text(Message::Source), "Ctrl+2").into(),
+            (i18n.text(Message::Source), "Ctrl+1").into(),
             Mode::Source,
             cx,
         );
@@ -1609,6 +1616,29 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     window.prevent_default();
                     return;
+                }
+                if this.reader_has_focus(window) {
+                    let editor = this.active().editor.clone();
+                    if key.key == "escape"
+                        && editor.update(cx, |editor, cx| editor.close_context_menu(cx))
+                    {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if key.modifiers.control
+                        && !key.modifiers.alt
+                        && matches!(key.key.as_str(), "a" | "c")
+                    {
+                        if key.key == "a" {
+                            select_all(&editor, cx);
+                        } else {
+                            copy_selection(&editor, key.modifiers.shift, cx);
+                        }
+                        editor.update(cx, |editor, cx| editor.close_context_menu(cx));
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        return;
+                    }
                 }
                 if !this.home_open
                     && this.mode == Mode::Reader

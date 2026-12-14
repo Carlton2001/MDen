@@ -7,6 +7,7 @@ mod files;
 mod i18n;
 mod icons;
 mod live;
+mod menu;
 mod reader;
 mod scroll;
 mod scrollbar;

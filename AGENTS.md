@@ -14,7 +14,8 @@
 - Donner une infobulle aux commandes affichées uniquement sous forme d’icône et conserver la licence Lucide dans les distributions.
 - Ajouter les libellés de l’interface aux catalogues Fluent `locales/fr.ftl` et `locales/en.ftl`, et les résoudre au moment de l’affichage.
 - Afficher les erreurs de l’espace de travail dans une fenêtre modale avec un titre localisé et le détail de l’erreur.
-- Utiliser le curseur par défaut pour les commandes, le curseur de texte pour l’éditeur et les curseurs de redimensionnement pour les séparateurs.
+- Utiliser le curseur par défaut pour les commandes, le curseur de texte pour l’éditeur et le texte sélectionnable du rendu, et les curseurs de redimensionnement pour les séparateurs.
+- Construire les menus contextuels avec `menu::context_menu` et `MenuItem` (`crates/mden-ui/src/menu.rs`). Adapter leurs commandes à la vue et désactiver celles qui ne s’appliquent pas.
 - Afficher les raccourcis existants à droite du libellé de l’infobulle, en texte atténué.
 - Centrer chaque infobulle sous son contrôle parent. La placer au-dessus si elle touche le bord inférieur de la fenêtre.
 - Faire passer les modifications de texte par l’éditeur et les transactions de `Document` afin de conserver l’annulation et les fins de ligne.

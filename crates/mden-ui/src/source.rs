@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fs, ops::Range, path::PathBuf};
 
 use gpui::{
-    AnyElement, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementInputHandler,
+    AnyElement, Bounds, ClipboardEntry, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyDownEvent,
     MouseButton, Pixels, Point, Rems, ShapedLine, TextAlign, TextRun, UTF16Selection, Window,
     canvas, div, fill, point, prelude::*, rems, rgb, size,
@@ -14,6 +14,7 @@ use crate::{
     changes::{ChangeKind, ChangeMarks, MARK_WIDTH, REMOVAL_WIDTH},
     dimensions::{DEFAULT_REM_SIZE, RULE_WIDTH},
     live::{LivePreview, PreviewPosition},
+    menu::ContextMenu,
     reader,
     scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
     syntax::Syntax,
@@ -22,6 +23,7 @@ use crate::{
 };
 
 mod completion;
+mod context;
 pub(crate) mod markdown;
 mod wrap;
 use markdown::{Inline, Markdown};
@@ -77,6 +79,8 @@ pub(crate) struct SourceEditor {
     disclosure_revision: u64,
     assets_dir: PathBuf,
     changes: Option<ChangeMarks>,
+    context_menu: Option<ContextMenu>,
+    pub(crate) reader_selection: reader::Selection,
 }
 
 struct EditorLayout {
@@ -137,6 +141,8 @@ impl SourceEditor {
             disclosure_revision: 0,
             assets_dir: assets::default_directory(),
             changes: None,
+            context_menu: None,
+            reader_selection: reader::Selection::default(),
         }
     }
 
@@ -153,6 +159,15 @@ impl SourceEditor {
 
     pub fn document_mut(&mut self) -> &mut Document {
         &mut self.document
+    }
+
+    pub(crate) fn theme(&self) -> Palette {
+        self.theme
+    }
+
+    /// The state of the rendered document that a reader selection refers to.
+    pub(crate) fn reader_revision(&self) -> reader::Revision {
+        (self.document.revision(), self.disclosure_revision)
     }
 
     pub(crate) fn is_composing(&self) -> bool {
@@ -709,6 +724,10 @@ impl SourceEditor {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        if self.close_context_menu(cx) && key.key == "escape" {
+            cx.stop_propagation();
+            return;
+        }
         if self.query && matches!(key.key.as_str(), "up" | "down" | "enter" | "escape" | "tab") {
             return;
         }
@@ -722,10 +741,7 @@ impl SourceEditor {
         if key.modifiers.control && !key.modifiers.alt {
             match key.key.as_str() {
                 "space" if !self.query && self.completion.enabled() => self.refresh_completion(cx),
-                "a" => {
-                    self.anchor = 0;
-                    self.choose(self.document.rope().len_bytes(), true, window, cx);
-                }
+                "a" => self.select_all(window, cx),
                 "b" | "i" | "e" | "k" if !self.query && !selected.is_empty() => {
                     let action = match key.key.as_str() {
                         "b" => Markdown::Inline(Inline::Bold),
@@ -736,15 +752,7 @@ impl SourceEditor {
                     self.apply_markdown(action, window, cx);
                 }
                 "c" | "x" if !selected.is_empty() => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        self.document
-                            .rope()
-                            .byte_slice(selected.clone())
-                            .to_string(),
-                    ));
-                    if key.key == "x" {
-                        self.replace(selected, "", window, cx);
-                    }
+                    self.copy_selection(key.key == "x", window, cx)
                 }
                 "v" => self.paste(window, cx),
                 "z" | "y" => self.step_history(key.key == "y" || extend, window, cx),
@@ -1356,6 +1364,7 @@ impl Render for SourceEditor {
             .when_some(self.completion_popup(window, cx), |pane, popup| {
                 pane.child(popup)
             })
+            .children(self.editor_menu(cx))
             .when_some(target, |pane, target| {
                 let id = if self.live.is_some() {
                     "preview-scrollbar"
@@ -1397,6 +1406,7 @@ impl SourceEditor {
         let move_mouse = entity.clone();
         let up = entity.clone();
         let up_out = entity.clone();
+        let secondary = entity.clone();
         let scroll = entity.clone();
         let drop = entity.clone();
         let painter = entity.clone();
@@ -1415,6 +1425,15 @@ impl SourceEditor {
                             this.choose_position(byte, wrap_end, event.modifiers.shift, window, cx);
                         }
                     });
+                },
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                move |event: &gpui::MouseDownEvent, window, cx| {
+                    secondary.update(cx, |this, cx| {
+                        this.secondary_click(event.position, window, cx)
+                    });
+                    cx.stop_propagation();
                 },
             )
             .on_mouse_move(move |event: &gpui::MouseMoveEvent, window, cx| {

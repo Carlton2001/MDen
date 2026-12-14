@@ -3,7 +3,7 @@ use std::path::Path;
 use gpui::{
     AnimationExt, App, Context, DispatchPhase, DragMoveEvent, EntityId, HitboxBehavior, Pixels,
     Point, Rems, Render, ScrollEvent, ScrollHandle, SharedString, SpringAnimation, SpringConfig,
-    TextRun, Window, anchored, canvas, deferred, div, point, prelude::*, px, rems, rgb,
+    TextRun, Window, canvas, div, point, prelude::*, px, rems, rgb,
 };
 use mden_core::Document;
 
@@ -11,6 +11,7 @@ use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
     i18n::{I18n, Message},
     icons::{Icon, attach_tooltip},
+    menu::{self, MenuItem},
     scrollbar::Axis,
     theme::{INTERFACE_FONT, Palette},
 };
@@ -587,87 +588,32 @@ impl Workspace {
         let menu = self.tab_menu?;
         let tab = self.tabs.iter().find(|tab| tab.id() == menu.id)?;
         let can_save = tab.editor.read(cx).document().is_dirty();
-        let theme = self.palette();
         let i18n = I18n::get(cx);
-        Some(deferred(
-            anchored()
-                .position(menu.position)
-                .snap_to_window_with_margin(px(4.))
-                .child(
-                    div()
-                        .id("tab-context-menu")
-                        .role(gpui::Role::Menu)
-                        .occlude()
-                        // Grows with longer labels instead of squeezing the shortcuts.
-                        .min_w(rems(13.))
-                        .p_1()
-                        .rounded_lg()
-                        .border(RULE_WIDTH)
-                        .border_color(rgb(theme.border))
-                        .bg(rgb(theme.surface))
-                        .shadow_md()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.tab_menu = None;
-                            cx.notify();
-                        }))
-                        .children(
-                            [
-                                (
-                                    "save-document",
-                                    i18n.text(Message::Save),
-                                    "Ctrl+S",
-                                    false,
-                                    can_save,
-                                ),
-                                (
-                                    "save-document-as",
-                                    i18n.text(Message::SaveAs),
-                                    "Ctrl+Shift+S",
-                                    true,
-                                    true,
-                                ),
-                            ]
-                            .into_iter()
-                            .map(
-                                |(id, title, shortcut, save_as, enabled)| {
-                                    div()
-                                        .id(id)
-                                        .role(gpui::Role::MenuItem)
-                                        .flex()
-                                        .items_baseline()
-                                        .justify_between()
-                                        .gap(rems(1.5))
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .text_sm()
-                                        .text_color(rgb(if enabled {
-                                            theme.foreground
-                                        } else {
-                                            theme.muted
-                                        }))
-                                        .child(div().whitespace_nowrap().child(title))
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .whitespace_nowrap()
-                                                .text_xs()
-                                                .text_color(rgb(theme.muted))
-                                                .child(shortcut),
-                                        )
-                                        .when(enabled, |row| {
-                                            row.hover(move |row| row.bg(rgb(theme.raised)))
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.save(save_as, window, cx);
-                                                        cx.stop_propagation();
-                                                    },
-                                                ))
-                                        })
-                                },
-                            ),
-                        ),
-                ),
+        let save = |save_as: bool| {
+            let owner = cx.weak_entity();
+            move |window: &mut Window, cx: &mut App| {
+                let _ = owner.update(cx, |this, cx| this.save(save_as, window, cx));
+            }
+        };
+        let owner = cx.weak_entity();
+        Some(menu::context_menu(
+            "tab-context-menu",
+            menu.position,
+            vec![
+                MenuItem::new("save-document", i18n.text(Message::Save), save(false))
+                    .shortcut("Ctrl+S")
+                    .enabled(can_save),
+                MenuItem::new("save-document-as", i18n.text(Message::SaveAs), save(true))
+                    .shortcut("Ctrl+Shift+S"),
+            ],
+            self.palette(),
+            move |_, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    if this.tab_menu.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            },
         ))
     }
 

@@ -1,13 +1,14 @@
 use std::{
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ClipboardItem, CursorStyle, Div, Entity, ExternalPaths,
-    FontStyle, FontWeight, HighlightStyle, ListState, Pixels, Rems, Resource, SharedString,
-    StyledText, TextAlign, TextLayout, Window, canvas, div, list, point, prelude::*, quad, rems,
-    rgb, rgba, size,
+    AnyElement, App, BorderStyle, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Div, Entity,
+    ExternalPaths, FontStyle, FontWeight, HighlightStyle, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Rems, Resource, SharedString, StyledText, TextAlign,
+    TextLayout, Window, canvas, div, list, point, prelude::*, quad, rems, rgb, rgba, size,
 };
 
 use mden_core::{
@@ -20,10 +21,11 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     changes::{ChangeMarks, mark_row},
-    dimensions::RULE_WIDTH,
+    dimensions::{DEFAULT_REM_SIZE, RULE_WIDTH},
     i18n::{I18n, Message},
     icons::Icon,
     live::{Content, FIRST_ROW_TOP_PADDING, ROW_PADDING},
+    menu::{self, MenuItem, MenuKind},
     source::{LINE_HEIGHT, NavigateToLine, OpenMarkdownLink, SourceEditor},
     syntax::Syntax,
     theme::{MONOSPACE, Palette},
@@ -31,7 +33,10 @@ use crate::{
 
 mod html_image;
 mod links;
+mod selection;
 use links::LinkAction;
+use selection::{Fragments, Joiner};
+pub(crate) use selection::{Revision, Selection};
 
 pub(crate) const READING_COLUMN_WIDTH: Rems = rems(60.);
 const COLUMN_PADDING: Rems = rems(1.5);
@@ -43,52 +48,295 @@ pub(crate) fn reader(
     theme: Palette,
     width_limit: Option<Rems>,
 ) -> impl IntoElement {
-    list(state, move |index, window, cx: &mut App| {
-        let source = editor.read(cx);
-        let document = source.document();
-        let ast = document.ast();
-        if let Some(frontmatter) = &ast.frontmatter
-            && index == 0
-        {
-            let mark = source.changes().and_then(ChangeMarks::frontmatter);
-            let row =
-                column(width_limit).child(metadata(&frontmatter.contents, theme, &editor, cx));
-            return center_column(mark_row(row, mark, false, false, (0.5, 0.5), theme));
-        }
-        let offset = usize::from(ast.frontmatter.is_some());
-        let block_index = index.saturating_sub(offset);
-        let Some(block) = ast.blocks.get(block_index) else {
-            return div().into_any_element();
-        };
-        let body = match disclosure_row(source, block_index) {
-            DisclosureRow::Hidden => return div().into_any_element(),
-            DisclosureRow::Header(section) => {
-                disclosure_header(source, section, &editor, theme, cx)
-            }
-            DisclosureRow::Content => render_block(
-                index,
-                block,
-                document,
-                theme,
-                &source.syntax,
-                &Interaction {
-                    editor: editor.clone(),
-                    revision: document.revision(),
-                    live: false,
-                    rem_size: window.rem_size(),
-                    i18n: I18n::get(cx),
-                },
-            ),
-        };
-        let row = column(width_limit)
-            .when(index == 0, |row| row.pt_8())
-            .child(body);
-        let row = mark_block(row, source.changes(), block_index, index == 0, theme);
-        #[cfg(test)]
-        let row = paint_probe::observe(row, index);
-        center_column(row)
+    let rows = editor.clone();
+    let list = list(state.clone(), move |index, window, cx: &mut App| {
+        let source = rows.read(cx);
+        let selection = &source.reader_selection;
+        let fragments = Fragments::painting(
+            index,
+            selection.range(source.reader_revision()),
+            rgb(theme.selection).into(),
+            selection.hits(),
+        );
+        reader_row(
+            index,
+            &rows,
+            theme,
+            width_limit,
+            window.rem_size(),
+            fragments,
+            cx,
+        )
     })
-    .size_full()
+    .size_full();
+    selection_surface(editor, state, list)
+}
+
+/// Renders a row of the reader. Copying renders rows again only to read their selected texts.
+fn reader_row(
+    index: usize,
+    editor: &Entity<SourceEditor>,
+    theme: Palette,
+    width_limit: Option<Rems>,
+    rem_size: Pixels,
+    fragments: Rc<Fragments>,
+    cx: &App,
+) -> AnyElement {
+    let source = editor.read(cx);
+    let document = source.document();
+    let ast = document.ast();
+    if let Some(frontmatter) = &ast.frontmatter
+        && index == 0
+    {
+        let mark = source.changes().and_then(ChangeMarks::frontmatter);
+        let row = column(width_limit).child(metadata(
+            &frontmatter.contents,
+            theme,
+            editor,
+            &fragments,
+            cx,
+        ));
+        return center_column(mark_row(row, mark, false, false, (0.5, 0.5), theme));
+    }
+    let offset = usize::from(ast.frontmatter.is_some());
+    let block_index = index.saturating_sub(offset);
+    let Some(block) = ast.blocks.get(block_index) else {
+        return div().into_any_element();
+    };
+    let body = match disclosure_row(source, block_index) {
+        DisclosureRow::Hidden => return div().into_any_element(),
+        DisclosureRow::Header(section) => disclosure_header(source, section, editor, theme, cx),
+        DisclosureRow::Content => render_block(
+            index,
+            block,
+            document,
+            theme,
+            &source.syntax,
+            &Interaction {
+                editor: editor.clone(),
+                revision: document.revision(),
+                live: false,
+                rem_size,
+                i18n: I18n::get(cx),
+                fragments: Some(fragments),
+            },
+        ),
+    };
+    let row = column(width_limit)
+        .when(index == 0, |row| row.pt_8())
+        .child(body);
+    let row = mark_block(row, source.changes(), block_index, index == 0, theme);
+    #[cfg(test)]
+    let row = paint_probe::observe(row, index);
+    center_column(row)
+}
+
+/// Selects rendered text with the pointer, and opens the reader menu.
+fn selection_surface(
+    editor: Entity<SourceEditor>,
+    state: ListState,
+    list: impl IntoElement,
+) -> impl IntoElement {
+    let press = editor.clone();
+    let secondary = editor.clone();
+    div()
+        .relative()
+        .size_full()
+        .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
+            press.update(cx, |source, cx| {
+                let revision = source.reader_revision();
+                source.close_context_menu(cx);
+                source.reader_selection.press(
+                    event.position,
+                    event.click_count,
+                    event.modifiers.shift,
+                    revision,
+                );
+                cx.notify();
+            });
+        })
+        .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, cx| {
+            secondary.update(cx, |source, cx| {
+                source.reader_selection.stop_selecting();
+                let link = source.reader_selection.link_at(event.position);
+                source.open_context_menu(event.position, MenuKind::Reader { link }, cx);
+            });
+        })
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    editor.read(cx).reader_selection.begin_frame();
+                    let dragged = editor.clone();
+                    let state = state.clone();
+                    // Follows the pointer outside the pane, scrolling toward it.
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        dragged.update(cx, |source, cx| {
+                            if !source.reader_selection.is_selecting() {
+                                return;
+                            }
+                            if !event.dragging() {
+                                source.reader_selection.stop_selecting();
+                                return;
+                            }
+                            let y = event.position.y;
+                            if y < bounds.top() {
+                                state.scroll_by(y - bounds.top());
+                            } else if y > bounds.bottom() {
+                                state.scroll_by(y - bounds.bottom());
+                            }
+                            if source.reader_selection.drag(event.position) {
+                                cx.notify();
+                            }
+                        });
+                    });
+                    let released = editor.clone();
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                            released
+                                .update(cx, |source, _| source.reader_selection.stop_selecting());
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(list)
+}
+
+/// The text selected in the reader, as displayed.
+pub(crate) fn selected_text(editor: &Entity<SourceEditor>, cx: &App) -> Option<String> {
+    let source = editor.read(cx);
+    let range = source.reader_selection.range(source.reader_revision())?;
+    let ast = source.document().ast();
+    let last = (ast.blocks.len() + usize::from(ast.frontmatter.is_some())).checked_sub(1)?;
+    let theme = source.theme();
+    let rows = (range.0.row..=range.1.row.min(last))
+        .map(|row| {
+            let fragments = Fragments::collecting(row, range);
+            drop(reader_row(
+                row,
+                editor,
+                theme,
+                None,
+                DEFAULT_REM_SIZE,
+                fragments.clone(),
+                cx,
+            ));
+            fragments.take()
+        })
+        .collect();
+    Some(selection::join(rows))
+}
+
+/// The Markdown source of the blocks the reader selection touches.
+pub(crate) fn selected_markdown(editor: &Entity<SourceEditor>, cx: &App) -> Option<String> {
+    let source = editor.read(cx);
+    let (start, end) = source.reader_selection.range(source.reader_revision())?;
+    let document = source.document();
+    let ast = document.ast();
+    let offset = usize::from(ast.frontmatter.is_some());
+    let bytes = |row: usize| {
+        if row < offset {
+            ast.frontmatter
+                .as_ref()
+                .map(|frontmatter| frontmatter.byte_range.clone())
+        } else {
+            ast.blocks
+                .get(row - offset)
+                .or(ast.blocks.last())
+                .map(|block| block.byte_range.clone())
+        }
+    };
+    let range = bytes(start.row)?.start..bytes(end.row)?.end;
+    let markdown = document.rope().byte_slice(range).to_string();
+    Some(markdown.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// Copies the reader selection as displayed text or as Markdown. Returns whether it copied.
+pub(crate) fn copy_selection(editor: &Entity<SourceEditor>, markdown: bool, cx: &mut App) -> bool {
+    let copied = if markdown {
+        selected_markdown(editor, cx)
+    } else {
+        selected_text(editor, cx)
+    };
+    let Some(copied) = copied else {
+        return false;
+    };
+    cx.write_to_clipboard(ClipboardItem::new_string(copied));
+    true
+}
+
+pub(crate) fn select_all(editor: &Entity<SourceEditor>, cx: &mut App) {
+    editor.update(cx, |source, cx| {
+        let revision = source.reader_revision();
+        source.reader_selection.select_all(revision);
+        cx.notify();
+    });
+}
+
+/// The context menu of the reader, while one is open.
+pub(crate) fn reader_menu(editor: &Entity<SourceEditor>, cx: &App) -> Option<AnyElement> {
+    let source = editor.read(cx);
+    let menu = source.context_menu()?;
+    let MenuKind::Reader { link } = &menu.kind else {
+        return None;
+    };
+    let i18n = I18n::get(cx);
+    let selected = source
+        .reader_selection
+        .range(source.reader_revision())
+        .is_some();
+    let copy = |markdown: bool| {
+        let editor = editor.clone();
+        move |_: &mut Window, cx: &mut App| {
+            copy_selection(&editor, markdown, cx);
+        }
+    };
+    let mut items = vec![
+        MenuItem::new("copy", i18n.text(Message::Copy), copy(false))
+            .shortcut("Ctrl+C")
+            .enabled(selected),
+        MenuItem::new(
+            "copy-as-markdown",
+            i18n.text(Message::CopyAsMarkdown),
+            copy(true),
+        )
+        .shortcut("Ctrl+Shift+C")
+        .enabled(selected),
+    ];
+    if let Some(link) = link.clone() {
+        items.push(MenuItem::new(
+            "copy-link-address",
+            i18n.text(Message::CopyLinkAddress),
+            move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.to_string())),
+        ));
+    }
+    let all = editor.clone();
+    items.push(
+        MenuItem::new("select-all", i18n.text(Message::SelectAll), move |_, cx| {
+            select_all(&all, cx)
+        })
+        .shortcut("Ctrl+A")
+        .separated(),
+    );
+    let dismiss = editor.clone();
+    Some(
+        menu::context_menu(
+            "reader-context-menu",
+            menu.position,
+            items,
+            source.theme(),
+            move |_, cx| {
+                dismiss.update(cx, |source, cx| source.close_context_menu(cx));
+            },
+        )
+        .into_any_element(),
+    )
 }
 
 /// Marks a block row that changed in the last reload.
@@ -171,7 +419,10 @@ pub(crate) fn preview(
                 .ast()
                 .frontmatter
                 .as_ref()
-                .map_or_else(|| div(), |value| metadata_contents(&value.contents, theme))
+                .map_or_else(
+                    || div(),
+                    |value| metadata_contents(&value.contents, theme, None),
+                )
                 .into_any_element(),
             Content::Block(block) => render_block(
                 index,
@@ -185,6 +436,7 @@ pub(crate) fn preview(
                     live: true,
                     rem_size,
                     i18n: I18n::get(cx),
+                    fragments: None,
                 },
             ),
             Content::Source => div().into_any_element(),
@@ -207,6 +459,7 @@ pub(crate) fn preview(
             .into_any_element()
         } else {
             let activate = editor.clone();
+            let secondary = editor.clone();
             let drop = editor.clone();
             let start = document.rope().line_to_byte(row.lines.start);
             let revision = document.revision();
@@ -216,6 +469,14 @@ pub(crate) fn preview(
                     activate.update(cx, |source, cx| {
                         if source.document().revision() == revision {
                             source.activate_at(start, window, cx);
+                        }
+                    });
+                })
+                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    secondary.update(cx, |source, cx| {
+                        if source.document().revision() == revision {
+                            source.activate_at(start, window, cx);
+                            source.open_context_menu(event.position, MenuKind::Editor, cx);
                         }
                     });
                 })
@@ -309,7 +570,13 @@ fn disclosure_header(
         .into_any_element()
 }
 
-fn metadata(contents: &str, theme: Palette, editor: &Entity<SourceEditor>, cx: &App) -> Div {
+fn metadata(
+    contents: &str,
+    theme: Palette,
+    editor: &Entity<SourceEditor>,
+    fragments: &Rc<Fragments>,
+    cx: &App,
+) -> Div {
     let open = editor.read(cx).metadata_open;
     let icon = if open {
         Icon::ChevronDown
@@ -335,11 +602,13 @@ fn metadata(contents: &str, theme: Palette, editor: &Entity<SourceEditor>, cx: &
                 }),
         )
         .when(open, |panel| {
-            panel.child(metadata_contents(contents, theme))
+            panel.child(metadata_contents(contents, theme, Some(fragments)))
         })
 }
 
-fn metadata_contents(contents: &str, theme: Palette) -> Div {
+fn metadata_contents(contents: &str, theme: Palette, fragments: Option<&Rc<Fragments>>) -> Div {
+    let content = SharedString::from(contents.to_owned());
+    let (text, hit) = selectable(&content, Vec::new(), fragments, Joiner::Line, None);
     div()
         .rounded_md()
         .bg(rgb(theme.surface))
@@ -347,7 +616,42 @@ fn metadata_contents(contents: &str, theme: Palette) -> Div {
         .text_sm()
         .text_color(rgb(theme.muted))
         .font_family(MONOSPACE)
-        .child(contents.to_owned())
+        .child(div().relative().child(text).children(hit))
+}
+
+/// Text the reader can select, with the selection drawn and an area recording pointer hits.
+fn selectable(
+    content: &SharedString,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    fragments: Option<&Rc<Fragments>>,
+    joiner: Joiner,
+    links: Option<selection::Links>,
+) -> (StyledText, Option<AnyElement>) {
+    let Some(fragments) = fragments else {
+        return (
+            StyledText::new(content.clone()).with_highlights(highlights),
+            None,
+        );
+    };
+    let slot = fragments.slot(content, joiner);
+    let text =
+        StyledText::new(content.clone()).with_highlights(fragments.highlights(highlights, &slot));
+    let hit = fragments
+        .hit_area(
+            &slot,
+            text.layout().clone(),
+            content.clone(),
+            links.unwrap_or_else(|| Rc::new([])),
+        )
+        .map(|hit| {
+            div()
+                .absolute()
+                .inset_0()
+                .cursor(CursorStyle::IBeam)
+                .child(hit)
+                .into_any_element()
+        });
+    (text, hit)
 }
 
 fn column(width_limit: Option<Rems>) -> Div {
@@ -374,6 +678,8 @@ struct Interaction {
     live: bool,
     rem_size: Pixels,
     i18n: I18n,
+    /// Numbers the selectable texts of a reader row.
+    fragments: Option<Rc<Fragments>>,
 }
 
 fn render_block(
@@ -466,6 +772,13 @@ fn render_code(
     let source = source.strip_suffix('\n').unwrap_or(&source);
     let highlights = syntax.highlight((block.id, index), source, theme);
     let content: SharedString = source.to_owned().into();
+    let (text, hit) = selectable(
+        &content,
+        highlights,
+        interaction.fragments.as_ref(),
+        Joiner::Line,
+        None,
+    );
     let copy = content.clone();
     div()
         .id(("code-block", index))
@@ -506,8 +819,10 @@ fn render_code(
         )
         .child(
             div()
+                .relative()
                 .font_family(MONOSPACE)
-                .child(StyledText::new(content).with_highlights(highlights)),
+                .child(text)
+                .children(hit),
         )
         .into_any_element()
 }
@@ -800,7 +1115,15 @@ fn render_table(
                 let id = ("table-cell", row_number * align.len() + column);
                 let rendered =
                     std::mem::replace(&mut cell, Inline::new(theme, interaction.rem_size))
-                        .interactive(id, interaction);
+                        .interactive(
+                            id,
+                            interaction,
+                            if column > 0 {
+                                Joiner::Cell
+                            } else {
+                                Joiner::Line
+                            },
+                        );
                 row = row.child(
                     div()
                         .flex_1()
@@ -831,6 +1154,18 @@ struct Target {
     source: Range<usize>,
     task: Option<bool>,
     link: bool,
+}
+
+impl Target {
+    /// The source byte under a rendered index, when the text maps one to one.
+    fn source_byte(&self, index: Option<usize>) -> usize {
+        let relative = if self.text.len() == self.source.len() {
+            index.unwrap_or(self.text.start) - self.text.start
+        } else {
+            0
+        };
+        self.source.start + relative
+    }
 }
 
 struct ScriptRun {
@@ -1088,7 +1423,7 @@ impl Inline {
         };
         body.when(
             !text.text.trim().is_empty() || !text.targets.is_empty() || text.has_explicit_break,
-            |body| body.child(text.interactive(id, interaction)),
+            |body| body.child(text.interactive(id, interaction, Joiner::Line)),
         )
     }
 
@@ -1096,6 +1431,7 @@ impl Inline {
         mut self,
         id: impl Into<gpui::ElementId>,
         interaction: &Interaction,
+        joiner: Joiner,
     ) -> AnyElement {
         if self.trailing_separator {
             self.text.pop();
@@ -1106,13 +1442,28 @@ impl Inline {
         });
         let len = self.text.len();
         let content: SharedString = self.text.into();
-        let text = StyledText::new(content.clone())
-            .with_highlights(self.highlights)
-            .with_font_family_overrides(self.code_ranges.into_iter().filter_map(|range| {
+        let links: selection::Links = self
+            .links
+            .iter()
+            .map(|link| (link.range.clone(), link.destination.clone()))
+            .collect();
+        let (text, hit) = selectable(
+            &content,
+            self.highlights,
+            interaction.fragments.as_ref(),
+            joiner,
+            Some(links),
+        );
+        let text =
+            text.with_font_family_overrides(self.code_ranges.into_iter().filter_map(|range| {
                 let end = range.end.min(len);
                 (range.start < end).then(|| (range.start..end, MONOSPACE.into()))
             }));
-        if self.targets.is_empty() && self.scripts.is_empty() && self.links.is_empty() {
+        if hit.is_none()
+            && self.targets.is_empty()
+            && self.scripts.is_empty()
+            && self.links.is_empty()
+        {
             return text.into_any_element();
         }
         let layout = text.layout().clone();
@@ -1124,10 +1475,12 @@ impl Inline {
             .iter()
             .filter_map(|target| Some((target.text.start, target.task?)))
             .collect();
+        let targets: Rc<[Target]> = self.targets.into();
         let text = div()
             .id(id)
             .relative()
             .child(text)
+            .children(hit)
             .when(!self.scripts.is_empty(), |text| {
                 text.child(script_overlay(layout.clone(), content, self.scripts))
             })
@@ -1159,10 +1512,34 @@ impl Inline {
             });
         #[cfg(test)]
         let text = text.child(probe);
-        text.on_click(move |event, window, cx| {
+        let live = interaction.live;
+        let secondary = (interaction.clone(), layout.clone(), targets.clone());
+        text.when(live, |text| {
+            // Opens the editor menu with the caret under the pointer.
+            text.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let (interaction, layout, targets) = &secondary;
+                let Some(index) = layout.index_for_position(event.position).ok() else {
+                    return;
+                };
+                let Some(target) = targets
+                    .iter()
+                    .find(|target| target.task.is_none() && target.text.contains(&index))
+                else {
+                    return;
+                };
+                interaction.editor.update(cx, |source, cx| {
+                    if source.document().revision() == interaction.revision {
+                        source.activate_at(target.source_byte(Some(index)), window, cx);
+                        source.open_context_menu(event.position, MenuKind::Editor, cx);
+                    }
+                });
+                cx.stop_propagation();
+            })
+        })
+        .on_click(move |event, window, cx| {
             let position = event.position();
             let index = layout.index_for_position(position).ok();
-            let Some(target) = self.targets.iter().find(|target| {
+            let Some(target) = targets.iter().find(|target| {
                 if target.task.is_some() {
                     checkbox_bounds(&layout, target.text.start, window)
                         .is_some_and(|bounds| bounds.contains(&position))
@@ -1182,12 +1559,7 @@ impl Inline {
                 if target.task.is_some() {
                     source.toggle_task(interaction.revision, target.source.clone(), window, cx);
                 } else {
-                    let relative = if target.text.len() == target.source.len() {
-                        index.unwrap_or(target.text.start) - target.text.start
-                    } else {
-                        0
-                    };
-                    source.activate_at(target.source.start + relative, window, cx);
+                    source.activate_at(target.source_byte(index), window, cx);
                 }
                 cx.stop_propagation();
             });
@@ -1200,6 +1572,15 @@ impl Interaction {
     fn follow_link(&self, link: &LinkAction, cx: &mut App) {
         self.editor.update(cx, |source, cx| {
             if source.document().revision() != self.revision {
+                return;
+            }
+            // Selecting text inside a link does not follow it.
+            if !self.live
+                && source
+                    .reader_selection
+                    .range(source.reader_revision())
+                    .is_some()
+            {
                 return;
             }
             match link {

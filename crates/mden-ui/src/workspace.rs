@@ -82,8 +82,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", SaveDocument, None),
         KeyBinding::new("ctrl-shift-s", SaveDocumentAs, None),
         KeyBinding::new("ctrl-w", CloseDocument, None),
-        KeyBinding::new("ctrl-1", ReaderMode, None),
-        KeyBinding::new("ctrl-2", SourceMode, None),
+        KeyBinding::new("ctrl-1", SourceMode, None),
+        KeyBinding::new("ctrl-2", ReaderMode, None),
         KeyBinding::new("ctrl-3", SplitMode, None),
         KeyBinding::new("ctrl-4", LivePreviewMode, None),
         KeyBinding::new("ctrl-shift-b", ToggleSidebar, None),
@@ -637,6 +637,15 @@ impl Workspace {
         self.home_open || self.active().welcome
     }
 
+    /// Whether keys go to the rendered document in Reader or in Split's Reader pane.
+    fn reader_has_focus(&self, window: &Window) -> bool {
+        matches!(self.mode, Mode::Reader | Mode::Split)
+            && !self.showing_welcome()
+            && !self.settings_open
+            && self.picker.is_none()
+            && self.focus.is_focused(window)
+    }
+
     fn document_folder<'a>(&'a self, cx: &'a App) -> Option<&'a Path> {
         let project = self.project_folder.as_deref();
         if !self.showing_welcome()
@@ -680,6 +689,7 @@ impl Workspace {
         }
         let live = self.mode == Mode::LivePreview;
         self.active().editor.update(cx, |editor, cx| {
+            editor.close_context_menu(cx);
             editor.minimap = self.code_minimap;
             editor.set_live(live, line, window, cx);
             editor.set_preview_full_width(self.full_width, cx);

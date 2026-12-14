@@ -159,8 +159,8 @@ Users switch modes instantly via status bar buttons or keyboard shortcuts (`Ctrl
 
 | Shortcut | Mode | Behavior |
 | :--- | :--- | :--- |
-| `Ctrl+1` | **Reader** | Centered reading column, zero editing chrome. |
-| `Ctrl+2` | **Source** | Raw Markdown editor with optional muted line numbers, active line highlight, soft wrap, and syntax coloring: headings and list markers in the accent color, links and images in the keyword color, bold in the number color and italic in the keyword color with muted delimiters, inline code in the string color, HTML tags and attributes distinguished, and fenced code highlighted by language. |
+| `Ctrl+1` | **Source** | Raw Markdown editor with optional muted line numbers, active line highlight, soft wrap, and syntax coloring: headings and list markers in the accent color, links and images in the keyword color, bold in the number color and italic in the keyword color with muted delimiters, inline code in the string color, HTML tags and attributes distinguished, and fenced code highlighted by language. |
+| `Ctrl+2` | **Reader** | Centered reading column, zero editing chrome. |
 | `Ctrl+3` | **Split** | Side-by-side `Source` (left by default) and `Reader` (right by default) with **AST-anchored bidirectional scroll sync** (interpolating scroll offset via matching `BlockNode.line_range` rather than naive percentage). |
 | `Ctrl+4` | **Visual Editing (WYSIWYM)** | Renders the document as formatted blocks; when the caret enters a `BlockNode` (or inline span), that specific element reveals its raw Markdown delimiters (`#`, `**`, `` ` ``, `[text](url)`) in-place for editing without shifting surrounding blocks. |
 
@@ -171,6 +171,12 @@ Reader, Split, and Visual Editing center the rendered content in a column up to 
 Rendered headings have six distinct sizes, with an italic sixth level. Render each level of a nested block quote with its own inset and left border. Display Markdown images in source order at their natural size, constrained to the reading column and preserving the aspect ratio. Show the optional image title on hover and the alternative text when the image cannot be loaded.
 
 Hovering over rendered link text shows its resolved destination, including for links defined by reference. Use the pointing-hand cursor over links that can be followed in the current mode. In Reader and Split, resolve relative Markdown links against the source document’s directory. Open or select the linked file in MDen and navigate to its anchor if a fragment is present. In Visual Editing, links to other documents and external sites allow editing the source, while anchors in the current document remain navigable.
+
+**Text selection.** In Reader and Split's Reader pane, drag across the rendered text to select it, across blocks if needed. Double-click selects a word, triple-click a line, and Shift+click extends the selection. While dragging, moving the pointer past the top or bottom of the pane scrolls toward it. Draw the selection with the theme's selection color behind paragraphs, headings, list items, table cells, code blocks and expanded metadata. Labels such as list markers, alert titles, disclosure summaries and code block headers are not selectable. Show the text cursor over selectable text. Clicking a link follows it unless the click selected text inside it. Editing the document or opening or closing a section clears the selection. `Ctrl+A` selects the whole document, `Ctrl+C` copies the displayed text and `Ctrl+Shift+C` copies the Markdown source of every block the selection touches. Copied text separates blocks with a blank line, lines and paragraphs inside a block with a line break, and table cells with a tab.
+
+**Context menus.** Right-clicking opens a menu adapted to the view. Show shortcuts in muted text to the right of the labels and rules between groups. Disable commands that do not apply. Click outside or press `Escape` to dismiss the menu. Changing mode also dismisses it.
+  * **Source**, the Code pane in Split and the block being edited in Visual Editing offer **Undo** and **Redo**; **Cut**, **Copy**, **Paste** and **Delete**; **Bold**, **Italic**, **Inline code** and **Link**; then **Select All**. The Quick Open and command palette fields offer the same commands without the Markdown ones. Right-clicking outside the selection first moves the caret under the pointer. Right-clicking inside it keeps the selection. In Visual Editing, right-clicking a rendered block opens it for editing at the pointer, like a click, then opens the same menu.
+  * **Reader** and Split's Reader pane offer **Copy**, **Copy as Markdown**, **Copy Link Address** over a link, then **Select All**. Right-clicking keeps the selection.
 
 Animate vertical mouse-wheel notches in the document views, the folder panel, and the document outline with a short ease-out. Accumulate repeated notches in the same direction and respond to reversals immediately. Apply precise trackpad and touch scroll deltas directly, and apply wheel notches directly when the system's reduced-motion preference is enabled. Draw scroll bar grips at low contrast at rest and raise their contrast on hover.
 
@@ -234,7 +240,9 @@ Animate vertical mouse-wheel notches in the document views, the folder panel, an
 
 ### 5.3 Default Keybindings
 * `Ctrl+N` / `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+W`: New, Open file, Open folder, Save, Save As, Close tab.
+* `Ctrl+1` / `Ctrl+2` / `Ctrl+3` / `Ctrl+4`: Source, Reader, Split, Visual Editing.
 * `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`): Undo / Redo.
+* `Ctrl+A` / `Ctrl+C` / `Ctrl+X` / `Ctrl+V`: Select all, copy, cut and paste in the editors. In the rendered document, `Ctrl+A` and `Ctrl+C` select and copy the displayed text, and `Ctrl+Shift+C` copies the touched blocks as Markdown.
 * `Ctrl+F` / `Ctrl+H`: Find / Find & Replace bar.
 * `Ctrl+B` (in editor with selection) / `Ctrl+I` / `Ctrl+K` / `Ctrl+E`: Wrap selection in `**bold**`, `*italic*`, `[link](url)`, or `` `code` ``.
 * `Ctrl+Shift+B` toggles the folder panel.
