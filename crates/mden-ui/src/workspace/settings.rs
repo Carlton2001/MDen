@@ -18,6 +18,7 @@ use super::{ThemeMode, Workspace, export::Command};
 #[derive(Clone, Copy)]
 enum SettingsSwitch {
     MarkdownCompletion,
+    SpellCheck,
     AutoSave,
     CodeMinimap,
 }
@@ -166,6 +167,7 @@ impl Workspace {
                     .child(i18n.text(Message::Settings)),
             )
             .child(self.settings_switch(SettingsSwitch::MarkdownCompletion, cx))
+            .child(self.settings_switch(SettingsSwitch::SpellCheck, cx))
             .child(self.settings_switch(SettingsSwitch::AutoSave, cx))
             .child(self.settings_switch(SettingsSwitch::CodeMinimap, cx))
             .child(self.settings_dropdown(
@@ -238,6 +240,13 @@ impl Workspace {
                 self.markdown_completion,
                 &self.settings_focus,
             ),
+            SettingsSwitch::SpellCheck => (
+                "spell-check-setting",
+                Message::SpellCheck,
+                Icon::SpellCheck,
+                self.spell_check,
+                &self.spell_check_focus,
+            ),
             SettingsSwitch::CodeMinimap => (
                 "code-minimap-setting",
                 Message::CodeMinimap,
@@ -287,6 +296,7 @@ impl Workspace {
     fn toggle_setting(&mut self, setting: SettingsSwitch, cx: &mut Context<Self>) {
         match setting {
             SettingsSwitch::MarkdownCompletion => self.toggle_markdown_completion(cx),
+            SettingsSwitch::SpellCheck => self.toggle_spell_check(cx),
             SettingsSwitch::CodeMinimap => {
                 self.code_minimap = !self.code_minimap;
                 self.active().editor.update(cx, |editor, cx| {
@@ -394,6 +404,7 @@ impl Workspace {
     fn settings_controls(&self) -> Vec<&FocusHandle> {
         let mut controls = vec![
             &self.settings_focus,
+            &self.spell_check_focus,
             &self.auto_save_focus,
             &self.minimap_focus,
             &self.language_focus,
@@ -450,6 +461,8 @@ impl Workspace {
                     .find(|(_, _, focus)| focus.is_focused(window))
                 {
                     self.run_menu_command(*command, window, cx);
+                } else if self.spell_check_focus.is_focused(window) {
+                    self.toggle_setting(SettingsSwitch::SpellCheck, cx);
                 } else if self.minimap_focus.is_focused(window) {
                     self.toggle_setting(SettingsSwitch::CodeMinimap, cx);
                 } else if self.auto_save_focus.is_focused(window) {

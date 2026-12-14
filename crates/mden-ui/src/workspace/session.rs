@@ -46,6 +46,7 @@ pub struct Session {
     toolbar_position: [f32; 2],
     toolbar_dock: Option<ToolbarDock>,
     markdown_completion: bool,
+    spell_check: bool,
     code_minimap: bool,
     auto_save: bool,
     language: Option<Language>,
@@ -81,6 +82,7 @@ impl Default for Session {
             toolbar_position: [0.5, 0.],
             toolbar_dock: None,
             markdown_completion: true,
+            spell_check: true,
             code_minimap: false,
             auto_save: true,
             language: None,
@@ -339,6 +341,7 @@ impl Workspace {
             .map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
         self.toolbar_dock = session.toolbar_dock();
         self.markdown_completion = session.markdown_completion;
+        self.spell_check = session.spell_check;
         self.code_minimap = session.code_minimap;
         self.auto_save = session.auto_save;
         self.reset_tab_scroll();
@@ -485,6 +488,7 @@ impl Workspace {
             toolbar_position: self.toolbar_position,
             toolbar_dock: Some(self.toolbar_dock),
             markdown_completion: self.markdown_completion,
+            spell_check: self.spell_check,
             code_minimap: self.code_minimap,
             auto_save: self.auto_save,
             language: Some(I18n::get(cx).language()),

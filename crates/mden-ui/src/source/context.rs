@@ -33,6 +33,7 @@ impl SourceEditor {
     /// Returns whether a menu was open.
     pub(crate) fn close_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
         let open = self.context_menu.take().is_some();
+        self.spelling.correction = None;
         if open {
             cx.notify();
         }
@@ -82,6 +83,7 @@ impl SourceEditor {
                 _ => false,
             })
         });
+        self.spelling.correction = None;
         self.open_context_menu(position, MenuKind::Editor { paste }, cx);
     }
 
@@ -94,13 +96,17 @@ impl SourceEditor {
     ) {
         window.focus(&self.focus, cx);
         self.selecting = None;
-        if let Some((byte, wrap_end)) = self.byte_at(position) {
+        let byte = self.byte_at(position);
+        if let Some((byte, wrap_end)) = byte {
             let selected = self.selection();
             if selected.is_empty() || !(selected.start..=selected.end).contains(&byte) {
                 self.choose_position(byte, wrap_end, false, window, cx);
             }
         }
         self.open_editor_menu(position, cx);
+        if let Some((byte, _)) = byte {
+            self.prepare_correction(byte);
+        }
     }
 
     pub(super) fn editor_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -119,12 +125,14 @@ impl SourceEditor {
                 let _ = owner.update(cx, |editor, cx| command(editor, window, cx));
             })
         };
-        let mut items = vec![
+        let mut items = self.correction_items(cx);
+        items.extend([
             item("undo", Icon::Undo, Message::Undo, |editor, window, cx| {
                 editor.step_history(false, window, cx)
             })
             .shortcut("Ctrl+Z")
-            .available(self.document.can_undo()),
+            .available(self.document.can_undo())
+            .separated(),
             item("redo", Icon::Redo, Message::Redo, |editor, window, cx| {
                 editor.step_history(true, window, cx)
             })
@@ -157,7 +165,7 @@ impl SourceEditor {
             )
             .shortcut(i18n.text(Message::DeleteKey))
             .available(selected),
-        ];
+        ]);
         if !self.query {
             let format: [(&'static str, Icon, Message, &'static str, Command); 4] = [
                 (

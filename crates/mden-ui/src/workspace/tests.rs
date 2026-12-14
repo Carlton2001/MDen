@@ -2242,12 +2242,19 @@ fn the_title_bar_settings_switch_accepts_mouse_and_keyboard()
                         window.dispatch_keystroke(space.clone(), cx);
                         window.dispatch_keystroke(tab.clone(), cx);
                         window.dispatch_keystroke(space.clone(), cx);
+                        if root.read(cx).spell_check {
+                            *finished.borrow_mut() = Err("keyboard activation did not disable spell checking");
+                            cx.quit();
+                            return;
+                        }
+                        window.dispatch_keystroke(tab.clone(), cx);
+                        window.dispatch_keystroke(space.clone(), cx);
                         if root.read(cx).auto_save {
                             *finished.borrow_mut() = Err("keyboard activation did not disable auto-save");
                             cx.quit();
                             return;
                         }
-                        let auto_save_row = gpui::point(trigger.x, row.y + rems(2.).to_pixels(window.rem_size()));
+                        let auto_save_row = gpui::point(trigger.x, row.y + rems(4.).to_pixels(window.rem_size()));
                         click_at(auto_save_row, MouseButton::Left, window, cx);
                         window.dispatch_keystroke(tab, cx);
                         window.dispatch_keystroke(space, cx);
@@ -2258,7 +2265,7 @@ fn the_title_bar_settings_switch_accepts_mouse_and_keyboard()
                         }
                         window.dispatch_keystroke(escape, cx);
                         let workspace = root.read(cx);
-                        if !workspace.markdown_completion || !workspace.auto_save || workspace.settings_open || !workspace.focus.is_focused(window) {
+                        if !workspace.markdown_completion || workspace.spell_check || !workspace.auto_save || workspace.settings_open || !workspace.focus.is_focused(window) {
                             Err("keyboard activation or dismissal did not restore the expected state")
                         } else {
                             Ok(())
@@ -2393,8 +2400,8 @@ fn the_language_dropdown_switches_and_restores_the_interface_language()
                         menu_top + rems(offset).to_pixels(window.rem_size()),
                     )
                 };
-                let option = row(10.5);
-                click_at(row(8.375), MouseButton::Left, window, cx);
+                let option = row(12.5);
+                click_at(row(10.375), MouseButton::Left, window, cx);
                 if root.read(cx).settings_selection
                     != Some(settings::SettingsChoice::Language(Language::English))
                 {
@@ -5208,4 +5215,79 @@ fn the_outline_follows_the_visible_caret_and_otherwise_the_view()
         .detach();
     });
     outcome.replace(Ok(()))
+}
+
+#[test]
+#[ignore = "requires a native display server, Enchant or Windows and a French dictionary"]
+fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::error::Error>> {
+    const MARKDOWN: &str = "Le chat dort sur le canapé du salon pendant que la pluie tombe \
+                            doucement sur le jardin, et il rêve d’une sourris.\n\n`sourris`\n";
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Some(handle) = open_document_window(MARKDOWN, themes, cx) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                let _ = press("ctrl-1", window, cx);
+                let editor = root.read(cx).active().editor.clone();
+                let word = MARKDOWN.find("sourris").unwrap_or_default();
+                cx.spawn(async move |cx| {
+                    let mut result = Err("the document was not checked".to_owned());
+                    for _ in 0..100 {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(50))
+                            .await;
+                        match editor.read_with(cx, |editor, _| editor.misspelt_ranges()) {
+                            Some(ranges) if ranges == [word..word + "sourris".len()] => {
+                                result = Ok(());
+                                break;
+                            }
+                            Some(ranges) => {
+                                result = Err(format!("misspelt {ranges:?}"));
+                                break;
+                            }
+                            None => {}
+                        }
+                    }
+                    if result.is_ok() {
+                        result = cx
+                            .update_window(handle.into(), |_, window, cx| {
+                                let target = editor
+                                    .read(cx)
+                                    .point_for_byte(word + 2)
+                                    .ok_or("the source did not paint")?;
+                                click_at(target, MouseButton::Right, window, cx);
+                                let suggestions = editor
+                                    .read(cx)
+                                    .correction_suggestions()
+                                    .map(<[String]>::to_vec)
+                                    .unwrap_or_default();
+                                if !suggestions.iter().any(|word| word == "souris") {
+                                    return Err(format!("suggested {suggestions:?}"));
+                                }
+                                press("escape", window, cx)?;
+                                if editor.read(cx).correction_suggestions().is_some() {
+                                    return Err("closing the menu kept the correction".to_owned());
+                                }
+                                Ok(())
+                            })
+                            .unwrap_or_else(|error| Err(error.to_string()));
+                    }
+                    *finished.borrow_mut() = result;
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
 }

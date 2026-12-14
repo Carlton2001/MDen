@@ -1546,6 +1546,11 @@ impl Render for Workspace {
                 .editor
                 .update(cx, |editor, cx| editor.prepare_syntax(cx));
         }
+        if !welcome && self.mode != Mode::Reader && self.active().editor.read(cx).needs_spelling() {
+            self.active()
+                .editor
+                .update(cx, |editor, cx| editor.prepare_spelling(cx));
+        }
         let editor = self.active().editor.read(cx);
         let document = editor.document();
         let mut status = (!welcome && self.mode != Mode::Reader).then(|| {

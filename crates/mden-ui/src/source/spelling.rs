@@ -1,0 +1,378 @@
+//! Underlines misspelt words in the source editor and offers corrections in its context menu.
+
+use std::{ops::Range, time::Duration};
+
+use gpui::{AppContext, Context, TextRun, UnderlineStyle, px, rgb};
+
+use super::SourceEditor;
+use crate::{
+    i18n::{I18n, Message},
+    icons::Icon,
+    menu::MenuItem,
+    spell::{Misspelling, Prose, Speller},
+};
+
+/// The pause in typing before the document is checked again.
+const DELAY: Duration = Duration::from_millis(300);
+
+#[derive(Default)]
+pub(super) struct Spelling {
+    enabled: bool,
+    /// The revision of the last check started.
+    revision: Option<u64>,
+    /// The revision `misspellings` describe.
+    shown: Option<u64>,
+    task: Option<gpui::Task<()>>,
+    misspellings: Vec<Misspelling>,
+    /// Whether the caret was last moved by typing, which hides the word being typed.
+    pub(super) typing: bool,
+    pub(super) correction: Option<Correction>,
+}
+
+/// The misspelt word under the pointer when the context menu opened.
+pub(super) struct Correction {
+    range: Range<usize>,
+    word: String,
+    dictionary: usize,
+    suggestions: Vec<String>,
+}
+
+impl Spelling {
+    /// Keeps the misspellings away from an edit of `old` that now ends at `new_end`.
+    pub(super) fn edit(&mut self, old: Range<usize>, new_end: usize, before: u64, after: u64) {
+        if self.shown != Some(before) {
+            return;
+        }
+        self.misspellings.retain_mut(|misspelling| {
+            if misspelling.range.end < old.start {
+                true
+            } else if misspelling.range.start > old.end {
+                misspelling.range = misspelling.range.start - old.end + new_end
+                    ..misspelling.range.end - old.end + new_end;
+                true
+            } else {
+                false
+            }
+        });
+        self.shown = Some(after);
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            enabled: self.enabled,
+            ..Self::default()
+        };
+    }
+
+    fn at(&self, revision: u64, byte: usize) -> Option<&Misspelling> {
+        if !self.enabled || self.shown != Some(revision) {
+            return None;
+        }
+        let index = self
+            .misspellings
+            .partition_point(|misspelling| misspelling.range.end < byte);
+        self.misspellings
+            .get(index)
+            .filter(|misspelling| misspelling.range.start <= byte)
+    }
+}
+
+impl SourceEditor {
+    pub(crate) fn configure_spelling(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.spelling.enabled != enabled {
+            self.spelling = Spelling {
+                enabled,
+                ..Spelling::default()
+            };
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn needs_spelling(&self) -> bool {
+        self.spelling.enabled
+            && !self.query
+            && self.spelling.revision != Some(self.document.revision())
+    }
+
+    /// Checks the document after a pause in typing, or at once when nothing is shown yet.
+    pub(crate) fn prepare_spelling(&mut self, cx: &mut Context<Self>) {
+        let revision = self.document.revision();
+        self.spelling.revision = Some(revision);
+        let delay = if self.spelling.shown.is_some() {
+            DELAY
+        } else {
+            Duration::ZERO
+        };
+        self.spelling.task = Some(cx.spawn(async move |editor, cx| {
+            cx.background_executor().timer(delay).await;
+            let Ok(Some(prose)) = editor.update(cx, |editor, _| {
+                (editor.document.revision() == revision).then(|| Prose::new(&editor.document))
+            }) else {
+                return;
+            };
+            let misspellings = cx
+                .background_spawn(async move {
+                    Speller::system().map(|speller| speller.misspellings(&prose))
+                })
+                .await
+                .unwrap_or_default();
+            let _ = editor.update(cx, |editor, cx| {
+                if editor.document.revision() == revision {
+                    editor.spelling.misspellings = misspellings;
+                    editor.spelling.shown = Some(revision);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Underlines the misspelt words of the text at `offset` that `runs` describe.
+    pub(super) fn underline_misspellings(
+        &self,
+        runs: Vec<TextRun>,
+        offset: usize,
+        len: usize,
+    ) -> Vec<TextRun> {
+        if !self.spelling.enabled || self.spelling.shown != Some(self.document.revision()) {
+            return runs;
+        }
+        let end = offset + len;
+        let first = self
+            .spelling
+            .misspellings
+            .partition_point(|misspelling| misspelling.range.end <= offset);
+        let typing = self.spelling.typing && self.anchor == self.caret;
+        let marks: Vec<Range<usize>> = self.spelling.misspellings[first..]
+            .iter()
+            .take_while(|misspelling| misspelling.range.start < end)
+            .map(|misspelling| &misspelling.range)
+            .filter(|range| !(typing && range.start <= self.caret && self.caret <= range.end))
+            .map(|range| range.start.max(offset) - offset..range.end.min(end) - offset)
+            .collect();
+        if marks.is_empty() {
+            return runs;
+        }
+        let style = UnderlineStyle {
+            thickness: px(1.),
+            color: Some(rgb(self.theme.danger).into()),
+            wavy: true,
+        };
+        underline(runs, &marks, style)
+    }
+
+    /// Notes the misspelt word at `byte`, if any, for the context menu about to open.
+    pub(super) fn prepare_correction(&mut self, byte: usize) {
+        self.spelling.correction = None;
+        let Some(misspelling) = self.spelling.at(self.document.revision(), byte).cloned() else {
+            return;
+        };
+        let Some(speller) = Speller::system() else {
+            return;
+        };
+        let word = self
+            .document
+            .rope()
+            .byte_slice(misspelling.range.clone())
+            .to_string();
+        self.spelling.correction = Some(Correction {
+            suggestions: speller.suggestions(misspelling.dictionary, &word),
+            range: misspelling.range,
+            word,
+            dictionary: misspelling.dictionary,
+        });
+    }
+
+    /// The suggestions for the misspelt word under the menu, then the commands that accept it.
+    pub(super) fn correction_items(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let Some(correction) = &self.spelling.correction else {
+            return Vec::new();
+        };
+        let i18n = I18n::get(cx);
+        let owner = cx.weak_entity();
+        let revision = self.document.revision();
+        let mut items: Vec<MenuItem> = correction
+            .suggestions
+            .iter()
+            .enumerate()
+            .map(|(index, suggestion)| {
+                let owner = owner.clone();
+                let range = correction.range.clone();
+                let replacement = suggestion.clone();
+                MenuItem::new(
+                    ("spelling-suggestion", index),
+                    Icon::Replace,
+                    suggestion.clone().into(),
+                    move |window, cx| {
+                        let _ = owner.update(cx, |editor, cx| {
+                            if editor.document.revision() == revision {
+                                editor.replace(range.clone(), &replacement, window, cx);
+                                cx.notify();
+                            }
+                        });
+                    },
+                )
+            })
+            .collect();
+        if items.is_empty() {
+            items.push(
+                MenuItem::new(
+                    "spelling-no-suggestions",
+                    Icon::SpellCheck,
+                    i18n.text(Message::NoSpellingSuggestions),
+                    |_, _| {},
+                )
+                .available(true),
+            );
+        }
+        for (id, icon, label, ignore) in [
+            (
+                "spelling-add",
+                Icon::BookPlus,
+                Message::AddToDictionary,
+                false,
+            ),
+            ("spelling-ignore", Icon::EyeOff, Message::IgnoreWord, true),
+        ] {
+            let owner = owner.clone();
+            let word = correction.word.clone();
+            let dictionary = correction.dictionary;
+            let item = MenuItem::new(id, icon, i18n.text(label), move |_, cx| {
+                let _ = owner.update(cx, |editor, cx| {
+                    editor.accept_word(dictionary, &word, ignore, cx)
+                });
+            });
+            items.push(if ignore { item } else { item.separated() });
+        }
+        items
+    }
+
+    fn accept_word(&mut self, dictionary: usize, word: &str, ignore: bool, cx: &mut Context<Self>) {
+        let Some(speller) = Speller::system() else {
+            return;
+        };
+        speller.accept(dictionary, word, ignore);
+        let rope = self.document.rope();
+        self.spelling.misspellings.retain(|misspelling| {
+            misspelling.dictionary != dictionary
+                || rope
+                    .get_byte_slice(misspelling.range.clone())
+                    .is_none_or(|text| text != word)
+        });
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn correction_suggestions(&self) -> Option<&[String]> {
+        self.spelling
+            .correction
+            .as_ref()
+            .map(|correction| correction.suggestions.as_slice())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn misspelt_ranges(&self) -> Option<Vec<Range<usize>>> {
+        (self.spelling.shown == Some(self.document.revision())).then(|| {
+            self.spelling
+                .misspellings
+                .iter()
+                .map(|misspelling| misspelling.range.clone())
+                .collect()
+        })
+    }
+}
+
+/// Splits `runs` so that the ranges of `marks`, sorted and relative to the text, are underlined.
+fn underline(runs: Vec<TextRun>, marks: &[Range<usize>], style: UnderlineStyle) -> Vec<TextRun> {
+    let mut underlined = Vec::with_capacity(runs.len() + marks.len() * 2);
+    let mut marks = marks.iter().peekable();
+    let mut position = 0;
+    for run in runs {
+        let end = position + run.len;
+        let mut cursor = position;
+        while cursor < end {
+            while marks.next_if(|mark| mark.end <= cursor).is_some() {}
+            let (next, marked) = match marks.peek() {
+                Some(mark) if mark.start <= cursor => (mark.end.min(end), true),
+                Some(mark) => (mark.start.min(end), false),
+                None => (end, false),
+            };
+            underlined.push(TextRun {
+                len: next - cursor,
+                underline: if marked { Some(style) } else { run.underline },
+                ..run.clone()
+            });
+            cursor = next;
+        }
+        if run.len == 0 {
+            underlined.push(run);
+        }
+        position = end;
+    }
+    underlined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(len: usize) -> TextRun {
+        TextRun {
+            len,
+            font: gpui::font("Mono"),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    }
+
+    #[test]
+    fn splits_runs_around_marks() {
+        let style = UnderlineStyle {
+            thickness: px(1.),
+            color: None,
+            wavy: true,
+        };
+        let runs = underline(vec![run(4), run(6)], &[1..3, 3..6, 8..10], style);
+        let shape: Vec<_> = runs
+            .iter()
+            .map(|run| (run.len, run.underline.is_some()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (1, false),
+                (2, true),
+                (1, true),
+                (2, true),
+                (2, false),
+                (2, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn edits_shift_or_drop_misspellings() {
+        let mut spelling = Spelling {
+            enabled: true,
+            shown: Some(1),
+            misspellings: [0..3, 5..8, 10..12]
+                .into_iter()
+                .map(|range| Misspelling {
+                    range,
+                    dictionary: 0,
+                })
+                .collect(),
+            ..Spelling::default()
+        };
+        spelling.edit(8..9, 11, 1, 2);
+        let ranges: Vec<_> = spelling
+            .misspellings
+            .iter()
+            .map(|misspelling| misspelling.range.clone())
+            .collect();
+        assert_eq!(ranges, [0..3, 12..14]);
+        assert_eq!(spelling.at(2, 13).map(|m| m.range.clone()), Some(12..14));
+        assert!(spelling.at(1, 13).is_none());
+    }
+}

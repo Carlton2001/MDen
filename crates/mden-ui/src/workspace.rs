@@ -403,6 +403,7 @@ pub struct Workspace {
     toolbar_dock: toolbar::ToolbarDock,
     toolbar_grab: Option<toolbar::ToolbarGrab>,
     markdown_completion: bool,
+    spell_check: bool,
     code_minimap: bool,
     auto_save: bool,
     settings_open: bool,
@@ -410,6 +411,7 @@ pub struct Workspace {
     document_commands: Vec<(Message, export::Command, FocusHandle)>,
     auto_save_focus: FocusHandle,
     minimap_focus: FocusHandle,
+    spell_check_focus: FocusHandle,
     language_focus: FocusHandle,
     settings_selection: Option<settings::SettingsChoice>,
     markdown_toolbar_strip: Rc<ScrollStrip>,
@@ -561,6 +563,7 @@ impl Workspace {
             toolbar_dock: toolbar::ToolbarDock::Top,
             toolbar_grab: None,
             markdown_completion: true,
+            spell_check: true,
             code_minimap: false,
             auto_save: true,
             settings_open: false,
@@ -573,6 +576,7 @@ impl Workspace {
                 .collect(),
             auto_save_focus: cx.focus_handle(),
             minimap_focus: cx.focus_handle(),
+            spell_check_focus: cx.focus_handle(),
             language_focus: cx.focus_handle(),
             settings_selection: None,
             markdown_toolbar_strip: Rc::default(),
@@ -723,7 +727,9 @@ impl Workspace {
     }
 
     fn configure_editor_completion(&self, cx: &mut Context<Self>) {
+        let spell_check = self.spell_check;
         self.active().editor.update(cx, |editor, cx| {
+            editor.configure_spelling(spell_check, cx);
             editor.configure_completion(
                 self.markdown_completion,
                 self.folder
@@ -732,6 +738,12 @@ impl Workspace {
                 cx,
             );
         });
+    }
+
+    fn toggle_spell_check(&mut self, cx: &mut Context<Self>) {
+        self.spell_check = !self.spell_check;
+        self.configure_editor_completion(cx);
+        cx.notify();
     }
 
     fn toggle_markdown_completion(&mut self, cx: &mut Context<Self>) {

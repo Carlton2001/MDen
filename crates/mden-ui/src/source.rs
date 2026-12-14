@@ -27,6 +27,7 @@ mod completion;
 mod context;
 pub(crate) mod markdown;
 mod navigation;
+mod spelling;
 mod wrap;
 use markdown::{Inline, Markdown};
 use wrap::WrapMap;
@@ -85,6 +86,7 @@ pub(crate) struct SourceEditor {
     pub(crate) reader_selection: reader::Selection,
     new_block: Option<blocks::NewBlock>,
     insert_gap: Option<crate::live::Gap>,
+    spelling: spelling::Spelling,
 }
 
 struct EditorLayout {
@@ -149,6 +151,7 @@ impl SourceEditor {
             reader_selection: reader::Selection::default(),
             new_block: None,
             insert_gap: None,
+            spelling: spelling::Spelling::default(),
         }
     }
 
@@ -378,6 +381,7 @@ impl SourceEditor {
         self.reveal_source_caret = false;
         self.caret_at_wrap_end = false;
         self.restored_preview = None;
+        self.spelling.reset();
         self.forget_new_block();
         if let Some(live) = &mut self.live {
             live.refresh(&self.document);
@@ -504,6 +508,7 @@ impl SourceEditor {
         cx: &mut Context<Self>,
     ) {
         self.completion.dismiss();
+        self.spelling.typing = false;
         self.caret = caret;
         self.caret_at_wrap_end = wrap_end;
         if !extend {
@@ -596,12 +601,15 @@ impl SourceEditor {
         let end = self.document.rope().len_bytes() - unedited + start;
         if changed {
             self.completion.edit(start, old_end, end);
+            self.spelling
+                .edit(start..old_end, end, revision, self.document.revision());
             self.refresh_live();
             self.wraps
                 .update(&self.document, revision, old_lines, end, window);
         }
         self.marked = None;
         self.choose(caret.unwrap_or(end).min(end), false, window, cx);
+        self.spelling.typing = changed;
         self.layout = None;
         window.notify_text_input_changed(&self.focus);
         start..end
@@ -1013,6 +1021,10 @@ impl SourceEditor {
             self.syntax.runs(offset, value, run, self.theme)
         } else {
             vec![run]
+        };
+        let runs = match offset {
+            Some(offset) if !self.query => self.underline_misspellings(runs, offset, value.len()),
+            _ => runs,
         };
         window.text_system().shape_line(
             value.to_owned().into(),
