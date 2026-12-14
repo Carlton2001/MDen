@@ -28,7 +28,7 @@ mod win32;
 /// Fewer letters than this leave the language of a block to the document.
 const DETECTION_LETTERS: usize = 40;
 /// Fewer distinct words than this keep the dictionary of a block even when most are unknown.
-const LANGUAGE_WORDS: usize = 4;
+const LANGUAGE_WORDS: usize = 8;
 /// The text sampled to detect the language of the document.
 const DOCUMENT_SAMPLE: usize = 16 * 1024;
 /// Checked words remembered per dictionary.
@@ -1087,11 +1087,25 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_dictionary_of_short_blocks_full_of_misspellings() {
+        let (speller, _) = speller("fr-FR");
+        let text = "Le chat dort sur le canapé du salon pendant que la pluie tombe doucement sur le jardin.\n\n\
+                    Un chatt et sourris.\n";
+        assert_eq!(
+            misspelt(&speller, text),
+            [
+                ("chatt".to_owned(), "fr_FR".to_owned()),
+                ("sourris".to_owned(), "fr_FR".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn leaves_paragraphs_in_languages_without_dictionary_unchecked() {
         let (speller, _) = speller("fr-FR");
         let text = "Le chat dort sur le canapé du salon pendant que la pluie tombe doucement sur le jardin, et il rêve de sourris.\n\n\
                     Il gatto dorme sul divano del salotto mentre la pioggia cade dolcemente sul giardino.\n\n\
-                    The catt sleeps in the garden.\n";
+                    The catt is on the sofa and it sleeps.\n";
         let document = Document::new(text, None);
         let checked = speller.check(&Prose::new(&document), &[]);
         let found: Vec<(&str, &str)> = checked
