@@ -174,11 +174,7 @@ impl SourceEditor {
         let Some(speller) = Speller::system() else {
             return;
         };
-        let word = self
-            .document
-            .rope()
-            .byte_slice(misspelling.range.clone())
-            .to_string();
+        let word = misspelling.word;
         let dictionary = misspelling.dictionary;
         let lookup = word.clone();
         let task = cx.spawn(async move |editor, cx| {
@@ -278,13 +274,9 @@ impl SourceEditor {
             return;
         };
         speller.accept(dictionary, word, ignore);
-        let rope = self.document.rope();
-        self.spelling.misspellings.retain(|misspelling| {
-            misspelling.dictionary != dictionary
-                || rope
-                    .get_byte_slice(misspelling.range.clone())
-                    .is_none_or(|text| text != word)
-        });
+        self.spelling
+            .misspellings
+            .retain(|misspelling| misspelling.dictionary != dictionary || misspelling.word != word);
         cx.notify();
     }
 
@@ -387,6 +379,7 @@ mod tests {
                 .into_iter()
                 .map(|range| Misspelling {
                     range,
+                    word: String::new(),
                     dictionary: 0,
                 })
                 .collect(),

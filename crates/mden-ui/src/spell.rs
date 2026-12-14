@@ -12,7 +12,7 @@ use std::{
 };
 
 use mden_core::{BlockKind, Document};
-use pulldown_cmark::{Event, LinkType, Tag};
+use pulldown_cmark::{Event, LinkType, Tag, TagEnd};
 use unicode_segmentation::UnicodeSegmentation;
 use whatlang::Lang;
 
@@ -80,7 +80,10 @@ pub(crate) struct Speller {
 /// A misspelt word of the document, with the dictionary it was checked against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Misspelling {
+    /// The source of the word, including any formatting marks inside it.
     pub range: Range<usize>,
+    /// The word as displayed, without formatting marks.
+    pub word: String,
     pub dictionary: usize,
 }
 
@@ -172,11 +175,11 @@ impl Speller {
     /// The misspelt words of `prose`, in document order.
     pub(crate) fn misspellings(&self, prose: &Prose) -> Vec<Misspelling> {
         let mut sample = String::new();
-        for (_, text) in prose.blocks.iter().flat_map(|block| &block.segments) {
+        for segment in prose.blocks.iter().flat_map(|block| &block.segments) {
             if sample.len() >= DOCUMENT_SAMPLE {
                 break;
             }
-            sample.push_str(text);
+            sample.push_str(&segment.text);
             sample.push(' ');
         }
         let document = match self.detect(&sample) {
@@ -198,7 +201,7 @@ impl Speller {
                     let text = block
                         .segments
                         .iter()
-                        .map(|(_, text)| text.as_str())
+                        .map(|segment| segment.text.as_str())
                         .collect::<Vec<_>>()
                         .join(" ");
                     if text.chars().filter(|c| c.is_alphabetic()).count() < DETECTION_LETTERS {
@@ -215,10 +218,9 @@ impl Speller {
                         None => continue,
                     },
                 };
-                for (start, text) in &block.segments {
+                for segment in &block.segments {
                     words.extend(
-                        self::words(text)
-                            .map(|range| (dictionary, start + range.start, text, range)),
+                        self::words(&segment.text).map(|range| (dictionary, segment, range)),
                     );
                 }
             }
@@ -229,8 +231,8 @@ impl Speller {
         {
             let cache = self.words.lock().unwrap_or_else(|error| error.into_inner());
             let mut seen = HashSet::new();
-            for (dictionary, _, text, range) in &words {
-                let word = &text[range.clone()];
+            for (dictionary, segment, range) in &words {
+                let word = &segment.text[range.clone()];
                 let verdict = cache[*dictionary].get(word).copied();
                 if verdict.is_none() && seen.insert((*dictionary, word)) {
                     unknown.push((*dictionary, word.to_owned()));
@@ -267,8 +269,8 @@ impl Speller {
         words
             .into_iter()
             .zip(verdicts)
-            .filter(|((dictionary, _, text, range), verdict)| {
-                let word = &text[range.clone()];
+            .filter(|((dictionary, segment, range), verdict)| {
+                let word = &segment.text[range.clone()];
                 cache[*dictionary]
                     .get(word)
                     .copied()
@@ -276,8 +278,9 @@ impl Speller {
                     .or_else(|| checked[*dictionary].get(word).copied())
                     == Some(false)
             })
-            .map(|((dictionary, start, _, range), _)| Misspelling {
-                range: start..start + range.len(),
+            .map(|((dictionary, segment, range), _)| Misspelling {
+                range: segment.source(range.start, false)..segment.source(range.end, true),
+                word: segment.text[range].to_owned(),
                 dictionary,
             })
             .collect()
@@ -320,8 +323,27 @@ pub(crate) struct Prose {
 
 struct ProseBlock {
     hash: u64,
-    /// Text runs with their byte offset in the document.
-    segments: Vec<(usize, String)>,
+    segments: Vec<Segment>,
+}
+
+/// Displayed text that runs on across formatting marks, such as `pré*fé*rence`.
+struct Segment {
+    text: String,
+    /// Where each piece of `text` starts, in `text` and in the document.
+    pieces: Vec<(usize, usize)>,
+}
+
+impl Segment {
+    /// The document offset of the text offset `offset`, which ends a word when `end` is set.
+    fn source(&self, offset: usize, end: bool) -> usize {
+        let index = self.pieces.partition_point(
+            |&(start, _)| {
+                if end { start < offset } else { start <= offset }
+            },
+        );
+        let (start, source) = self.pieces[index.saturating_sub(1)];
+        source + offset - start
+    }
 }
 
 impl Prose {
@@ -344,26 +366,47 @@ impl Prose {
             .filter_map(|block| {
                 let mut skipped = 0usize;
                 let mut segments = Vec::new();
+                let mut current: Option<Segment> = None;
+                // Whether only formatting marks separate the next text from `current`.
+                let mut joined = false;
                 for span in &block.events {
                     match &span.event {
-                        Event::Start(tag) => {
-                            if skipped > 0 || unchecked(tag) {
-                                skipped += 1;
-                            }
+                        Event::Start(tag) if skipped > 0 || unchecked(tag) => {
+                            skipped += 1;
+                            joined = false;
                         }
-                        Event::End(_) => skipped = skipped.saturating_sub(1),
+                        Event::End(_) if skipped > 0 => {
+                            skipped -= 1;
+                            joined = false;
+                        }
+                        Event::Start(tag) => joined &= formatting(tag),
+                        Event::End(tag) => joined &= formatting_end(*tag),
                         // Escapes and entities differ from their source and are left out.
                         Event::Text(text)
-                            if skipped == 0
-                                && rope
-                                    .get_byte_slice(span.byte_range.clone())
-                                    .is_some_and(|source| source == text.as_ref()) =>
+                            if rope
+                                .get_byte_slice(span.byte_range.clone())
+                                .is_some_and(|source| source == text.as_ref()) =>
                         {
-                            segments.push((span.byte_range.start, text.to_string()));
+                            let start = span.byte_range.start;
+                            match &mut current {
+                                Some(segment) if joined => {
+                                    segment.pieces.push((segment.text.len(), start));
+                                    segment.text.push_str(text);
+                                }
+                                _ => {
+                                    segments.extend(current.take());
+                                    current = Some(Segment {
+                                        text: text.to_string(),
+                                        pieces: vec![(0, start)],
+                                    });
+                                }
+                            }
+                            joined = true;
                         }
-                        _ => {}
+                        _ => joined = false,
                     }
                 }
+                segments.extend(current);
                 (!segments.is_empty()).then_some(ProseBlock {
                     hash: block.content_hash,
                     segments,
@@ -372,6 +415,31 @@ impl Prose {
             .collect();
         Self { blocks }
     }
+}
+
+/// Inline formatting that can split a displayed word.
+fn formatting(tag: &Tag) -> bool {
+    matches!(
+        tag,
+        Tag::Emphasis
+            | Tag::Strong
+            | Tag::Strikethrough
+            | Tag::Superscript
+            | Tag::Subscript
+            | Tag::Link { .. }
+    )
+}
+
+fn formatting_end(tag: TagEnd) -> bool {
+    matches!(
+        tag,
+        TagEnd::Emphasis
+            | TagEnd::Strong
+            | TagEnd::Strikethrough
+            | TagEnd::Superscript
+            | TagEnd::Subscript
+            | TagEnd::Link
+    )
 }
 
 fn unchecked(tag: &Tag) -> bool {
@@ -579,6 +647,7 @@ mod tests {
         "tombe",
         "doucement",
         "jardin",
+        "préférence",
         "et",
         "il",
         "rêve",
@@ -646,8 +715,12 @@ mod tests {
             .misspellings(&Prose::new(&document))
             .into_iter()
             .map(|misspelling| {
+                assert_eq!(
+                    text[misspelling.range].replace(['*', '_', '~'], ""),
+                    misspelling.word
+                );
                 (
-                    text[misspelling.range].to_owned(),
+                    misspelling.word,
                     speller.dictionaries[misspelling.dictionary].clone(),
                 )
             })
@@ -712,6 +785,26 @@ mod tests {
             .map(|range| range.start)
             .collect();
         assert_eq!(words, [0, 3, 10, 36, 43, 53]);
+    }
+
+    #[test]
+    fn words_run_on_across_formatting_marks() {
+        let (speller, _) = speller("fr-FR");
+        let text = "La pré*fé*rence du chat et une sour**ris** ou **Mark**down.\n";
+        assert_eq!(
+            misspelt(&speller, text),
+            [
+                ("sourris".to_owned(), "fr_FR".to_owned()),
+                ("Markdown".to_owned(), "fr_FR".to_owned()),
+            ]
+        );
+        let document = Document::new(text, None);
+        let ranges: Vec<_> = speller
+            .misspellings(&Prose::new(&document))
+            .into_iter()
+            .map(|misspelling| &text[misspelling.range])
+            .collect();
+        assert_eq!(ranges, ["sour**ris", "Mark**down"]);
     }
 
     #[test]
