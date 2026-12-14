@@ -164,7 +164,7 @@ Une URL HTTPS (https://example.org/guide), une URL HTTP http://example.org, une 
 
 ### Filtrage des balises HTML
 
-Dans l’export HTML, le filtre `tagfilter` affiche les balises GFM interdites comme du texte. Par exemple, <textarea>champ de démonstration</textarea> et <xmp>exemple de texte</xmp> restent lisibles avec leurs chevrons.
+Dans l’export HTML, le filtre `tagfilter` affiche les balises GFM interdites comme du texte. Par exemple, <textarea>champ de démonstration</textarea> et <xmp>exemple de texte</xmp> restent lisibles avec leurs chevronns.
 
 ## Fonctions de MDen
 

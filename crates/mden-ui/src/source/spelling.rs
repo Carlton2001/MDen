@@ -1,15 +1,15 @@
 //! Underlines misspelt words in the source editor and offers corrections in its context menu.
 
-use std::{ops::Range, time::Duration};
+use std::{ops::Range, sync::Arc, time::Duration};
 
 use gpui::{AppContext, Context, TextRun, UnderlineStyle, px, rgb};
 
 use super::SourceEditor;
 use crate::{
-    i18n::{I18n, Message},
+    i18n::{FluentArgs, I18n, Message},
     icons::Icon,
     menu::MenuItem,
-    spell::{Misspelling, Prose, Speller},
+    spell::{self, Misspelling, Prose, Speller},
 };
 
 /// The pause in typing before the document is checked again.
@@ -27,6 +27,23 @@ pub(super) struct Spelling {
     /// Whether the caret was last moved by typing, which hides the word being typed.
     pub(super) typing: bool,
     pub(super) correction: Option<Correction>,
+    /// The source ranges of the blocks whose language the user chose, with its dictionary.
+    chosen: Arc<[(Range<usize>, usize)]>,
+    /// The revision `chosen` describes.
+    chosen_at: Option<u64>,
+    /// The checked block under the pointer when the context menu opened.
+    pub(super) paragraph: Option<Paragraph>,
+}
+
+/// A block whose language the context menu can change.
+pub(super) struct Paragraph {
+    /// The revision `range` belongs to.
+    revision: u64,
+    range: Range<usize>,
+    /// The dictionary the block is checked with, when known.
+    dictionary: Option<usize>,
+    /// Whether the user chose the language of the block.
+    chosen: bool,
 }
 
 /// The misspelt word under the pointer when the context menu opened.
@@ -44,6 +61,41 @@ pub(super) struct Correction {
 impl Spelling {
     /// Keeps the misspellings away from an edit of `old` that now ends at `new_end`.
     pub(super) fn edit(&mut self, old: Range<usize>, new_end: usize, before: u64, after: u64) {
+        if !self.chosen.is_empty() {
+            self.chosen = if self.chosen_at == Some(after) {
+                // The change was already followed.
+                return self.edit_misspellings(old, new_end, before, after);
+            } else if self.chosen_at == Some(before) {
+                self.chosen
+                    .iter()
+                    .filter_map(|(range, dictionary)| {
+                        let start = if range.start <= old.start {
+                            range.start
+                        } else if range.start >= old.end {
+                            range.start - old.end + new_end
+                        } else {
+                            new_end
+                        };
+                        let end = if range.end < old.start {
+                            range.end
+                        } else if range.end >= old.end {
+                            range.end - old.end + new_end
+                        } else {
+                            new_end
+                        };
+                        (start < end).then_some((start..end, *dictionary))
+                    })
+                    .collect()
+            } else {
+                // A change was missed, so the blocks can no longer be located.
+                Arc::default()
+            };
+            self.chosen_at = Some(after);
+        }
+        self.edit_misspellings(old, new_end, before, after);
+    }
+
+    fn edit_misspellings(&mut self, old: Range<usize>, new_end: usize, before: u64, after: u64) {
         if self.shown != Some(before) {
             return;
         }
@@ -73,6 +125,12 @@ impl Spelling {
                 change.after,
             );
         }
+    }
+
+    /// Forgets the word and block noted for a context menu.
+    pub(super) fn close_menu(&mut self) {
+        self.correction = None;
+        self.paragraph = None;
     }
 
     pub(super) fn reset(&mut self) {
@@ -125,14 +183,19 @@ impl SourceEditor {
         };
         self.spelling.task = Some(cx.spawn(async move |editor, cx| {
             cx.background_executor().timer(delay).await;
-            let Ok(Some(prose)) = editor.update(cx, |editor, _| {
-                (editor.document.revision() == revision).then(|| Prose::new(&editor.document))
+            let Ok(Some((prose, chosen))) = editor.update(cx, |editor, _| {
+                (editor.document.revision() == revision).then(|| {
+                    (
+                        Prose::new(&editor.document),
+                        Arc::clone(&editor.spelling.chosen),
+                    )
+                })
             }) else {
                 return;
             };
             let misspellings = cx
                 .background_spawn(async move {
-                    Speller::system().map(|speller| speller.misspellings(&prose))
+                    Speller::system().map(|speller| speller.misspellings(&prose, &chosen))
                 })
                 .await
                 .unwrap_or_default();
@@ -183,7 +246,8 @@ impl SourceEditor {
     /// Notes the misspelt word containing the character at `byte`, if any, for the context menu about to open, and
     /// looks up its suggestions in the background.
     pub(super) fn prepare_correction(&mut self, byte: usize, cx: &mut Context<Self>) {
-        self.spelling.correction = None;
+        self.spelling.close_menu();
+        self.prepare_paragraph(byte);
         let Some(misspelling) = self.spelling.at(self.document.revision(), byte).cloned() else {
             return;
         };
@@ -272,6 +336,147 @@ impl SourceEditor {
             items.push(if ignore { item } else { item.separated() });
         }
         items
+    }
+
+    /// Notes the checked block containing `byte`, whose language the menu offers to change when
+    /// it holds a misspelt word or its language was chosen.
+    fn prepare_paragraph(&mut self, byte: usize) {
+        if !self.spelling.enabled {
+            return;
+        }
+        let revision = self.document.revision();
+        let Some(block) = self.document.ast().blocks.iter().find(|block| {
+            block.byte_range.start <= byte
+                && byte < block.byte_range.end
+                && spell::checked(block.kind)
+        }) else {
+            return;
+        };
+        let range = block.byte_range.clone();
+        let chosen = (self.spelling.chosen_at == Some(revision))
+            .then(|| {
+                self.spelling
+                    .chosen
+                    .iter()
+                    .find(|(chosen, _)| chosen.contains(&range.start))
+                    .map(|&(_, dictionary)| dictionary)
+            })
+            .flatten();
+        let misspelt = self
+            .spelling
+            .at(revision, byte)
+            .map(|misspelling| misspelling.dictionary);
+        if chosen.is_none() && misspelt.is_none() {
+            return;
+        }
+        self.spelling.paragraph = Some(Paragraph {
+            revision,
+            range,
+            dictionary: chosen.or(misspelt),
+            chosen: chosen.is_some(),
+        });
+    }
+
+    /// Commands that check the block under the menu in another language, or detect it again.
+    pub(super) fn language_items(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let Some(paragraph) = self
+            .spelling
+            .paragraph
+            .as_ref()
+            .filter(|paragraph| paragraph.revision == self.document.revision())
+        else {
+            return Vec::new();
+        };
+        let Some(speller) = Speller::system() else {
+            return Vec::new();
+        };
+        let i18n = I18n::get(cx);
+        let owner = cx.weak_entity();
+        let mut items: Vec<MenuItem> = speller
+            .languages()
+            .into_iter()
+            .filter(|&(dictionary, _)| Some(dictionary) != paragraph.dictionary)
+            .enumerate()
+            .map(|(index, (dictionary, name))| {
+                let owner = owner.clone();
+                let range = paragraph.range.clone();
+                let revision = paragraph.revision;
+                let args = FluentArgs::from_iter([("language", name)]);
+                let item = MenuItem::new(
+                    ("spelling-language", index),
+                    Icon::Languages,
+                    i18n.format(Message::CheckParagraphIn, Some(&args)),
+                    move |_, cx| {
+                        let _ = owner.update(cx, |editor, cx| {
+                            editor.choose_paragraph_language(
+                                revision,
+                                range.clone(),
+                                Some(dictionary),
+                                cx,
+                            );
+                        });
+                    },
+                );
+                if index == 0 { item.separated() } else { item }
+            })
+            .collect();
+        if paragraph.chosen {
+            let owner = owner.clone();
+            let range = paragraph.range.clone();
+            let revision = paragraph.revision;
+            let item = MenuItem::new(
+                "spelling-detect-language",
+                Icon::Languages,
+                i18n.text(Message::DetectParagraphLanguage),
+                move |_, cx| {
+                    let _ = owner.update(cx, |editor, cx| {
+                        editor.choose_paragraph_language(revision, range.clone(), None, cx);
+                    });
+                },
+            );
+            items.push(if items.is_empty() {
+                item.separated()
+            } else {
+                item
+            });
+        }
+        items
+    }
+
+    /// Checks the block of `range` with `dictionary` until MDen exits, or detects its language
+    /// again when `dictionary` is `None`.
+    pub(crate) fn choose_paragraph_language(
+        &mut self,
+        revision: u64,
+        range: Range<usize>,
+        dictionary: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.document.revision() != revision {
+            return;
+        }
+        let mut chosen: Vec<(Range<usize>, usize)> = if self.spelling.chosen_at == Some(revision) {
+            self.spelling
+                .chosen
+                .iter()
+                .filter(|(chosen, _)| {
+                    !chosen.contains(&range.start) && !range.contains(&chosen.start)
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(dictionary) = dictionary {
+            chosen.push((range, dictionary));
+            chosen.sort_by_key(|(range, _)| range.start);
+        }
+        self.spelling.chosen = chosen.into();
+        self.spelling.chosen_at = Some(revision);
+        // Checks again at once.
+        self.spelling.revision = None;
+        self.spelling.shown = None;
+        cx.notify();
     }
 
     fn accept_word(&mut self, dictionary: usize, word: &str, ignore: bool, cx: &mut Context<Self>) {
@@ -405,6 +610,27 @@ mod tests {
         assert_eq!(spelling.at(2, 13).map(|m| m.range.clone()), Some(12..14));
         assert!(spelling.at(2, 14).is_none());
         assert!(spelling.at(1, 13).is_none());
+    }
+
+    #[test]
+    fn chosen_languages_follow_the_edits() {
+        let mut spelling = Spelling {
+            enabled: true,
+            chosen: vec![(0..10, 1), (20..30, 2)].into(),
+            chosen_at: Some(1),
+            ..Spelling::default()
+        };
+        // Typing inside the first block, then deleting the start of the second.
+        spelling.edit(5..5, 8, 1, 2);
+        assert_eq!(*spelling.chosen, [(0..13, 1), (23..33, 2)]);
+        // Already followed.
+        spelling.edit(5..5, 8, 1, 2);
+        assert_eq!(*spelling.chosen, [(0..13, 1), (23..33, 2)]);
+        spelling.edit(20..25, 20, 2, 3);
+        assert_eq!(*spelling.chosen, [(0..13, 1), (20..28, 2)]);
+        // A missed change forgets the blocks.
+        spelling.edit(0..1, 0, 5, 6);
+        assert!(spelling.chosen.is_empty());
     }
 
     #[test]

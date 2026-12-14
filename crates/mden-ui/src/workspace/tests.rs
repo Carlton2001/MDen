@@ -5305,6 +5305,10 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                     if result.is_ok() {
                         result = cx
                             .update_window(handle.into(), |_, window, cx| {
+                                let shown = crate::menu::probe::shown();
+                                if !shown.iter().any(|id| id.contains("spelling-language")) {
+                                    return Err(format!("the menu offered no language: {shown:?}"));
+                                }
                                 press("escape", window, cx)?;
                                 if editor.read(cx).correction_suggestions().is_some() {
                                     return Err("closing the menu kept the correction".to_owned());
@@ -5312,6 +5316,43 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                                 Ok(())
                             })
                             .unwrap_or_else(|error| Err(error.to_string()));
+                    }
+                    // Checking the paragraph in English underlines its French words, until its
+                    // language is detected again.
+                    let english = crate::spell::Speller::system().and_then(|speller| {
+                        speller
+                            .languages()
+                            .into_iter()
+                            .find(|&(_, name)| name == "English")
+                            .map(|(dictionary, _)| dictionary)
+                    });
+                    let paragraph = 0..MARKDOWN.find("\n\n").unwrap_or_default();
+                    for dictionary in [english, None] {
+                        if result.is_err() || english.is_none() {
+                            break;
+                        }
+                        editor.update(cx, |editor, cx| {
+                            let revision = editor.document().revision();
+                            editor.choose_paragraph_language(
+                                revision,
+                                paragraph.clone(),
+                                dictionary,
+                                cx,
+                            );
+                        });
+                        result = Err(format!("the paragraph was not checked in {dictionary:?}"));
+                        for _ in 0..100 {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(20))
+                                .await;
+                            let count = editor
+                                .read_with(cx, |editor, _| editor.misspelt_ranges())
+                                .map(|ranges| ranges.len());
+                            if count.is_some_and(|count| (count > 5) == dictionary.is_some()) {
+                                result = Ok(());
+                                break;
+                            }
+                        }
                     }
                     *finished.borrow_mut() = result;
                     cx.update(|cx| cx.quit());

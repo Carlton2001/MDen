@@ -2,7 +2,8 @@
 //! spell checking API on Windows.
 //!
 //! The checker runs on a thread of its own. The language of each block is detected from its
-//! text, falling back to the language of the whole document, then to the system locale.
+//! text, falling back to the language of the whole document, then to the system locale, unless
+//! the user chose the language of the block.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -175,8 +176,25 @@ impl Speller {
         }
     }
 
-    /// The misspelt words of `prose`, in document order.
-    pub(crate) fn misspellings(&self, prose: &Prose) -> Vec<Misspelling> {
+    /// The detectable languages with a dictionary, sorted by name: the dictionary of each and
+    /// its name in the language itself.
+    pub(crate) fn languages(&self) -> Vec<(usize, &'static str)> {
+        let mut languages: Vec<(usize, &'static str)> = self
+            .languages
+            .iter()
+            .map(|(lang, &dictionary)| (dictionary, lang.name()))
+            .collect();
+        languages.sort_by_cached_key(|&(dictionary, name)| (name.to_lowercase(), dictionary));
+        languages
+    }
+
+    /// The misspelt words of `prose`, in document order. The blocks starting in one of the
+    /// `chosen` source ranges are checked with its dictionary instead of a detected one.
+    pub(crate) fn misspellings(
+        &self,
+        prose: &Prose,
+        chosen: &[(Range<usize>, usize)],
+    ) -> Vec<Misspelling> {
         let mut sample = String::new();
         for segment in prose.blocks.iter().flat_map(|block| &block.segments) {
             if sample.len() >= DOCUMENT_SAMPLE {
@@ -200,6 +218,17 @@ impl Speller {
                 blocks.clear();
             }
             for block in &prose.blocks {
+                if let Some(&(_, dictionary)) = chosen
+                    .iter()
+                    .find(|(range, _)| range.contains(&block.start))
+                {
+                    for segment in &block.segments {
+                        words.extend(
+                            self::words(&segment.text).map(|range| (dictionary, segment, range)),
+                        );
+                    }
+                    continue;
+                }
                 let detected = *blocks.entry(block.hash).or_insert_with(|| {
                     let text = block
                         .segments
@@ -325,6 +354,8 @@ pub(crate) struct Prose {
 }
 
 struct ProseBlock {
+    /// Where the block starts in the document.
+    start: usize,
     hash: u64,
     segments: Vec<Segment>,
 }
@@ -357,15 +388,7 @@ impl Prose {
             .ast()
             .blocks
             .iter()
-            .filter(|block| {
-                !matches!(
-                    block.kind,
-                    BlockKind::CodeBlock
-                        | BlockKind::HtmlBlock
-                        | BlockKind::ThematicBreak
-                        | BlockKind::PageBreak
-                )
-            })
+            .filter(|block| checked(block.kind))
             .filter_map(|block| {
                 let mut skipped = 0usize;
                 // Depth of inline `<code>` and `<samp>` tags.
@@ -427,6 +450,7 @@ impl Prose {
                 }
                 segments.extend(current);
                 (!segments.is_empty()).then_some(ProseBlock {
+                    start: block.byte_range.start,
                     hash: block.content_hash,
                     segments,
                 })
@@ -458,6 +482,17 @@ fn formatting_end(tag: TagEnd) -> bool {
             | TagEnd::Superscript
             | TagEnd::Subscript
             | TagEnd::Link
+    )
+}
+
+/// Whether blocks of `kind` can hold prose to check.
+pub(crate) fn checked(kind: BlockKind) -> bool {
+    !matches!(
+        kind,
+        BlockKind::CodeBlock
+            | BlockKind::HtmlBlock
+            | BlockKind::ThematicBreak
+            | BlockKind::PageBreak
     )
 }
 
@@ -731,7 +766,7 @@ mod tests {
     fn misspelt(speller: &Speller, text: &str) -> Vec<(String, String)> {
         let document = Document::new(text, None);
         speller
-            .misspellings(&Prose::new(&document))
+            .misspellings(&Prose::new(&document), &[])
             .into_iter()
             .map(|misspelling| {
                 (
@@ -825,7 +860,7 @@ mod tests {
         );
         let document = Document::new(text, None);
         let ranges: Vec<_> = speller
-            .misspellings(&Prose::new(&document))
+            .misspellings(&Prose::new(&document), &[])
             .into_iter()
             .map(|misspelling| &text[misspelling.range])
             .collect();
@@ -845,6 +880,32 @@ mod tests {
                 .collect();
             assert_eq!(found, expected);
         }
+    }
+
+    #[test]
+    fn checks_a_block_in_the_language_chosen_for_it() {
+        let (speller, _) = speller("fr-FR");
+        assert_eq!(
+            speller
+                .languages()
+                .into_iter()
+                .map(|(dictionary, name)| (speller.dictionaries[dictionary].as_str(), name))
+                .collect::<Vec<_>>(),
+            [("en_US", "English"), ("fr_FR", "Français")]
+        );
+        let text = "Le chat dort sur le canapé du salon pendant que la pluie tombe doucement sur le jardin, et il rêve de sourris.\n\nThe catt sleeps.\n";
+        let document = Document::new(text, None);
+        let english = speller.languages[&Lang::Eng];
+        let second = text.find("The").unwrap();
+        let found = |chosen: &[(Range<usize>, usize)]| -> Vec<String> {
+            speller
+                .misspellings(&Prose::new(&document), chosen)
+                .into_iter()
+                .map(|misspelling| misspelling.word)
+                .collect()
+        };
+        assert_eq!(found(&[]), ["sourris", "The", "catt", "sleeps"]);
+        assert_eq!(found(&[(second..text.len(), english)]), ["sourris", "catt"]);
     }
 
     #[test]

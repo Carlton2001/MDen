@@ -101,6 +101,7 @@ lucide_icons! {
     Image => "image",
     Italic => "italic",
     Keyboard => "keyboard",
+    Languages => "languages",
     Link => "link",
     List => "list",
     ListCollapse => "list-collapse",

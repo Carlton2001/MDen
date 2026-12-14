@@ -33,7 +33,7 @@ impl SourceEditor {
     /// Returns whether a menu was open.
     pub(crate) fn close_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
         let open = self.context_menu.take().is_some();
-        self.spelling.correction = None;
+        self.spelling.close_menu();
         if open {
             cx.notify();
         }
@@ -83,7 +83,7 @@ impl SourceEditor {
                 _ => false,
             })
         });
-        self.spelling.correction = None;
+        self.spelling.close_menu();
         self.open_context_menu(position, MenuKind::Editor { paste }, cx);
     }
 
@@ -126,6 +126,7 @@ impl SourceEditor {
             })
         };
         let mut items = self.correction_items(cx);
+        items.extend(self.language_items(cx));
         items.extend([
             item("undo", Icon::Undo, Message::Undo, |editor, window, cx| {
                 editor.step_history(false, window, cx)

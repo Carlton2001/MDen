@@ -211,6 +211,8 @@ messages! {
     SelectAll => "select-all",
     AddToDictionary => "add-to-dictionary",
     IgnoreWord => "ignore-word",
+    CheckParagraphIn => "check-paragraph-in",
+    DetectParagraphLanguage => "detect-paragraph-language",
     Note => "note",
     Tip => "tip",
     Important => "important",
@@ -364,6 +366,7 @@ mod tests {
         ]);
         args.set("ending", "LF");
         args.set("time", "14:32");
+        args.set("language", "English");
         for message in Message::ALL {
             for (locale, bundle) in [("fr", &catalogs.french), ("en", &catalogs.english)] {
                 assert!(
