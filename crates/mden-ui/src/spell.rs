@@ -2,7 +2,8 @@
 //! spell checking API on Windows.
 //!
 //! The checker runs on a thread of its own. The language of each block is detected from its
-//! text, falling back to the language of the whole document, then to the system locale.
+//! text, falling back to the language of the whole document, then to the language of the system
+//! or the first language chosen. Only the languages chosen by the user are checked.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -60,24 +61,37 @@ fn open_system() -> Option<Box<dyn Backend>> {
 
 type Request = Box<dyn FnOnce(&mut dyn Backend) + Send>;
 
-/// The language found for a text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Detected {
-    Dictionary(usize),
-    /// A language without an installed dictionary, which is left unchecked.
-    Unsupported,
-    Unknown,
+/// A language of the installed dictionaries, checked with the dictionary of the user region.
+#[derive(Debug)]
+pub(crate) struct SpellLanguage {
+    /// The ISO 639-1 code, such as `fr`.
+    pub code: String,
+    lang: Option<Lang>,
+    dictionary: usize,
+}
+
+impl SpellLanguage {
+    /// The name of the language in the language itself.
+    pub(crate) fn name(&self) -> &str {
+        match self.lang {
+            Some(lang) => lang.name(),
+            None => &self.code,
+        }
+    }
 }
 
 pub(crate) struct Speller {
     requests: mpsc::Sender<Request>,
     dictionaries: Vec<String>,
-    languages: HashMap<Lang, usize>,
-    fallback: usize,
+    /// Sorted by name.
+    languages: Vec<SpellLanguage>,
+    /// The language of the system, or English, checked when the user chose none.
+    default: usize,
     words: Mutex<Vec<HashMap<String, bool>>>,
     /// Words remembered per dictionary before the cache is cleared.
     capacity: usize,
-    blocks: Mutex<HashMap<u64, Detected>>,
+    /// The language reliably detected per block content.
+    blocks: Mutex<HashMap<u64, Option<Lang>>>,
 }
 
 /// A misspelt word of the document, with the dictionary it was checked against.
@@ -122,7 +136,6 @@ impl Speller {
         dictionaries.sort();
         dictionaries.dedup();
         let (language, region) = locale.map(subtags).unwrap_or_default();
-        let mut languages: HashMap<Lang, usize> = HashMap::new();
         let mut by_code: HashMap<String, usize> = HashMap::new();
         for (index, tag) in dictionaries.iter().enumerate() {
             let (code, _) = subtags(tag);
@@ -130,22 +143,30 @@ impl Speller {
                 preference(tag, &code, &region) < preference(&dictionaries[chosen], &code, &region)
             });
             if better {
-                by_code.insert(code.clone(), index);
-                if let Some(lang) = lang(&code) {
-                    languages.insert(lang, index);
-                }
+                by_code.insert(code, index);
             }
         }
-        let fallback = *by_code
-            .get(&language)
-            .or_else(|| by_code.get("en"))
-            .or_else(|| by_code.values().min())?;
+        let mut languages: Vec<SpellLanguage> = by_code
+            .into_iter()
+            .filter(|(code, _)| !code.is_empty())
+            .map(|(code, dictionary)| SpellLanguage {
+                lang: lang(&code),
+                code,
+                dictionary,
+            })
+            .collect();
+        languages
+            .sort_by_cached_key(|language| (language.name().to_lowercase(), language.dictionary));
+        let position = |code: &str| languages.iter().position(|known| known.code == code);
+        let default = position(&language)
+            .or_else(|| position("en"))
+            .or_else(|| (!languages.is_empty()).then_some(0))?;
         Some(Self {
             requests,
             words: Mutex::new(vec![HashMap::new(); dictionaries.len()]),
             dictionaries,
             languages,
-            fallback,
+            default,
             capacity: CACHED_WORDS,
             blocks: Mutex::new(HashMap::new()),
         })
@@ -165,18 +186,56 @@ impl Speller {
         result.recv().ok()
     }
 
-    fn detect(&self, text: &str) -> Detected {
-        match whatlang::detect(text) {
-            Some(info) if info.is_reliable() => self
-                .languages
-                .get(&info.lang())
-                .map_or(Detected::Unsupported, |&index| Detected::Dictionary(index)),
-            _ => Detected::Unknown,
+    /// The languages of the installed dictionaries, sorted by name.
+    pub(crate) fn languages(&self) -> &[SpellLanguage] {
+        &self.languages
+    }
+
+    /// The codes of the languages checked for `chosen`: the installed ones among them, or the
+    /// default language when none is installed.
+    pub(crate) fn checked_languages(&self, chosen: &[String]) -> Vec<&str> {
+        let checked: Vec<&str> = self
+            .languages
+            .iter()
+            .filter(|language| chosen.contains(&language.code))
+            .map(|language| language.code.as_str())
+            .collect();
+        if checked.is_empty() {
+            vec![self.languages[self.default].code.as_str()]
+        } else {
+            checked
         }
     }
 
-    /// The misspelt words of `prose`, in document order.
-    pub(crate) fn misspellings(&self, prose: &Prose) -> Vec<Misspelling> {
+    /// The language reliably detected in `text`.
+    fn detect(text: &str) -> Option<Lang> {
+        whatlang::detect(text)
+            .filter(whatlang::Info::is_reliable)
+            .map(|info| info.lang())
+    }
+
+    /// The misspelt words of `prose` in the `chosen` languages, in document order. Text detected
+    /// in another language is left unchecked.
+    pub(crate) fn misspellings(&self, prose: &Prose, chosen: &[String]) -> Vec<Misspelling> {
+        let checked = self.checked_languages(chosen);
+        let checked: Vec<&SpellLanguage> = self
+            .languages
+            .iter()
+            .filter(|language| checked.contains(&language.code.as_str()))
+            .collect();
+        let fallback = checked
+            .iter()
+            .find(|language| language.code == self.languages[self.default].code)
+            .unwrap_or(&checked[0])
+            .dictionary;
+        let by_lang: HashMap<Lang, usize> = checked
+            .iter()
+            .filter_map(|language| Some((language.lang?, language.dictionary)))
+            .collect();
+        let dictionary = |detected: Option<Lang>, unknown: Option<usize>| match detected {
+            Some(lang) => by_lang.get(&lang).copied(),
+            None => unknown,
+        };
         let mut sample = String::new();
         for segment in prose.blocks.iter().flat_map(|block| &block.segments) {
             if sample.len() >= DOCUMENT_SAMPLE {
@@ -185,11 +244,7 @@ impl Speller {
             sample.push_str(&segment.text);
             sample.push(' ');
         }
-        let document = match self.detect(&sample) {
-            Detected::Dictionary(index) => Some(index),
-            Detected::Unsupported => None,
-            Detected::Unknown => Some(self.fallback),
-        };
+        let document = dictionary(Self::detect(&sample), Some(fallback));
         let mut words = Vec::new();
         {
             let mut blocks = self
@@ -208,18 +263,13 @@ impl Speller {
                         .collect::<Vec<_>>()
                         .join(" ");
                     if text.chars().filter(|c| c.is_alphabetic()).count() < DETECTION_LETTERS {
-                        Detected::Unknown
+                        None
                     } else {
-                        self.detect(&text)
+                        Self::detect(&text)
                     }
                 });
-                let dictionary = match detected {
-                    Detected::Dictionary(index) => index,
-                    Detected::Unsupported => continue,
-                    Detected::Unknown => match document {
-                        Some(index) => index,
-                        None => continue,
-                    },
+                let Some(dictionary) = dictionary(detected, document) else {
+                    continue;
                 };
                 for segment in &block.segments {
                     words.extend(
@@ -729,9 +779,14 @@ mod tests {
     }
 
     fn misspelt(speller: &Speller, text: &str) -> Vec<(String, String)> {
+        misspelt_in(speller, text, &[])
+    }
+
+    fn misspelt_in(speller: &Speller, text: &str, languages: &[&str]) -> Vec<(String, String)> {
         let document = Document::new(text, None);
+        let languages: Vec<String> = languages.iter().map(|&code| code.to_owned()).collect();
         speller
-            .misspellings(&Prose::new(&document))
+            .misspellings(&Prose::new(&document), &languages)
             .into_iter()
             .map(|misspelling| {
                 (
@@ -750,7 +805,7 @@ mod tests {
                     The cat sleeps on the sofa in the living room while the rain falls softly on the garden, and it dreams of mize.\n\n\
                     Un chatt.\n";
         assert_eq!(
-            misspelt(&speller, text),
+            misspelt_in(&speller, text, &["fr", "en"]),
             [
                 ("sourris".into(), "fr_FR".into()),
                 ("mize".into(), "en_US".into()),
@@ -825,7 +880,7 @@ mod tests {
         );
         let document = Document::new(text, None);
         let ranges: Vec<_> = speller
-            .misspellings(&Prose::new(&document))
+            .misspellings(&Prose::new(&document), &[])
             .into_iter()
             .map(|misspelling| &text[misspelling.range])
             .collect();
@@ -850,7 +905,48 @@ mod tests {
     #[test]
     fn prefers_the_dictionary_of_the_user_region() {
         let (speller, _) = speller("fr-CA");
-        assert_eq!(speller.dictionaries[speller.fallback], "fr_CA");
-        assert_eq!(speller.dictionaries[speller.languages[&Lang::Eng]], "en_US");
+        let dictionaries: Vec<(&str, &str, &str)> = speller
+            .languages()
+            .iter()
+            .map(|language| {
+                (
+                    language.code.as_str(),
+                    language.name(),
+                    speller.dictionaries[language.dictionary].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            dictionaries,
+            [("en", "English", "en_US"), ("fr", "Français", "fr_CA")]
+        );
+        assert_eq!(speller.checked_languages(&[]), ["fr"]);
+    }
+
+    const MIXED: &str = "Le chat dort sur le canapé du salon pendant que la pluie tombe doucement sur le jardin, et il rêve de sourris.\n\n\
+                         The cat sleeps on the sofa in the living room while the rain falls softly on the garden, and it dreams of mize.\n\n\
+                         Un chatt.\n";
+
+    #[test]
+    fn checks_only_the_language_of_the_system_by_default() {
+        let (speller, _) = speller("fr-FR");
+        let found: Vec<String> = misspelt(&speller, MIXED)
+            .into_iter()
+            .map(|(word, _)| word)
+            .collect();
+        assert_eq!(found, ["sourris", "chatt"]);
+    }
+
+    #[test]
+    fn checks_the_chosen_languages() {
+        let (speller, _) = speller("fr-FR");
+        let found = misspelt_in(&speller, MIXED, &["en"]);
+        assert_eq!(found, [("mize".to_owned(), "en_US".to_owned())]);
+        // Uninstalled languages fall back to the language of the system.
+        assert_eq!(speller.checked_languages(&["de".to_owned()]), ["fr"]);
+        assert_eq!(
+            speller.checked_languages(&["de".to_owned(), "en".to_owned()]),
+            ["en"]
+        );
     }
 }

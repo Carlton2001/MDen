@@ -404,6 +404,8 @@ pub struct Workspace {
     toolbar_grab: Option<toolbar::ToolbarGrab>,
     markdown_completion: bool,
     spell_check: bool,
+    /// The codes of the languages checked, or none for the language of the system.
+    spell_languages: Vec<String>,
     code_minimap: bool,
     auto_save: bool,
     settings_open: bool,
@@ -412,6 +414,7 @@ pub struct Workspace {
     auto_save_focus: FocusHandle,
     minimap_focus: FocusHandle,
     spell_check_focus: FocusHandle,
+    spell_languages_focus: FocusHandle,
     language_focus: FocusHandle,
     settings_selection: Option<settings::SettingsChoice>,
     markdown_toolbar_strip: Rc<ScrollStrip>,
@@ -564,6 +567,7 @@ impl Workspace {
             toolbar_grab: None,
             markdown_completion: true,
             spell_check: true,
+            spell_languages: Vec::new(),
             code_minimap: false,
             auto_save: true,
             settings_open: false,
@@ -577,6 +581,7 @@ impl Workspace {
             auto_save_focus: cx.focus_handle(),
             minimap_focus: cx.focus_handle(),
             spell_check_focus: cx.focus_handle(),
+            spell_languages_focus: cx.focus_handle(),
             language_focus: cx.focus_handle(),
             settings_selection: None,
             markdown_toolbar_strip: Rc::default(),
@@ -729,7 +734,7 @@ impl Workspace {
     fn configure_editor_completion(&self, cx: &mut Context<Self>) {
         let spell_check = self.spell_check;
         self.active().editor.update(cx, |editor, cx| {
-            editor.configure_spelling(spell_check, cx);
+            editor.configure_spelling(spell_check, &self.spell_languages, cx);
             editor.configure_completion(
                 self.markdown_completion,
                 self.folder

@@ -2362,6 +2362,112 @@ fn the_client_frame_follows_maximize_and_restore() -> Result<(), Box<dyn std::er
 }
 
 #[test]
+#[ignore = "requires a native display server and several spelling dictionaries"]
+fn the_dictionaries_dropdown_checks_several_languages() -> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                let mut workspace = Workspace::new(None, None, themes, None, window, cx);
+                workspace.open_settings(window, cx);
+                workspace
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window");
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                let opened = (|| {
+                    let speller =
+                        crate::spell::Speller::system().ok_or("the system has no spell checker")?;
+                    if !root.read(cx).choosing_spell_languages() {
+                        return Err("the system has a single dictionary language");
+                    }
+                    let inset = window.client_inset().unwrap_or_default();
+                    let menu_top = inset + BAR_HEIGHT.to_pixels(window.rem_size());
+                    let rem_size = window.rem_size();
+                    let row = move |offset: f32| {
+                        gpui::point(inset + px(26.), menu_top + rems(offset).to_pixels(rem_size))
+                    };
+                    let trigger = 6.375;
+                    click_at(row(trigger), MouseButton::Left, window, cx);
+                    if !matches!(
+                        root.read(cx).settings_selection,
+                        Some(settings::SettingsChoice::SpellLanguage(_))
+                    ) {
+                        return Err("clicking the dictionaries row did not open the dropdown");
+                    }
+                    Ok((speller, move |index: usize| {
+                        row(trigger + 2.125 + 2. * index as f32)
+                    }))
+                })();
+                let (speller, option) = match opened {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        *finished.borrow_mut() = Err(error);
+                        cx.quit();
+                        return;
+                    }
+                };
+                window.on_next_frame(move |window, cx| {
+                    let result = (|| {
+                        let codes: Vec<&str> = speller
+                            .languages()
+                            .iter()
+                            .map(|language| language.code.as_str())
+                            .collect();
+                        let english = codes
+                            .iter()
+                            .position(|&code| code == "en")
+                            .ok_or("English is not installed")?;
+                        let system = speller.checked_languages(&[]);
+                        let checked = |cx: &App| -> Vec<String> {
+                            speller
+                                .checked_languages(&root.read(cx).spell_languages)
+                                .into_iter()
+                                .map(str::to_owned)
+                                .collect()
+                        };
+                        let english_checked = system.contains(&"en");
+                        click_at(option(english), MouseButton::Left, window, cx);
+                        if checked(cx).contains(&"en".to_owned()) == english_checked
+                            || root.read(cx).settings_selection.is_none()
+                        {
+                            return Err(
+                                "clicking English did not toggle it and keep the list open",
+                            );
+                        }
+                        if !english_checked {
+                            let index = codes
+                                .iter()
+                                .position(|&code| code == system[0])
+                                .ok_or("missing system language")?;
+                            click_at(option(index), MouseButton::Left, window, cx);
+                            if checked(cx) != ["en"] {
+                                return Err("unchecking the system language did not leave English");
+                            }
+                            click_at(option(english), MouseButton::Left, window, cx);
+                            if checked(cx) != ["en"] {
+                                return Err("the last language checked could be unchecked");
+                            }
+                        }
+                        Ok(())
+                    })();
+                    *finished.borrow_mut() = result;
+                    cx.quit();
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
 #[ignore = "requires a native display server"]
 fn the_language_dropdown_switches_and_restores_the_interface_language()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -2400,8 +2506,14 @@ fn the_language_dropdown_switches_and_restores_the_interface_language()
                         menu_top + rems(offset).to_pixels(window.rem_size()),
                     )
                 };
-                let option = row(12.5);
-                click_at(row(10.375), MouseButton::Left, window, cx);
+                // The dictionaries row shows when the system has several languages.
+                let shift = if root.read(cx).choosing_spell_languages() {
+                    2.
+                } else {
+                    0.
+                };
+                let option = row(12.5 + shift);
+                click_at(row(10.375 + shift), MouseButton::Left, window, cx);
                 if root.read(cx).settings_selection
                     != Some(settings::SettingsChoice::Language(Language::English))
                 {
