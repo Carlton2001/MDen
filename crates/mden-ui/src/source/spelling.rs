@@ -31,6 +31,8 @@ pub(super) struct Spelling {
 
 /// The misspelt word under the pointer when the context menu opened.
 pub(super) struct Correction {
+    /// The revision `range` belongs to.
+    revision: u64,
     range: Range<usize>,
     word: String,
     dictionary: usize,
@@ -191,6 +193,7 @@ impl SourceEditor {
             });
         });
         self.spelling.correction = Some(Correction {
+            revision: self.document.revision(),
             range: misspelling.range,
             word,
             dictionary,
@@ -201,12 +204,18 @@ impl SourceEditor {
 
     /// The suggestions for the misspelt word under the menu, then the commands that accept it.
     pub(super) fn correction_items(&self, cx: &mut Context<Self>) -> Vec<MenuItem> {
-        let Some(correction) = &self.spelling.correction else {
+        // A correction found before an edit no longer locates its word.
+        let Some(correction) = self
+            .spelling
+            .correction
+            .as_ref()
+            .filter(|correction| correction.revision == self.document.revision())
+        else {
             return Vec::new();
         };
         let i18n = I18n::get(cx);
         let owner = cx.weak_entity();
-        let revision = self.document.revision();
+        let revision = correction.revision;
         let mut items: Vec<MenuItem> = correction
             .suggestions
             .iter()
