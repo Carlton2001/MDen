@@ -5369,6 +5369,23 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                             cx.update_window(handle.into(), |_, window, cx| {
                                 let item = crate::menu::probe::bounds(&choice)
                                     .ok_or(format!("hovering did not open {choice}"))?;
+                                // The pointer crosses the submenu before choosing an item.
+                                window.dispatch_event(
+                                    PlatformInput::MouseMove(MouseMoveEvent {
+                                        position: item.center(),
+                                        ..Default::default()
+                                    }),
+                                    cx,
+                                );
+                                Ok(())
+                            })
+                            .unwrap_or_else(|error| Err(error.to_string()))
+                        });
+                        pause().await;
+                        result = result.and_then(|()| {
+                            cx.update_window(handle.into(), |_, window, cx| {
+                                let item = crate::menu::probe::bounds(&choice)
+                                    .ok_or(format!("hovering {choice} closed the submenu"))?;
                                 click_at(item.center(), MouseButton::Left, window, cx);
                                 Ok(())
                             })

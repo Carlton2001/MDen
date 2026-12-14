@@ -205,7 +205,7 @@ fn menu(
     let dismiss: Command = Rc::new(dismiss);
     let outside = dismiss.clone();
     Some(deferred(anchored.child(
-        panel(id, items, theme, dismiss).on_mouse_down_out(move |_, window, cx| {
+        panel(id, items, theme, dismiss, false).on_mouse_down_out(move |_, window, cx| {
             if !IN_SUBMENU.get() {
                 close_submenu();
                 outside(window, cx);
@@ -219,6 +219,7 @@ fn panel(
     items: Vec<MenuItem>,
     theme: Palette,
     dismiss: Command,
+    nested: bool,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -235,11 +236,12 @@ fn panel(
         .children(
             items
                 .into_iter()
-                .map(move |item| row(item, theme, dismiss.clone())),
+                .map(move |item| row(item, theme, dismiss.clone(), nested)),
         )
 }
 
-fn row(item: MenuItem, theme: Palette, dismiss: Command) -> impl IntoElement {
+/// An item of a menu, or of a submenu when `nested` is set.
+fn row(item: MenuItem, theme: Palette, dismiss: Command, nested: bool) -> impl IntoElement {
     let run = item.run;
     let id = item.id;
     let has_submenu = !item.submenu.is_empty();
@@ -282,7 +284,8 @@ fn row(item: MenuItem, theme: Palette, dismiss: Command) -> impl IntoElement {
         })
         // Hovering an item opens its submenu and closes any other.
         .on_hover(move |&entered, window, _| {
-            if entered {
+            // The items of a submenu keep it open.
+            if entered && !nested {
                 let next = has_submenu.then(|| hovered.clone());
                 let changed = SUBMENU.with_borrow_mut(|open| {
                     let changed = *open != next;
@@ -314,7 +317,7 @@ fn row(item: MenuItem, theme: Palette, dismiss: Command) -> impl IntoElement {
                     .child(
                         deferred(
                             anchored().snap_to_window_with_margin(px(4.)).child(
-                                panel("submenu", item.submenu, theme, submenu_dismiss)
+                                panel("submenu", item.submenu, theme, submenu_dismiss, true)
                                     .ml(rems(0.25))
                                     .on_hover(|&inside, _, _| IN_SUBMENU.set(inside)),
                             ),
@@ -374,6 +377,8 @@ pub(crate) mod probe {
     }
 
     pub(super) fn record(items: &[super::MenuItem]) {
+        // Only the items drawn in this frame are placed.
+        PLACED.with_borrow_mut(Vec::clear);
         SHOWN.with_borrow_mut(|shown| {
             *shown = items
                 .iter()
