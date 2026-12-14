@@ -1,16 +1,17 @@
-# Roadmap
+# Feuille de route
 
-Planned work and known gaps. Move an item into [docs/](docs/README.md) once it ships.
+Travaux prévus et lacunes connues. Déplacer un élément dans [docs/](docs/README.md) une fois livré.
 
-## Features
+## Fonctionnalités
 
-* **Find and replace.** `Ctrl+F` / `Ctrl+H` bar with literal or regular-expression search, case sensitivity and whole-word options, across the source including source-only text such as reference definitions.
-* **Zoom.** `Ctrl++` / `Ctrl+-` / `Ctrl+0` to scale the editor and reader text.
-* **Zen mode.** `F11` hides the status bar and chrome.
-* **Configuration.** Only `[editor] assets_dir` is read from `config.toml` today. Candidates: default view mode, editor and reader fonts, sizes and line heights, tab size, line numbers.
-* **Themes.** Load additional TOML themes, such as sepia.
+* **Menu de changement de casse.**
+* **Rechercher et remplacer.** Barre `Ctrl+F` / `Ctrl+H` avec recherche littérale ou par expression régulière, options de respect de la casse et de mot entier, sur toute la source, y compris le texte absent du rendu comme les définitions de références.
+* **Zoom.** `Ctrl++` / `Ctrl+-` / `Ctrl+0` pour agrandir ou réduire le texte de l’éditeur et du rendu.
+* **Mode zen.** `F11` masque la barre d’état et l’habillage de la fenêtre.
+* **Configuration.** Seul `[editor] assets_dir` est lu dans `config.toml` aujourd’hui. Candidats : mode d’affichage par défaut, polices, tailles et interlignes de l’éditeur et du rendu, largeur des tabulations, numéros de ligne.
+* **Thèmes.** Charger des thèmes TOML supplémentaires, par exemple sépia.
 
-## Verification
+## Vérification
 
-* Automated benchmarks for the performance targets in [docs/architecture.md](docs/architecture.md#performance-targets).
-* Release checks on Windows 11 and native Wayland: title bar dragging at minimum width, single-instance forwarding (relative paths, concurrent launches, relaunch after a crash, activation tokens), packaging icons and file associations.
+* Benchmarks automatisés pour les objectifs de performance de [docs/architecture.md](docs/architecture.md#performance-targets).
+* Vérifications de version sur Windows 11 et Wayland natif : déplacement par la barre de titre à la largeur minimale, transmission à l’instance unique (chemins relatifs, lancements simultanés, relance après un plantage, jetons d’activation), icônes des paquets et associations de fichiers.
