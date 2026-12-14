@@ -139,7 +139,6 @@ delete-key = Del
 select-all = Select All
 add-to-dictionary = Add to Dictionary
 ignore-word = Ignore
-no-spelling-suggestions = No Suggestions
 note = Note
 tip = Tip
 important = Important

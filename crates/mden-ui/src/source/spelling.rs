@@ -252,17 +252,6 @@ impl SourceEditor {
                 )
             })
             .collect();
-        if correction.suggestions.as_ref().is_some_and(Vec::is_empty) {
-            items.push(
-                MenuItem::new(
-                    "spelling-no-suggestions",
-                    Icon::SpellCheck,
-                    i18n.text(Message::NoSpellingSuggestions),
-                    |_, _| {},
-                )
-                .available(true),
-            );
-        }
         for (id, icon, label, ignore) in [
             (
                 "spelling-add",

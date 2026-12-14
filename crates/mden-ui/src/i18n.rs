@@ -211,7 +211,6 @@ messages! {
     SelectAll => "select-all",
     AddToDictionary => "add-to-dictionary",
     IgnoreWord => "ignore-word",
-    NoSpellingSuggestions => "no-spelling-suggestions",
     Note => "note",
     Tip => "tip",
     Important => "important",
