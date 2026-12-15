@@ -7,13 +7,17 @@ use gpui::{
 };
 
 use crate::{
-    dimensions::RULE_WIDTH,
-    i18n::{I18n, Language, Message},
-    icons::Icon,
-    theme::Palette,
+    dimensions::{MAX_REM_SIZE, MIN_REM_SIZE, RULE_WIDTH},
+    i18n::{FluentArgs, I18n, Language, Message},
+    icons::{Icon, attach_tooltip},
+    theme::{Palette, tabular_figures},
 };
 
-use super::{ThemeMode, Workspace, export::Command};
+use super::{
+    ThemeMode, Workspace,
+    export::Command,
+    zoom::{Zoom, scale_percentage},
+};
 
 #[derive(Clone, Copy)]
 enum SettingsSwitch {
@@ -184,6 +188,7 @@ impl Workspace {
                 theme,
                 cx,
             ))
+            .child(self.settings_scale(window, &i18n, theme, cx))
             .child(
                 div()
                     .mt_1()
@@ -315,6 +320,92 @@ impl Workspace {
         }
     }
 
+    /// The interface scale, stepped by − and + as in Oxyde; a click on the value resets it.
+    fn settings_scale(
+        &self,
+        window: &Window,
+        i18n: &I18n,
+        theme: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let rem_size = window.rem_size();
+        let label = i18n.text(Message::InterfaceScale);
+        let args = FluentArgs::from_iter([("percentage", scale_percentage(rem_size))]);
+        let value = i18n.format(Message::InterfaceScaleValue, Some(&args));
+        let step = |icon: Icon, id, message, shortcut, zoom, enabled: bool| {
+            icon.button(id, (i18n.text(message), shortcut), false, false, theme)
+                .when(!enabled, |button| button.opacity(0.45))
+                .when(enabled, |button| {
+                    button.on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings_selection = None;
+                        window.focus(&this.scale_focus, cx);
+                        this.zoom(zoom, window, cx);
+                    }))
+                })
+        };
+        div()
+            .id("interface-scale-setting")
+            .role(Role::SpinButton)
+            .aria_label(label.clone())
+            .aria_value(value.clone())
+            .track_focus(&self.scale_focus)
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(rems(2.))
+            .px_2()
+            .rounded(rems(0.3125))
+            .text_sm()
+            .hover(move |row| row.bg(rgb(theme.raised)))
+            .child(Icon::Type.sized(theme.foreground, rems(0.875)))
+            .child(div().flex_1().child(label))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(step(
+                        Icon::Minus,
+                        "interface-scale-decrease",
+                        Message::ZoomOut,
+                        "Ctrl+-",
+                        Zoom::Out,
+                        rem_size > MIN_REM_SIZE,
+                    ))
+                    .child(
+                        attach_tooltip(
+                            div()
+                                .id("interface-scale-value")
+                                .role(Role::Button)
+                                .aria_label(i18n.text(Message::ZoomReset))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(rems(1.625))
+                                .min_w(rems(3.))
+                                .rounded_md()
+                                .font_features(tabular_figures())
+                                .hover(move |value| value.bg(rgb(theme.raised)))
+                                .child(value),
+                            (i18n.text(Message::ZoomReset), "Ctrl+0"),
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.settings_selection = None;
+                            window.focus(&this.scale_focus, cx);
+                            this.zoom(Zoom::Reset, window, cx);
+                        })),
+                    )
+                    .child(step(
+                        Icon::Plus,
+                        "interface-scale-increase",
+                        Message::ZoomIn,
+                        "Ctrl++",
+                        Zoom::In,
+                        rem_size < MAX_REM_SIZE,
+                    )),
+            )
+    }
+
     fn settings_dropdown(
         &self,
         current: SettingsChoice,
@@ -409,6 +500,7 @@ impl Workspace {
             &self.minimap_focus,
             &self.language_focus,
             &self.theme_focus,
+            &self.scale_focus,
         ];
         if !self.showing_welcome() {
             controls.extend(self.document_commands.iter().map(|(_, _, focus)| focus));
@@ -422,6 +514,21 @@ impl Workspace {
             && !(key.key == "tab" && key.modifiers == Modifiers::shift())
         {
             return;
+        }
+        if self.scale_focus.is_focused(window) {
+            let zoom = match key.key.as_str() {
+                "left" | "-" => Some(Zoom::Out),
+                "right" | "+" | "=" => Some(Zoom::In),
+                "enter" | "space" => Some(Zoom::Reset),
+                _ => None,
+            };
+            if let Some(zoom) = zoom {
+                self.settings_selection = None;
+                self.zoom(zoom, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
         }
         let choice = if self.language_focus.is_focused(window) {
             Some(SettingsChoice::Language(I18n::get(cx).language()))

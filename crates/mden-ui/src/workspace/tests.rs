@@ -4622,6 +4622,95 @@ fn press(value: &'static str, window: &mut Window, cx: &mut App) -> Result<(), S
 
 #[test]
 #[ignore = "requires a native display server"]
+fn shortcuts_the_wheel_and_settings_zoom_the_interface() -> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Some(handle) = open_document_window("# Title\n\nSome text.\n", themes, cx) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                let result = (|| {
+                    let expect = |window: &Window, size: f32, step: &str| {
+                        if window.rem_size() == px(size) {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "{step} left the rem size at {:?}",
+                                window.rem_size()
+                            ))
+                        }
+                    };
+                    press("ctrl-=", window, cx)?;
+                    expect(window, 17., "Ctrl+=")?;
+                    press("ctrl-+", window, cx)?;
+                    expect(window, 18., "Ctrl++")?;
+                    press("ctrl--", window, cx)?;
+                    expect(window, 17., "Ctrl+-")?;
+                    let center = window.viewport_size().center();
+                    send_scroll(window, cx, center, ScrollDelta::Lines(point(0., 3.)));
+                    expect(window, 17., "a plain wheel notch")?;
+                    let wheel = |delta, window: &mut Window, cx: &mut App| {
+                        window.dispatch_event(
+                            PlatformInput::Scroll(ScrollEvent {
+                                position: center,
+                                delta,
+                                modifiers: gpui::Modifiers::control(),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    };
+                    wheel(ScrollDelta::Lines(point(0., 3.)), window, cx);
+                    expect(window, 18., "Ctrl and a wheel notch up")?;
+                    wheel(ScrollDelta::Pixels(point(px(0.), px(-30.))), window, cx);
+                    expect(window, 18., "Ctrl and half a precise step down")?;
+                    wheel(ScrollDelta::Pixels(point(px(0.), px(-30.))), window, cx);
+                    expect(window, 17., "Ctrl and a full precise step down")?;
+                    press("ctrl-0", window, cx)?;
+                    expect(window, 16., "Ctrl+0")?;
+                    root.update(cx, |workspace, cx| {
+                        workspace.open_settings(window, cx);
+                        window.focus(&workspace.scale_focus, cx);
+                    });
+                    press("right", window, cx)?;
+                    expect(window, 17., "Right on the scale setting")?;
+                    press("left", window, cx)?;
+                    press("left", window, cx)?;
+                    expect(window, 15., "Left on the scale setting")?;
+                    press("enter", window, cx)?;
+                    expect(window, 16., "Enter on the scale setting")?;
+                    press("ctrl-=", window, cx)?;
+                    Ok::<_, String>(())
+                })();
+                if result.is_err() {
+                    *finished.borrow_mut() = result;
+                    cx.quit();
+                    return;
+                }
+                after_draw(window, move |_, cx| {
+                    *finished.borrow_mut() = if root.read(cx).rem_size == px(17.) {
+                        Ok(())
+                    } else {
+                        Err("the workspace did not lay out again at the new scale".to_owned())
+                    };
+                    cx.quit();
+                });
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
 fn the_reader_selects_copies_and_offers_a_context_menu() -> Result<(), Box<dyn std::error::Error>> {
     const MARKDOWN: &str = "# Title\n\nFirst paragraph with words.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nSee [the site](https://example.com).\n";
 

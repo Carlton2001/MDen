@@ -49,6 +49,7 @@ pub struct Session {
     spell_check: bool,
     code_minimap: bool,
     auto_save: bool,
+    rem_size: f32,
     language: Option<Language>,
     split_ratio: f32,
     split_reversed: bool,
@@ -86,6 +87,7 @@ impl Default for Session {
             spell_check: true,
             code_minimap: false,
             auto_save: true,
+            rem_size: f32::from(DEFAULT_REM_SIZE),
             language: None,
             split_ratio: 0.5,
             split_reversed: false,
@@ -346,6 +348,8 @@ impl Workspace {
         self.spell_check = session.spell_check;
         self.code_minimap = session.code_minimap;
         self.auto_save = session.auto_save;
+        window.set_rem_size(super::zoom::normalized_rem_size(px(session.rem_size)));
+        self.rem_size = window.rem_size();
         self.reset_tab_scroll();
         self.split_ratio = if session.split_ratio.is_finite() {
             session.split_ratio.clamp(0.01, 0.99)
@@ -494,6 +498,7 @@ impl Workspace {
             spell_check: self.spell_check,
             code_minimap: self.code_minimap,
             auto_save: self.auto_save,
+            rem_size: f32::from(window.rem_size()),
             language: Some(I18n::get(cx).language()),
             split_ratio: self.split_ratio,
             split_reversed: self.split_reversed,
@@ -571,6 +576,7 @@ mod tests {
             toolbar_dock: Some(ToolbarDock::Right),
             markdown_completion: false,
             code_minimap: true,
+            rem_size: 20.,
             language: Some(Language::French),
             split_reversed: true,
             sidebar_open: true,
@@ -606,6 +612,7 @@ mod tests {
         assert_eq!(restored.toolbar_dock(), ToolbarDock::Right);
         assert!(!restored.markdown_completion);
         assert!(restored.code_minimap);
+        assert_eq!(restored.rem_size, 20.);
         assert_eq!(restored.language, Some(Language::French));
         assert!(restored.split_reversed);
         assert_eq!(restored.panel_visibility(), (true, true));
@@ -691,6 +698,7 @@ mod tests {
         assert_eq!(session.toolbar_dock(), ToolbarDock::Top);
         assert!(session.markdown_completion);
         assert!(!session.code_minimap);
+        assert_eq!(session.rem_size, 16.);
         assert!(session.auto_save);
         assert_eq!(session.language, None);
         assert!(!session.split_reversed);

@@ -4,8 +4,6 @@ Travaux prévus et lacunes connues. Déplacer un élément dans [docs/](docs/REA
 
 ## Fonctionnalités
 
-* **Zoom.** `Ctrl++` / `Ctrl+-` / `Ctrl+0` pour agrandir ou réduire le texte de l’éditeur et du rendu.
-* **Mode zen.** `F11` masque la barre d’état et l’habillage de la fenêtre.
 * **Configuration.** Seul `[editor] assets_dir` est lu dans `config.toml` aujourd’hui. Candidats : mode d’affichage par défaut, polices, tailles et interlignes de l’éditeur et du rendu, largeur des tabulations, numéros de ligne.
 * **Thèmes.** Charger des thèmes TOML supplémentaires, par exemple sépia.
 

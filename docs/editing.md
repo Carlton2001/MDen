@@ -66,4 +66,5 @@ Behaviour of Source, the Code pane in Split and the block being edited in Visual
 * `Ctrl+Shift+B` toggles the folder panel.
 * `Ctrl+Tab` / `Ctrl+Shift+Tab`: Next / previous tab.
 * `Ctrl+P` / `Ctrl+Shift+P`: Quick Open / command palette.
+* `Ctrl+=` (`Ctrl++`) / `Ctrl+-` / `Ctrl+0`: Zoom in, zoom out, restore 100 % (see [Zoom](workspace.md#appearance)).
 * `Ctrl+F` / `Ctrl+H` / `F3` / `Shift+F3`: Find, find and replace, next and previous match (see [Find and replace](#find-and-replace)).

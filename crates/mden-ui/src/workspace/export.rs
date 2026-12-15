@@ -24,6 +24,7 @@ pub(super) enum Command {
     WordCount,
     Export(Format),
     Find(bool),
+    Zoom(super::zoom::Zoom),
 }
 
 pub(super) const COMMANDS: &[(Message, Command)] = &[
@@ -45,6 +46,9 @@ pub(super) const COMMANDS: &[(Message, Command)] = &[
         Command::ToggleMarkdownToolbar,
     ),
     (Message::OpenSettings, Command::Settings),
+    (Message::ZoomIn, Command::Zoom(super::zoom::Zoom::In)),
+    (Message::ZoomOut, Command::Zoom(super::zoom::Zoom::Out)),
+    (Message::ZoomReset, Command::Zoom(super::zoom::Zoom::Reset)),
     (
         Message::InsertTableTemplate,
         Command::Template(Markdown::TableTemplate),
@@ -92,6 +96,7 @@ impl Workspace {
             }
             Command::Export(format) => self.export(format, window, cx),
             Command::Find(replace) => self.open_find(replace, window, cx),
+            Command::Zoom(zoom) => self.zoom(zoom, window, cx),
         }
     }
 

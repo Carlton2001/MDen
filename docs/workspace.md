@@ -6,6 +6,7 @@ Window chrome, tabs, panels, menus and the status bar.
 ## Appearance
 
 * **Theme.** Choose **System**, **Light** or **Dark** in the MDen settings menu. Default to System and follow changes in the desktop appearance live. Restore the selected mode with the session, migrating the previous `dark` flag to Light or Dark. The command palette's Toggle Theme switches to the opposite explicit mode. In all three modes follow the desktop accent live through the Linux settings portal or Windows UISettings. Fall back to the palette accent when unavailable.
+* **Zoom.** Scale the whole interface, its bars and the document alike, by changing the rem size one pixel at a time from 10 to 32 pixels (63 to 200 %, 16 pixels being 100 %). `Ctrl+=` or `Ctrl++` (including the keypad's plus) zooms in, `Ctrl+-` zooms out and `Ctrl+0` restores 100 %. Ctrl and the wheel zoom too, one step per notch or per 50 pixels of precise scrolling, without scrolling the document. The **Zoom** row of the MDen settings menu shows the percentage in tabular figures between **−** and **+**, each with a tooltip and its shortcut; clicking the percentage restores 100 %. When the row has the focus, Left and Right step and Enter or Space restores 100 %. The command palette offers **Zoom In**, **Zoom Out** and **Reset Zoom to 100%**. Store the rem size as `rem_size` in `session.toml`. Exports are not affected.
 * **Light theme.** Use near-black neutral text on an off-white background. In Source and the minimap, use the accent (blue by default) for headings and list markers, amber for bold, violet for links and italics, and green for inline code.
 * **Typography.** Embed Inter and JetBrains Mono in the executable and register them with GPUI on startup on Windows and Linux. Use Inter for interface text and rendered Markdown prose. Use JetBrains Mono for Markdown source, inline code, fenced code blocks, and front matter. Include both SIL Open Font Licenses in the Linux and Windows packages. With the `math` feature, also embed New Computer Modern Math for formulas and ship its GUST Font License and the MiTeX Apache License 2.0 with the packages.
 * **Icons.** Use the [Lucide 1.91.0 SVGs](https://github.com/lucide-icons/lucide/tree/1.91.0/icons) for the status bar, sidebar, tab bar, window controls drawn by MDen, editor toolbar and context menus. Embed them through the GPUI asset source. Icon-only commands have tooltips, and the Linux and Windows packages include the Lucide license.
@@ -65,7 +66,7 @@ Window chrome, tabs, panels, menus and the status bar.
 ## Command palette and Quick Open
 
 * `Ctrl+P`: Fuzzy file finder across the current Folder panel's folder, including the parent of a standalone file. If there is no folder in the current context, prompt for one before searching.
-* `Ctrl+Shift+P`: Fuzzy command launcher (switch mode, toggle theme, export HTML/PDF, toggle word count, find and replace).
+* `Ctrl+Shift+P`: Fuzzy command launcher (switch mode, toggle theme, export HTML/PDF, toggle word count, find and replace, zoom).
 * With Markdown completion enabled, provide commands to insert a 3-column table, a fenced code block with its language selected for editing, and a note callout.
 
 ## Status bar

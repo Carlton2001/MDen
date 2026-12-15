@@ -62,6 +62,11 @@ messages! {
     SpellCheck => "spell-check",
     CodeMinimap => "code-minimap",
     AutoSave => "auto-save",
+    InterfaceScale => "interface-scale",
+    InterfaceScaleValue => "interface-scale-value",
+    ZoomIn => "zoom-in",
+    ZoomOut => "zoom-out",
+    ZoomReset => "zoom-reset",
     Language => "language",
     Folder => "folder",
     OpenFolderTitle => "open-folder-title",
@@ -394,6 +399,7 @@ mod tests {
             ("index", 1),
             ("current", 1),
             ("total", 3),
+            ("percentage", 100),
         ]);
         args.set("ending", "LF");
         args.set("time", "14:32");

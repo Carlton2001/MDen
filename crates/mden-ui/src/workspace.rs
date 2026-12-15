@@ -43,6 +43,7 @@ mod tabs;
 mod tests;
 mod toolbar;
 mod welcome;
+mod zoom;
 
 pub use session::{Session, session_path};
 
@@ -68,6 +69,9 @@ actions!(
         FindAndReplace,
         FindNext,
         FindPrevious,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
     ]
 );
 
@@ -100,6 +104,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-h", FindAndReplace, None),
         KeyBinding::new("f3", FindNext, None),
         KeyBinding::new("shift-f3", FindPrevious, None),
+        // Windows reports Shift+= as `+`; the numeric keypad's plus is `+` too.
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("ctrl-shift-=", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ZoomReset, None),
     ]);
 }
 
@@ -428,6 +438,7 @@ pub struct Workspace {
     minimap_focus: FocusHandle,
     spell_check_focus: FocusHandle,
     language_focus: FocusHandle,
+    scale_focus: FocusHandle,
     settings_selection: Option<settings::SettingsChoice>,
     markdown_toolbar_strip: Rc<ScrollStrip>,
     markdown_toolbar_scroll: ScrollHandle,
@@ -452,6 +463,7 @@ pub struct Workspace {
     pdf_style: mden_export::PdfStyle,
     dialog_open: bool,
     drag_pending: bool,
+    zoom_wheel: f32,
     tab_menu: Option<tabs::TabMenu>,
     notices: VecDeque<Notice>,
     watch: Option<WatchPaths>,
@@ -595,6 +607,7 @@ impl Workspace {
             minimap_focus: cx.focus_handle(),
             spell_check_focus: cx.focus_handle(),
             language_focus: cx.focus_handle(),
+            scale_focus: cx.focus_handle(),
             settings_selection: None,
             markdown_toolbar_strip: Rc::default(),
             markdown_toolbar_scroll: ScrollHandle::new(),
@@ -618,6 +631,7 @@ impl Workspace {
             pdf_style: mden_export::PdfStyle::default(),
             dialog_open: false,
             drag_pending: false,
+            zoom_wheel: 0.,
             tab_menu: None,
             notices,
             watch,

@@ -25,11 +25,12 @@ use super::{
     CloseDocument, CommandPalette, Find, FindAndReplace, FindNext, FindPrevious, LivePreviewMode,
     Mode, NewTab, NextTab, OpenDocument, OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode,
     SaveDocument, SaveDocumentAs, SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace,
-    bar_separator,
+    ZoomIn, ZoomOut, ZoomReset, bar_separator,
     export::{COMMANDS, Command},
     frame::WindowFrame,
     split::{Divider, DividerPosition, NavigationPanel},
     tabs::{MAX_TAB_SIDEBAR_FRACTION, tab_title},
+    zoom::Zoom,
 };
 
 const NAV_NAME_PADDING: Rems = rems(1.5);
@@ -1777,6 +1778,14 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &FindPrevious, window, cx| this.find_next(false, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.zoom(Zoom::In, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ZoomOut, window, cx| this.zoom(Zoom::Out, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ZoomReset, window, cx| this.zoom(Zoom::Reset, window, cx)),
+            )
+            .child(self.zoom_wheel_listener(cx))
             .child(self.title_bar(
                 cfg!(target_os = "windows")
                     || matches!(window.window_decorations(), Decorations::Client { .. }),
