@@ -353,12 +353,7 @@ impl World for PdfWorld<'_> {
     fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.main() {
             Ok(self.source.clone())
-        } else if let Some(text) = id
-            .package()
-            .is_none()
-            .then(|| mden_math::library_source(&id.vpath().as_rooted_path().to_string_lossy()))
-            .flatten()
-        {
+        } else if let Some(text) = mden_math::library_source(id) {
             Ok(Source::new(id, text.into()))
         } else {
             Err(FileError::AccessDenied)

@@ -42,11 +42,16 @@ pub const IMPORT: &str = "#import \"/mitex/mod.typ\": mitex-scope\n";
 const SIZE: f64 = 10.;
 const CACHE_LIMIT: usize = 1024;
 
-/// The Typst file for a library path, if it is one of [`LIBRARY`].
-pub fn library_source(path: &str) -> Option<&'static str> {
+/// The Typst file for a library file, if it is one of [`LIBRARY`].
+///
+/// Paths are compared as virtual paths, whose separator is `\` on Windows.
+pub fn library_source(id: FileId) -> Option<&'static str> {
+    if id.package().is_some() {
+        return None;
+    }
     LIBRARY
         .iter()
-        .find(|(name, _)| *name == path)
+        .find(|(name, _)| VirtualPath::new(name) == *id.vpath())
         .map(|(_, text)| *text)
 }
 
@@ -180,11 +185,9 @@ impl World for MathWorld {
         if id == self.main.id() {
             return Ok(self.main.clone());
         }
-        let path = id.vpath().as_rooted_path();
-        library_source(&path.to_string_lossy())
-            .filter(|_| id.package().is_none())
+        library_source(id)
             .map(|text| Source::new(id, text.into()))
-            .ok_or_else(|| FileError::NotFound(path.into()))
+            .ok_or_else(|| FileError::NotFound(id.vpath().as_rooted_path().into()))
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
