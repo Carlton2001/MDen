@@ -173,7 +173,15 @@ pub(crate) fn for_block(document: &Document, anchor: BlockAnchor) -> Option<f32>
     Some(lines.start as f32 + lines.len().max(1) as f32 * anchor.fraction.clamp(0., 0.999_9))
 }
 
-pub(crate) fn item_lines(document: &Document, item: usize) -> Option<Range<usize>> {
+/// Source lines that scroll along a Reader item: its own lines and the blank lines before the
+/// next item, so that Split's Reader keeps moving while Source crosses them.
+fn item_lines(document: &Document, item: usize) -> Option<Range<usize>> {
+    let lines = own_lines(document, item)?;
+    let end = own_lines(document, item + 1).map_or(lines.end, |next| next.start.max(lines.end));
+    Some(lines.start..end)
+}
+
+fn own_lines(document: &Document, item: usize) -> Option<Range<usize>> {
     if let Some(metadata) = &document.ast().frontmatter {
         if item == 0 {
             let rope = document.rope();
@@ -236,6 +244,27 @@ mod tests {
     }
 
     #[test]
+    fn blank_lines_between_blocks_keep_the_reader_moving() {
+        let doc = Document::new("First\nparagraph\n\n\nSecond\n", None);
+        let anchors: Vec<_> = [1.5, 2., 3., 3.5]
+            .into_iter()
+            .filter_map(|line| for_line(&doc, line))
+            .collect();
+        assert!(anchors.iter().all(|anchor| anchor.item == 0));
+        assert!(
+            anchors
+                .windows(2)
+                .all(|pair| pair[0].fraction < pair[1].fraction)
+        );
+        for line in [1.5, 2., 3., 3.5] {
+            assert_eq!(
+                for_line(&doc, line).and_then(|anchor| for_block(&doc, anchor)),
+                Some(line)
+            );
+        }
+    }
+
+    #[test]
     fn reload_keeps_an_unchanged_heading_in_view() {
         let old = Document::new("# A\n\n# B\n", None);
         let new = Document::new("# Added\n\n# A\n\n# B\n", None);
@@ -253,7 +282,7 @@ mod tests {
                     fraction: 0.75
                 }
             ),
-            Some(2.75)
+            Some(3.5)
         );
         assert_eq!(for_line(&doc, 4.).map(|anchor| anchor.item), Some(2));
     }

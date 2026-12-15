@@ -5892,3 +5892,69 @@ fn the_find_bar_searches_the_source_and_replaces_matches() -> Result<(), Box<dyn
     });
     outcome.replace(Ok(())).map_err(Into::into)
 }
+
+#[test]
+#[ignore = "requires a native display server"]
+fn split_reader_scrolls_up_into_a_measured_block_at_once() -> Result<(), Box<dyn std::error::Error>>
+{
+    let text = "A short paragraph on a single line.\n\n".repeat(80);
+    let document = Document::new(&text, None);
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let bounds = Bounds::centered(None, size(px(940.), px(620.)), cx);
+        let window = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(move |cx| Workspace::new(Some(document), None, themes, None, window, cx))
+            },
+        );
+        let Ok(handle) = window else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.change_mode(Mode::Split, window, cx);
+            workspace.follow_source(80., cx);
+            let weak = cx.weak_entity();
+            after_draw(window, move |_, cx| {
+                let checked = weak.update(cx, |workspace, cx| -> Result<(), String> {
+                    let tab = &mut workspace.tabs[workspace.selected];
+                    let top = tab.reader_anchor();
+                    if top.item < 2 {
+                        return Err(format!("the Reader stayed at block {}", top.item));
+                    }
+                    // The block above the Reader's top was measured in the leading overdraw.
+                    let above = scroll::BlockAnchor {
+                        item: top.item - 1,
+                        fraction: 0.5,
+                    };
+                    tab.scroll_reader(above, cx);
+                    let reached = tab.reader_anchor();
+                    if tab.pending_reader.is_some()
+                        || reached.item != above.item
+                        || (reached.fraction - above.fraction).abs() > 0.01
+                    {
+                        return Err(format!(
+                            "scrolling up to block {} left the Reader at block {} ({})",
+                            above.item, reached.item, reached.fraction
+                        ));
+                    }
+                    Ok(())
+                });
+                *finished.borrow_mut() = checked
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result);
+                cx.quit();
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}

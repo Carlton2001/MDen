@@ -320,6 +320,12 @@ impl Tab {
                 fraction: 0.,
             };
         }
+        // `bounds_for_item` ignores the blocks above the scroll top, even when they are
+        // measured: start from the block so that scrolling up does not land on its top for a frame.
+        self.reader.scroll_to(ListOffset {
+            item_ix: anchor.item,
+            offset_in_item: Pixels::ZERO,
+        });
         let height = self
             .reader
             .bounds_for_item(anchor.item)
