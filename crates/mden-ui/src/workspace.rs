@@ -31,6 +31,7 @@ use crate::{
 mod disk;
 mod docks;
 mod export;
+mod find;
 mod frame;
 mod panels;
 mod prompt;
@@ -63,6 +64,10 @@ actions!(
         CommandPalette,
         NextTab,
         PreviousTab,
+        Find,
+        FindAndReplace,
+        FindNext,
+        FindPrevious,
     ]
 );
 
@@ -91,6 +96,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-p", CommandPalette, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("ctrl-f", Find, None),
+        KeyBinding::new("ctrl-h", FindAndReplace, None),
+        KeyBinding::new("f3", FindNext, None),
+        KeyBinding::new("shift-f3", FindPrevious, None),
     ]);
 }
 
@@ -461,6 +470,7 @@ pub struct Workspace {
     index: Rc<FileIndex>,
     picker: Option<Picker>,
     query: Entity<SourceEditor>,
+    find: find::FindBar,
     matches: Vec<usize>,
     match_index: usize,
     quick_scroll: ScrollHandle,
@@ -504,6 +514,7 @@ impl Workspace {
         let palette = themes.resolve(ThemeMode::System, appearance, None);
         let tab = Tab::new(document, palette, assets_dir.clone(), window, cx);
         let query = cx.new(|cx| SourceEditor::query(palette, cx));
+        let find = find::FindBar::new(palette, window, cx);
         let appearance_observer = cx.observe_window_appearance(window, |workspace, window, cx| {
             workspace.appearance = window.appearance();
             if workspace.theme_mode == ThemeMode::System {
@@ -624,6 +635,7 @@ impl Workspace {
             index: Rc::default(),
             picker: None,
             query,
+            find,
             matches: Vec::new(),
             match_index: 0,
             quick_scroll: ScrollHandle::new(),
@@ -1556,6 +1568,7 @@ impl Workspace {
         }
         self.query
             .update(cx, |editor, cx| editor.set_theme(palette, cx));
+        self.find.set_theme(palette, cx);
         cx.notify();
     }
 

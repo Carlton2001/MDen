@@ -13,6 +13,9 @@ pub(crate) struct Palette {
     pub line_number: u32,
     pub accent: u32,
     pub selection: u32,
+    /// Matches of the find bar, and the selected match.
+    pub search: u32,
+    pub search_current: u32,
     pub danger: u32,
     /// Blocks rewritten since the last reload.
     pub modified: u32,

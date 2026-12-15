@@ -26,7 +26,7 @@ use crate::{
     icons::Icon,
     live::{Content, FIRST_ROW_TOP_PADDING, ROW_PADDING},
     menu::{self, MenuItem, MenuKind},
-    source::{LINE_HEIGHT, NavigateToLine, OpenMarkdownLink, SourceEditor},
+    source::{LINE_HEIGHT, NavigateToLine, OpenMarkdownLink, SearchMarks, SourceEditor},
     syntax::Syntax,
     theme::{INTERFACE_FONT, MONOSPACE, Palette},
 };
@@ -34,6 +34,7 @@ use crate::{
 mod html_image;
 mod links;
 mod math;
+mod search;
 mod selection;
 use links::LinkAction;
 use selection::{Fragments, Joiner};
@@ -92,11 +93,21 @@ fn reader_row(
         && index == 0
     {
         let mark = source.changes().and_then(ChangeMarks::frontmatter);
+        let rope = document.rope();
+        let marks = source.search_marks().and_then(|marks| {
+            // The source bytes of the contents, to show the matches in them.
+            let block = rope
+                .get_byte_slice(frontmatter.byte_range.clone())?
+                .to_string();
+            let start = frontmatter.byte_range.start + block.find(&frontmatter.contents)?;
+            Some((marks, start))
+        });
         let row = column(width_limit).child(metadata(
             &frontmatter.contents,
             theme,
             editor,
             &fragments,
+            marks,
             cx,
         ));
         return center_column(mark_row(row, mark, false, false, (0.5, 0.5), theme));
@@ -123,6 +134,7 @@ fn reader_row(
                 text_system: cx.text_system().clone(),
                 i18n: I18n::get(cx),
                 fragments: Some(fragments),
+                search: source.search_marks(),
             },
         ),
     };
@@ -428,7 +440,7 @@ pub(crate) fn preview(
                 .as_ref()
                 .map_or_else(
                     || div(),
-                    |value| metadata_contents(&value.contents, theme, None),
+                    |value| metadata_contents(&value.contents, theme, None, None),
                 )
                 .into_any_element(),
             Content::Block(block) => render_block(
@@ -445,6 +457,7 @@ pub(crate) fn preview(
                     text_system: cx.text_system().clone(),
                     i18n: I18n::get(cx),
                     fragments: None,
+                    search: source.search_marks(),
                 },
             ),
             Content::Source => div().into_any_element(),
@@ -583,6 +596,7 @@ fn metadata(
     theme: Palette,
     editor: &Entity<SourceEditor>,
     fragments: &Rc<Fragments>,
+    marks: Option<(SearchMarks, usize)>,
     cx: &App,
 ) -> Div {
     let open = editor.read(cx).metadata_open;
@@ -610,13 +624,35 @@ fn metadata(
                 }),
         )
         .when(open, |panel| {
-            panel.child(metadata_contents(contents, theme, Some(fragments)))
+            panel.child(metadata_contents(contents, theme, Some(fragments), marks))
         })
 }
 
-fn metadata_contents(contents: &str, theme: Palette, fragments: Option<&Rc<Fragments>>) -> Div {
+fn metadata_contents(
+    contents: &str,
+    theme: Palette,
+    fragments: Option<&Rc<Fragments>>,
+    marks: Option<(SearchMarks, usize)>,
+) -> Div {
     let content = SharedString::from(contents.to_owned());
-    let (text, hit) = selectable(&content, Vec::new(), fragments, Joiner::Line, None, &[]);
+    let found = marks.as_ref().map(|(marks, start)| {
+        let spans = [(0..contents.len(), *start..*start + contents.len())];
+        (
+            search::find(contents, &spans, &[], marks),
+            marks.hit.clone(),
+        )
+    });
+    let highlights = found
+        .as_ref()
+        .map_or_else(Vec::new, |(found, _)| found.highlight(Vec::new(), theme));
+    let (text, hit) = selectable(&content, highlights, fragments, Joiner::Line, None, &[]);
+    let record = found.and_then(|(found, cell)| {
+        Some(search::record(
+            text.layout().clone(),
+            found.current()?,
+            cell,
+        ))
+    });
     div()
         .rounded_md()
         .bg(rgb(theme.surface))
@@ -624,7 +660,7 @@ fn metadata_contents(contents: &str, theme: Palette, fragments: Option<&Rc<Fragm
         .text_sm()
         .text_color(rgb(theme.muted))
         .font_family(MONOSPACE)
-        .child(div().relative().child(text).children(hit))
+        .child(div().relative().child(text).children(hit).children(record))
 }
 
 /// Text the reader can select, with the selection drawn and an area recording pointer hits.
@@ -690,6 +726,8 @@ struct Interaction {
     i18n: I18n,
     /// Numbers the selectable texts of a reader row.
     fragments: Option<Rc<Fragments>>,
+    /// The matches of the find bar.
+    search: Option<SearchMarks>,
 }
 
 fn render_block(
@@ -770,17 +808,29 @@ fn render_code(
 ) -> AnyElement {
     let mut language = None;
     let mut source = String::new();
+    let mut spans = Vec::new();
     for span in events {
         match &span.event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
                 language = info.split_whitespace().next()
             }
-            Event::Text(text) => source.push_str(text),
+            Event::Text(text) => {
+                let start = source.len();
+                source.push_str(text);
+                spans.push((start..source.len(), span.byte_range.clone()));
+            }
             _ => {}
         }
     }
     let source = source.strip_suffix('\n').unwrap_or(&source);
-    let highlights = syntax.highlight((block.id, index), source, theme);
+    let mut highlights = syntax.highlight((block.id, index), source, theme);
+    let found = interaction
+        .search
+        .as_ref()
+        .map(|marks| search::find(source, &spans, &[], marks));
+    if let Some(found) = &found {
+        highlights = found.highlight(highlights, theme);
+    }
     let content: SharedString = source.to_owned().into();
     let (text, hit) = selectable(
         &content,
@@ -790,6 +840,15 @@ fn render_code(
         None,
         &[],
     );
+    let record = found
+        .zip(interaction.search.as_ref())
+        .and_then(|(found, marks)| {
+            Some(search::record(
+                text.layout().clone(),
+                found.current()?,
+                marks.hit.clone(),
+            ))
+        });
     let copy = content.clone();
     div()
         .id(("code-block", index))
@@ -833,7 +892,8 @@ fn render_code(
                 .relative()
                 .font_family(MONOSPACE)
                 .child(text)
-                .children(hit),
+                .children(hit)
+                .children(record),
         )
         .into_any_element()
 }
@@ -1229,6 +1289,10 @@ struct Inline {
     targets: Vec<Target>,
     links: Vec<links::Link>,
     strikethrough_thickness: Pixels,
+    /// The source bytes each piece of text shows, and those of the links around them.
+    spans: Vec<search::Span>,
+    containers: Vec<search::Span>,
+    open_links: Vec<(usize, Range<usize>)>,
 }
 
 impl Inline {
@@ -1256,6 +1320,9 @@ impl Inline {
             targets: Vec::new(),
             links: Vec::new(),
             strikethrough_thickness: RULE_WIDTH.to_pixels(rem_size),
+            spans: Vec::new(),
+            containers: Vec::new(),
+            open_links: Vec::new(),
         }
     }
 
@@ -1444,6 +1511,17 @@ impl Inline {
 
     fn mapped_event(&mut self, span: &SpannedEvent, live: bool, document: &Document) {
         let start = self.text.len();
+        match &span.event {
+            Event::Start(Tag::Link { .. }) => {
+                self.open_links.push((start, span.byte_range.clone()))
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some((text, source)) = self.open_links.pop() {
+                    self.containers.push((text..start, source));
+                }
+            }
+            _ => {}
+        }
         if let Event::FootnoteReference(label) = &span.event
             && let Some(note) = document.ast().footnotes.get(label.as_ref())
         {
@@ -1462,6 +1540,7 @@ impl Inline {
                     )),
                 });
             }
+            self.spans.push((range.clone(), span.byte_range.clone()));
             self.targets.push(Target {
                 text: range,
                 source: span.byte_range.clone(),
@@ -1481,6 +1560,8 @@ impl Inline {
         if start == self.text.len() {
             return;
         }
+        self.spans
+            .push((start..self.text.len(), span.byte_range.clone()));
         let mut clickable = false;
         if let Some(destination) = self.destination.as_deref() {
             let range = start..self.text.len();
@@ -1527,10 +1608,13 @@ impl Inline {
             has_explicit_break: std::mem::take(&mut self.has_explicit_break),
             targets: std::mem::take(&mut self.targets),
             links: std::mem::take(&mut self.links),
+            spans: std::mem::take(&mut self.spans),
+            containers: std::mem::take(&mut self.containers),
             theme: self.theme,
             strikethrough_thickness: self.strikethrough_thickness,
             ..Self::new(self.theme, interaction.rem_size)
         };
+        self.open_links.clear();
         body.when(
             !text.text.trim().is_empty() || !text.targets.is_empty() || text.has_explicit_break,
             |body| body.child(text.interactive(id, interaction, Joiner::Line)),
@@ -1550,6 +1634,13 @@ impl Inline {
             range.end = range.end.min(self.text.len());
             range.start < range.end
         });
+        let found = interaction
+            .search
+            .as_ref()
+            .map(|marks| search::find(&self.text, &self.spans, &self.containers, marks));
+        if let Some(found) = &found {
+            self.highlights = found.highlight(std::mem::take(&mut self.highlights), self.theme);
+        }
         let len = self.text.len();
         let content: SharedString = self.text.into();
         let links: selection::Links = self
@@ -1570,7 +1661,9 @@ impl Inline {
                 let end = range.end.min(len);
                 (range.start < end).then(|| (range.start..end, MONOSPACE.into()))
             }));
+        let current = found.and_then(|found| found.current());
         if hit.is_none()
+            && current.is_none()
             && self.targets.is_empty()
             && self.scripts.is_empty()
             && self.formulas.is_empty()
@@ -1579,6 +1672,9 @@ impl Inline {
             return text.into_any_element();
         }
         let layout = text.layout().clone();
+        let record = current
+            .zip(interaction.search.as_ref())
+            .map(|(range, marks)| search::record(layout.clone(), range, marks.hit.clone()));
         #[cfg(test)]
         let probe = paint_probe::targets(&layout, &self.targets);
         let interaction = interaction.clone();
@@ -1593,6 +1689,7 @@ impl Inline {
             .relative()
             .child(text)
             .children(hit)
+            .children(record)
             .when(!self.scripts.is_empty(), |text| {
                 text.child(script_overlay(layout.clone(), content, self.scripts))
             })

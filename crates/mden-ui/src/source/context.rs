@@ -358,10 +358,6 @@ impl SourceEditor {
 
 #[cfg(test)]
 impl SourceEditor {
-    pub(crate) fn selected_range(&self) -> std::ops::Range<usize> {
-        self.selection()
-    }
-
     /// A point on the painted text at `byte`.
     pub(crate) fn point_for_byte(&self, byte: usize) -> Option<Point<Pixels>> {
         let layout = self.layout.as_ref()?;

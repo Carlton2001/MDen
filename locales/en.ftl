@@ -213,3 +213,24 @@ missing-tabs = { $count ->
     [one] { $count } tab could not be reopened
    *[other] { $count } tabs could not be reopened
 }
+
+find = Find
+find-and-replace = Find and Replace
+find-placeholder = Find
+replace-placeholder = Replace
+match-case = Match Case
+whole-word = Match Whole Word
+use-regex = Use Regular Expression
+previous-match = Previous Match
+next-match = Next Match
+close-find = Close
+toggle-replace = Toggle Replace
+replace-one = Replace
+replace-all = Replace All
+match-position = { $current } of { $total }
+match-count = { $total ->
+    [one] { $total } result
+   *[other] { $total } results
+}
+no-matches = No results
+invalid-regex = Invalid expression

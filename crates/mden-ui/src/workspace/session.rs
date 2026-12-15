@@ -53,6 +53,7 @@ pub struct Session {
     split_ratio: f32,
     split_reversed: bool,
     show_word_count: bool,
+    find: super::find::FindOptions,
     folder: Option<SavedPath>,
     #[serde(rename = "sidebar", skip_serializing)]
     legacy_sidebar: Option<LegacySidebar>,
@@ -89,6 +90,7 @@ impl Default for Session {
             split_ratio: 0.5,
             split_reversed: false,
             show_word_count: false,
+            find: Default::default(),
             folder: None,
             legacy_sidebar: None,
             sidebar_open: false,
@@ -356,6 +358,7 @@ impl Workspace {
         self.folder_width = navigation_width(session.folder_width);
         self.outline_width = navigation_width(session.outline_width);
         self.show_word_count = session.show_word_count;
+        self.find.options = session.find;
         let recover_recent_files = session.recent_files.is_none();
         self.recent_files = load_recent_paths(session.recent_files.unwrap_or_default());
         self.recent_folders = load_recent_paths(session.recent_folders);
@@ -495,6 +498,7 @@ impl Workspace {
             split_ratio: self.split_ratio,
             split_reversed: self.split_reversed,
             show_word_count: self.show_word_count,
+            find: self.find.options,
             folder: self.project_folder.as_deref().map(SavedPath::from),
             legacy_sidebar: None,
             sidebar_open: self.sidebar_open,

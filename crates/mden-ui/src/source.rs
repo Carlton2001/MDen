@@ -25,10 +25,12 @@ use crate::{
 mod blocks;
 mod completion;
 mod context;
+mod find;
 pub(crate) mod markdown;
 mod navigation;
 mod spelling;
 mod wrap;
+pub(crate) use find::SearchMarks;
 use markdown::{Inline, Markdown};
 use wrap::WrapMap;
 
@@ -75,6 +77,8 @@ pub(crate) struct SourceEditor {
     selecting: Option<navigation::Drag>,
     layout: Option<EditorLayout>,
     query: bool,
+    /// The space above the text of a query field.
+    query_top: Rems,
     live: Option<LivePreview>,
     restored_preview: Option<PreviewPosition>,
     pub(crate) metadata_open: bool,
@@ -87,6 +91,7 @@ pub(crate) struct SourceEditor {
     new_block: Option<blocks::NewBlock>,
     insert_gap: Option<crate::live::Gap>,
     spelling: spelling::Spelling,
+    find: find::Find,
 }
 
 struct EditorLayout {
@@ -140,6 +145,7 @@ impl SourceEditor {
             selecting: None,
             layout: None,
             query: false,
+            query_top: TOP,
             live: None,
             restored_preview: None,
             metadata_open: false,
@@ -152,6 +158,7 @@ impl SourceEditor {
             new_block: None,
             insert_gap: None,
             spelling: spelling::Spelling::default(),
+            find: find::Find::default(),
         }
     }
 
@@ -160,6 +167,35 @@ impl SourceEditor {
             query: true,
             ..Self::new(Document::new("", None), theme, cx)
         }
+    }
+
+    /// A query field whose text sits `top` below its top edge.
+    pub(crate) fn with_top(mut self, top: Rems) -> Self {
+        self.query_top = top;
+        self
+    }
+
+    /// Replaces the text of a query field and selects it.
+    pub(crate) fn set_text_selected(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.set_document(Document::new(text, None), cx);
+        self.select_text(cx);
+    }
+
+    /// Selects the whole text.
+    pub(crate) fn select_text(&mut self, cx: &mut Context<Self>) {
+        self.anchor = 0;
+        self.caret = self.document.rope().len_bytes();
+        cx.notify();
+    }
+
+    /// The selected text, when it is on one line.
+    pub(crate) fn selected_line(&self) -> Option<String> {
+        let text = self
+            .document
+            .rope()
+            .get_byte_slice(self.selection())?
+            .to_string();
+        (!text.is_empty() && !text.contains(['\n', '\r'])).then_some(text)
     }
 
     pub fn document(&self) -> &Document {
@@ -382,6 +418,7 @@ impl SourceEditor {
         self.caret_at_wrap_end = false;
         self.restored_preview = None;
         self.spelling.reset();
+        self.refresh_search_document();
         self.forget_new_block();
         if let Some(live) = &mut self.live {
             live.refresh(&self.document);
@@ -1221,7 +1258,11 @@ impl SourceEditor {
                 .clamp(caret + line_height - height.max(line_height), caret);
             (rows, scroll.clamp(Pixels::ZERO, limit), Pixels::ZERO)
         } else {
-            (0..rope.len_lines(), Pixels::ZERO, TOP.to_pixels(rem_size))
+            (
+                0..rope.len_lines(),
+                Pixels::ZERO,
+                self.query_top.to_pixels(rem_size),
+            )
         };
         let clip = if self.live.is_some() {
             bounds.intersect(&window.content_mask().bounds)
@@ -1270,6 +1311,13 @@ impl SourceEditor {
 
     fn paint(&self, layout: &EditorLayout, window: &mut Window, cx: &mut gpui::App) {
         let selected = self.selection();
+        let marks = self.search_marks();
+        // The selected match stands out from the others instead of looking like a selection.
+        let selection_color = if marks.as_ref().is_some_and(|marks| marks.current.is_some()) {
+            self.theme.search_current
+        } else {
+            self.theme.selection
+        };
         let focused = self.focus.is_focused(window);
         let current_line = self.position().0;
         let line_height = layout.line_height;
@@ -1288,6 +1336,25 @@ impl SourceEditor {
             }
             let start = line.offset;
             let end = line.offset + line.content.text.len();
+            for found in marks.iter().flat_map(|marks| marks.within(start..end + 1)) {
+                if marks.as_ref().is_some_and(|marks| marks.is_current(found)) {
+                    continue;
+                }
+                let left = line.x(found.start);
+                // A match running over the line break shows a sliver past the end of the line.
+                let right = if found.end > end && !line.ends_at_wrap {
+                    line.x(end) + rems(0.25).to_pixels(rem_size)
+                } else {
+                    line.x(found.end)
+                };
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(left, line.origin.y),
+                        size((right - left).max(Pixels::ZERO), line_height),
+                    ),
+                    rgb(self.theme.search),
+                ));
+            }
             if selected.start < end && selected.end > start {
                 let left = line.x(selected.start);
                 let right = line.x(selected.end);
@@ -1296,7 +1363,7 @@ impl SourceEditor {
                         point(left.min(right), line.origin.y),
                         size((right - left).abs(), line_height),
                     ),
-                    rgb(self.theme.selection),
+                    rgb(selection_color),
                 ));
             }
             let _ = line

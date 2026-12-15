@@ -23,9 +23,12 @@ pub(super) enum Command {
     SwapSplitPanes,
     WordCount,
     Export(Format),
+    Find(bool),
 }
 
 pub(super) const COMMANDS: &[(Message, Command)] = &[
+    (Message::Find, Command::Find(false)),
+    (Message::FindAndReplace, Command::Find(true)),
     (Message::ExportHtml, Command::Export(Format::Html)),
     #[cfg(feature = "pdf-export")]
     (Message::ExportPdf, Command::Export(Format::Pdf)),
@@ -88,6 +91,7 @@ impl Workspace {
                 cx.notify();
             }
             Command::Export(format) => self.export(format, window, cx),
+            Command::Find(replace) => self.open_find(replace, window, cx),
         }
     }
 

@@ -300,7 +300,13 @@ impl Workspace {
                     })
                     .when(dock == Some(ToolbarDock::Left), |pane| pane.pl(BAR_HEIGHT))
                     .when(dock == Some(ToolbarDock::Right), |pane| pane.pr(BAR_HEIGHT))
-                    .child(self.active().editor.clone()),
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(self.active().editor.clone())
+                            .children(self.find_bar(cx)),
+                    ),
             )
             .when(self.markdown_toolbar, |panel| {
                 panel.child(self.floating_toolbar(cx))

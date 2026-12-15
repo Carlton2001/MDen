@@ -65,7 +65,9 @@ lucide_icons! {
     MessageSquareMore => "message-square-more",
     Lightbulb => "lightbulb",
     Info => "info",
+    ArrowDown => "arrow-down",
     ArrowLeftRight => "arrow-left-right",
+    ArrowUp => "arrow-up",
     ArrowUpDown => "arrow-up-down",
     Anchor => "anchor",
     Lock => "lock",
@@ -120,7 +122,9 @@ lucide_icons! {
     Plus => "plus",
     Quote => "quote",
     Redo => "redo-2",
+    Regex => "regex",
     Replace => "replace",
+    ReplaceAll => "replace-all",
     Save => "save",
     SaveAll => "save-all",
     Scissors => "scissors",
@@ -138,6 +142,7 @@ lucide_icons! {
     Underline => "underline",
     Variable => "variable",
     WandSparkles => "wand-sparkles",
+    WholeWord => "whole-word",
     X => "x",
 }
 

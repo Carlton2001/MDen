@@ -22,9 +22,10 @@ use crate::{
 };
 
 use super::{
-    CloseDocument, CommandPalette, LivePreviewMode, Mode, NewTab, NextTab, OpenDocument,
-    OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode, SaveDocument, SaveDocumentAs,
-    SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace, bar_separator,
+    CloseDocument, CommandPalette, Find, FindAndReplace, FindNext, FindPrevious, LivePreviewMode,
+    Mode, NewTab, NextTab, OpenDocument, OpenFolder, Picker, PreviousTab, QuickOpen, ReaderMode,
+    SaveDocument, SaveDocumentAs, SourceMode, SplitMode, TabPosition, ToggleSidebar, Workspace,
+    bar_separator,
     export::{COMMANDS, Command},
     frame::WindowFrame,
     split::{Divider, DividerPosition, NavigationPanel},
@@ -779,6 +780,7 @@ impl Workspace {
                     .filter(|(_, (_, command))| match command {
                         Command::Template(_) => self.markdown_completion,
                         Command::Export(_) => !self.home_open,
+                        Command::Find(_) => !self.showing_welcome(),
                         _ => true,
                     })
                     .filter_map(|(index, (name, _))| {
@@ -994,6 +996,9 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, cx.listener(focus))
             .on_mouse_down(MouseButton::Right, cx.listener(focus))
             .children(reader_menu(&tab.editor, cx))
+            .when(self.mode == Mode::Reader, |pane| {
+                pane.children(self.find_bar(cx))
+            })
             .child(reader(
                 tab.editor.clone(),
                 tab.reader.clone(),
@@ -1551,6 +1556,7 @@ impl Render for Workspace {
                 .editor
                 .update(cx, |editor, cx| editor.prepare_spelling(cx));
         }
+        self.sync_find(cx);
         let editor = self.active().editor.read(cx);
         let document = editor.document();
         let mut status = (!welcome && self.mode != Mode::Reader).then(|| {
@@ -1689,6 +1695,11 @@ impl Render for Workspace {
                         return;
                     }
                 }
+                if key.key == "escape" && !key.modifiers.modified() && this.find.open {
+                    this.close_find(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if !this.home_open
                     && this.mode == Mode::Reader
                     && this.picker.is_none()
@@ -1750,6 +1761,18 @@ impl Render for Workspace {
                 this.show_picker(Picker::Commands, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_folder_panel(cx)))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(false, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &FindAndReplace, window, cx| {
+                    this.open_find(true, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &FindNext, window, cx| this.find_next(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FindPrevious, window, cx| this.find_next(false, window, cx)),
+            )
             .child(self.title_bar(
                 cfg!(target_os = "windows")
                     || matches!(window.window_decorations(), Decorations::Client { .. }),

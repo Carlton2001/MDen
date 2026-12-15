@@ -65,7 +65,7 @@ Window chrome, tabs, panels, menus and the status bar.
 ## Command palette and Quick Open
 
 * `Ctrl+P`: Fuzzy file finder across the current Folder panel's folder, including the parent of a standalone file. If there is no folder in the current context, prompt for one before searching.
-* `Ctrl+Shift+P`: Fuzzy command launcher (switch mode, toggle theme, export HTML/PDF, toggle word count).
+* `Ctrl+Shift+P`: Fuzzy command launcher (switch mode, toggle theme, export HTML/PDF, toggle word count, find and replace).
 * With Markdown completion enabled, provide commands to insert a 3-column table, a fenced code block with its language selected for editing, and a note callout.
 
 ## Status bar

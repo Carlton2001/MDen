@@ -4,7 +4,6 @@ Travaux prévus et lacunes connues. Déplacer un élément dans [docs/](docs/REA
 
 ## Fonctionnalités
 
-* **Rechercher et remplacer.** Barre `Ctrl+F` / `Ctrl+H` avec recherche littérale ou par expression régulière, options de respect de la casse et de mot entier, sur toute la source, y compris le texte absent du rendu comme les définitions de références.
 * **Zoom.** `Ctrl++` / `Ctrl+-` / `Ctrl+0` pour agrandir ou réduire le texte de l’éditeur et du rendu.
 * **Mode zen.** `F11` masque la barre d’état et l’habillage de la fenêtre.
 * **Configuration.** Seul `[editor] assets_dir` est lu dans `config.toml` aujourd’hui. Candidats : mode d’affichage par défaut, polices, tailles et interlignes de l’éditeur et du rendu, largeur des tabulations, numéros de ligne.

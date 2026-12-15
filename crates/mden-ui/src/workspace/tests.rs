@@ -5643,3 +5643,233 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
     });
     outcome.replace(Ok(())).map_err(Into::into)
 }
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_find_bar_searches_the_source_and_replaces_matches() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::time::Duration;
+
+    const MARKDOWN: &str = "# Alpha\n\nbeta [label](beta.md) Beta\n\n```\nbeta\n```\n";
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        bind_keys(cx);
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| {
+                Workspace::new(
+                    Some(Document::new(MARKDOWN, None)),
+                    None,
+                    themes,
+                    None,
+                    window,
+                    cx,
+                )
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let frame = async |cx: &mut gpui::AsyncApp| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+            };
+            // Runs `step` on the window, then lets it draw.
+            macro_rules! step {
+                ($cx:expr, |$workspace:ident, $window:ident, $app:ident| $body:block) => {{
+                    let result: Result<(), String> = $cx
+                        .update_window(handle.into(), |root, $window, $app| {
+                            let root = root.downcast::<Workspace>().unwrap();
+                            let $workspace = root;
+                            $body
+                        })
+                        .unwrap_or_else(|error| Err(error.to_string()));
+                    frame($cx).await;
+                    result
+                }};
+            }
+            let keys = |keys: &[&'static str], window: &mut Window, cx: &mut App| {
+                for key in keys {
+                    window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                }
+            };
+            let selected = |workspace: &Entity<Workspace>, cx: &App| {
+                let editor = workspace.read(cx).active().editor.read(cx);
+                let range = editor.selected_range();
+                editor
+                    .document()
+                    .rope()
+                    .byte_slice(range.clone())
+                    .to_string()
+                    + &format!("@{}", range.start)
+            };
+            let result = async {
+                step!(cx, |root, window, cx| {
+                    root.update(cx, |workspace, cx| {
+                        workspace.change_mode(Mode::Source, window, cx)
+                    });
+                    Ok(())
+                })?;
+                step!(cx, |root, window, cx| {
+                    keys(&["ctrl-f"], window, cx);
+                    if !root.read(cx).find.open {
+                        return Err("Ctrl+F did not open the find bar".into());
+                    }
+                    Ok(())
+                })?;
+                step!(cx, |_root, window, cx| {
+                    keys(&["b", "e", "t", "a"], window, cx);
+                    Ok(())
+                })?;
+                step!(cx, |root, _window, cx| {
+                    let workspace = root.read(cx);
+                    let editor = workspace.active().editor.read(cx);
+                    if editor.search_matches().len() != 4 || selected(&root, cx) != "beta@9" {
+                        return Err(format!(
+                            "typing found {} matches and selected {}",
+                            editor.search_matches().len(),
+                            selected(&root, cx)
+                        ));
+                    }
+                    Ok(())
+                })?;
+                step!(cx, |root, window, cx| {
+                    keys(&["enter"], window, cx);
+                    let next = selected(&root, cx);
+                    keys(&["shift-enter", "shift-enter"], window, cx);
+                    let previous = selected(&root, cx);
+                    if next != "beta@22" || previous != "beta@41" {
+                        return Err(format!(
+                            "Enter selected {next}, Shift+Enter twice {previous}"
+                        ));
+                    }
+                    keys(&["alt-c"], window, cx);
+                    Ok(())
+                })?;
+                step!(cx, |root, _window, cx| {
+                    let workspace = root.read(cx);
+                    if !workspace.find.options.case_sensitive
+                        || workspace.active().editor.read(cx).search_matches().len() != 3
+                    {
+                        return Err("Alt+C did not match the case".into());
+                    }
+                    Ok(())
+                })?;
+                step!(cx, |root, window, cx| {
+                    root.update(cx, |workspace, cx| {
+                        workspace.change_mode(Mode::Reader, window, cx)
+                    });
+                    keys(&["f3"], window, cx);
+                    Ok(())
+                })?;
+                frame(cx).await;
+                step!(cx, |root, window, cx| {
+                    let workspace = root.read(cx);
+                    let editor = workspace.active().editor.read(cx);
+                    if editor.search_hit().get().is_none() {
+                        return Err(format!(
+                            "the reader did not paint the selected match {}",
+                            selected(&root, cx)
+                        ));
+                    }
+                    // In a link destination, the match highlights the link label.
+                    for _ in 0..4 {
+                        if selected(&root, cx) == "beta@22" {
+                            break;
+                        }
+                        root.update(cx, |workspace, cx| workspace.find_next(true, window, cx));
+                    }
+                    Ok(())
+                })?;
+                frame(cx).await;
+                step!(cx, |root, window, cx| {
+                    if root
+                        .read(cx)
+                        .active()
+                        .editor
+                        .read(cx)
+                        .search_hit()
+                        .get()
+                        .is_none()
+                    {
+                        return Err(
+                            "the link label did not show the match in its destination".into()
+                        );
+                    }
+                    keys(&["ctrl-h"], window, cx);
+                    let workspace = root.read(cx);
+                    if workspace.mode != Mode::Source || !workspace.find.replace {
+                        return Err(
+                            "Ctrl+H in Reader did not switch to Source with replacement".into()
+                        );
+                    }
+                    Ok(())
+                })?;
+                step!(cx, |_root, window, cx| {
+                    keys(&["g", "o"], window, cx);
+                    Ok(())
+                })?;
+                step!(cx, |root, window, cx| {
+                    keys(&["enter"], window, cx);
+                    let text = root
+                        .read(cx)
+                        .active()
+                        .editor
+                        .read(cx)
+                        .document()
+                        .rope()
+                        .to_string();
+                    if text != MARKDOWN.replacen("beta.md", "go.md", 1)
+                        || selected(&root, cx) != "beta@39"
+                    {
+                        return Err(format!("Enter replaced into {text:?}"));
+                    }
+                    keys(&["ctrl-alt-enter"], window, cx);
+                    let text = root
+                        .read(cx)
+                        .active()
+                        .editor
+                        .read(cx)
+                        .document()
+                        .rope()
+                        .to_string();
+                    if text != "# Alpha\n\ngo [label](go.md) Beta\n\n```\ngo\n```\n" {
+                        return Err(format!("Replace All produced {text:?}"));
+                    }
+                    Ok(())
+                })?;
+                step!(cx, |root, window, cx| {
+                    keys(&["escape"], window, cx);
+                    let workspace = root.read(cx);
+                    let editor = workspace.active().editor.clone();
+                    if workspace.find.open
+                        || editor.read(cx).search_marks().is_some()
+                        || !editor.read(cx).focus_handle(cx).is_focused(window)
+                    {
+                        return Err("Escape did not close the bar and return to the editor".into());
+                    }
+                    keys(&["ctrl-z"], window, cx);
+                    let text = editor.read(cx).document().rope().to_string();
+                    if text != MARKDOWN.replacen("beta.md", "go.md", 1) {
+                        return Err(format!(
+                            "undo did not restore Replace All at once: {text:?}"
+                        ));
+                    }
+                    Ok(())
+                })?;
+                Ok::<(), String>(())
+            }
+            .await;
+            *finished.borrow_mut() = result;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}

@@ -308,9 +308,18 @@ fn with_selection(
     selected: Option<Range<usize>>,
     background: Hsla,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let Some(selected) = selected else {
-        return highlights;
-    };
+    match selected {
+        Some(selected) => with_background(highlights, selected, background),
+        None => highlights,
+    }
+}
+
+/// Adds a background over `selected` to sorted, disjoint highlights, keeping them so.
+pub(super) fn with_background(
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    selected: Range<usize>,
+    background: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
     let mut bounds: Vec<usize> = highlights
         .iter()
         .flat_map(|(range, _)| [range.start, range.end])

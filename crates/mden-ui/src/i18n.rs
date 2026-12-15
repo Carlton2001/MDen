@@ -276,6 +276,23 @@ messages! {
     LineColumn => "line-column",
     WordCount => "word-count",
     MissingTabs => "missing-tabs",
+    Find => "find",
+    FindAndReplace => "find-and-replace",
+    FindPlaceholder => "find-placeholder",
+    ReplacePlaceholder => "replace-placeholder",
+    MatchCase => "match-case",
+    WholeWord => "whole-word",
+    UseRegex => "use-regex",
+    PreviousMatch => "previous-match",
+    NextMatch => "next-match",
+    CloseFind => "close-find",
+    ToggleReplace => "toggle-replace",
+    ReplaceOne => "replace-one",
+    ReplaceAll => "replace-all",
+    MatchPosition => "match-position",
+    MatchCount => "match-count",
+    NoMatches => "no-matches",
+    InvalidRegex => "invalid-regex",
 }
 
 #[derive(Clone)]
@@ -375,6 +392,8 @@ mod tests {
             ("columns", 4),
             ("rows", 5),
             ("index", 1),
+            ("current", 1),
+            ("total", 3),
         ]);
         args.set("ending", "LF");
         args.set("time", "14:32");

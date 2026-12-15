@@ -20,7 +20,7 @@ mden/
 │   ├── syntaxes/         # Precompiled extra grammars and their licences
 │   └── themes/           # dark.toml, light.toml
 └── crates/
-    ├── mden-core/        # Rope document, undo, Markdown block index, outline, change comparison
+    ├── mden-core/        # Rope document, undo, Markdown block index, outline, change comparison, search
     ├── mden-math/        # LaTeX formulas: MiTeX conversion, optional Typst typesetting to SVG
     ├── mden-export/      # Standalone HTML exporter and optional Typst PDF generator
     ├── mden-ui/          # GPUI views, editors, workspace, spell checking, desktop accent
@@ -63,6 +63,7 @@ Validate a GPUI update on Windows 11 and native Wayland before moving the pinned
 * **Document.** A `ropey::Rope` with its path, dirty flag, detected line ending (preserved on save) and undo stack. Every mutation goes through `Document::apply_edit(byte_range, replacement)`, which records the inverse in the undo stack (coalescing typing within 400 ms), updates the rope, refreshes the AST and records the change as `Document::last_change`, also updated by undo, redo and retraction, so views shift their marks without comparing texts.
 * **DocumentAst.** Top-level `BlockNode`s with a stable `BlockId`, a `BlockKind` (heading, paragraph, code block, list, table, block quote, callout with its kind, thematic break, page break, HTML block, footnote), exact byte and line ranges and a content hash; plus the outline, front matter, `<details>` disclosures, link reference labels, footnotes and named anchors.
 * **Parsing.** The whole document is reparsed after each transaction. Blocks are matched with the previous revision by content, position and edit range, so repeated identical blocks keep distinct identities. A changed link reference re-renders the distant blocks that use it. `parse_edit` benchmarks the parse and reindex (target: < 1 ms p95 on the standard corpus).
+* **Search.** `SearchQuery::compile` builds a `Search` that finds the non-overlapping matches of a literal text or regular expression in the source and expands replacements. `Search::replace_all` returns one edit spanning every match, so that Replace All is undone in one step.
 * **Changes.** `DocumentChanges::compare` diffs two ASTs block by block for the reload marks (see [system.md](system.md)).
 
 ## Performance targets

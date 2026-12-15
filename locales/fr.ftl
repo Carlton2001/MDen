@@ -213,3 +213,24 @@ missing-tabs = { $count ->
     [one] { $count } onglet n’a pas pu être rouvert
    *[other] { $count } onglets n’ont pas pu être rouverts
 }
+
+find = Rechercher
+find-and-replace = Rechercher et remplacer
+find-placeholder = Rechercher
+replace-placeholder = Remplacer
+match-case = Respecter la casse
+whole-word = Mot entier
+use-regex = Expression régulière
+previous-match = Occurrence précédente
+next-match = Occurrence suivante
+close-find = Fermer la recherche
+toggle-replace = Afficher ou masquer le remplacement
+replace-one = Remplacer
+replace-all = Tout remplacer
+match-position = { $current } sur { $total }
+match-count = { $total ->
+    [one] { $total } résultat
+   *[other] { $total } résultats
+}
+no-matches = Aucun résultat
+invalid-regex = Expression invalide
