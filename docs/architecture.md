@@ -12,7 +12,7 @@ mden/
 ├── docs/                 # Behaviour reference (this folder)
 ├── locales/              # Fluent catalogs (fr.ftl, en.ftl)
 ├── packaging/            # Linux and Windows packaging metadata
-├── scripts/              # headless.sh: commands in a headless Mutter
+├── scripts/              # headless.sh (headless Mutter), headless.ps1 (separate Win32 desktop)
 ├── assets/
 │   ├── fonts/            # Inter, JetBrains Mono, New Computer Modern Math and their licences
 │   ├── icons/            # lucide/ command icons, mden/ logo variants
