@@ -54,6 +54,11 @@ impl Themes {
 pub(crate) const INTERFACE_FONT: &str = "Inter";
 pub(crate) const MONOSPACE: &str = "JetBrains Mono";
 
+/// Gives every digit of the interface font the same width, so that counters keep their width.
+pub(crate) fn tabular_figures() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
+
 pub(crate) fn load_fonts(cx: &mut gpui::App) -> gpui::Result<()> {
     struct FontsLoaded;
     impl gpui::Global for FontsLoaded {}

@@ -3111,7 +3111,7 @@ fn swapping_split_panes_also_reorders_the_status_bar_modes()
                                 source.bottom() + px(3.),
                             )
                         };
-                        click_at(status_button(6., 2.), MouseButton::Left, window, cx);
+                        click_at(status_button(7., 2.), MouseButton::Left, window, cx);
                         window.on_next_frame(move |window, _| {
                             window.on_next_frame(move |window, cx| {
                                 let active = root.read(cx).active();
@@ -3126,7 +3126,7 @@ fn swapping_split_panes_also_reorders_the_status_bar_modes()
                                     cx.quit();
                                     return;
                                 }
-                                click_at(status_button(2., 1.), MouseButton::Left, window, cx);
+                                click_at(status_button(3., 1.), MouseButton::Left, window, cx);
                                 *finished.borrow_mut() = if root.read(cx).mode == Mode::Reader {
                                     Ok(())
                                 } else {
@@ -5860,6 +5860,25 @@ fn the_find_bar_searches_the_source_and_replaces_matches() -> Result<(), Box<dyn
                         return Err(format!(
                             "undo did not restore Replace All at once: {text:?}"
                         ));
+                    }
+                    Ok(())
+                })?;
+                // The status bar's third command, after the folder and outline toggles.
+                let toggle = |window: &mut Window| {
+                    let bar = BAR_HEIGHT.to_pixels(window.rem_size());
+                    point(bar * 2.5, window.viewport_size().height - bar / 2.)
+                };
+                step!(cx, |root, window, cx| {
+                    click_at(toggle(window), MouseButton::Left, window, cx);
+                    if !root.read(cx).find.open {
+                        return Err("the status bar button did not open the find bar".into());
+                    }
+                    Ok(())
+                })?;
+                step!(cx, |root, window, cx| {
+                    click_at(toggle(window), MouseButton::Left, window, cx);
+                    if root.read(cx).find.open {
+                        return Err("the status bar button did not close the find bar".into());
                     }
                     Ok(())
                 })?;

@@ -65,9 +65,7 @@ lucide_icons! {
     MessageSquareMore => "message-square-more",
     Lightbulb => "lightbulb",
     Info => "info",
-    ArrowDown => "arrow-down",
     ArrowLeftRight => "arrow-left-right",
-    ArrowUp => "arrow-up",
     ArrowUpDown => "arrow-up-down",
     Anchor => "anchor",
     Lock => "lock",
@@ -128,6 +126,7 @@ lucide_icons! {
     Save => "save",
     SaveAll => "save-all",
     Scissors => "scissors",
+    Search => "search",
     SpellCheck => "spell-check",
     Square => "square",
     SquareDashedText => "square-dashed-text",
@@ -214,17 +213,21 @@ impl Icon {
             .when(!enabled, |button| button.opacity(0.45))
     }
 
-    /// One half of a full-height status bar command split horizontally.
+    /// One half of a full-height command split horizontally, for [`stepper`].
     pub(crate) fn half_bar_button(
         self,
         id: &'static str,
         label: impl Into<ControlLabel>,
         theme: Palette,
+        enabled: bool,
     ) -> Stateful<Div> {
         self.control(id, label, false, false, theme, rems(0.75))
             .w_full()
             .flex_1()
-            .hover(move |button| button.bg(rgb(theme.raised)))
+            .when(enabled, |button| {
+                button.hover(move |style| style.bg(rgb(theme.raised)))
+            })
+            .when(!enabled, |button| button.opacity(0.45))
     }
 
     fn control(
@@ -263,6 +266,18 @@ impl Icon {
                 |button| attach_tooltip(button, label, theme),
             )
     }
+}
+
+/// Two half-height commands stacked in one full-height button, keeping both directions together.
+pub(crate) fn stepper(previous: Stateful<Div>, next: Stateful<Div>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .h_full()
+        .w(rems(1.75))
+        .child(previous.rounded_t_md())
+        .child(next.rounded_b_md())
 }
 
 #[derive(Clone)]

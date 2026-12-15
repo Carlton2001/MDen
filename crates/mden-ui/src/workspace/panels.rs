@@ -14,7 +14,7 @@ use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
     files::{FolderEntry, fuzzy_score},
     i18n::{FluentArgs, I18n, Message},
-    icons::{ControlLabel, Icon, attach_tooltip},
+    icons::{ControlLabel, Icon, attach_tooltip, stepper},
     reader::{READING_COLUMN_WIDTH, copy_selection, reader, reader_menu, select_all},
     scroll,
     scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
@@ -996,9 +996,6 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, cx.listener(focus))
             .on_mouse_down(MouseButton::Right, cx.listener(focus))
             .children(reader_menu(&tab.editor, cx))
-            .when(self.mode == Mode::Reader, |pane| {
-                pane.children(self.find_bar(cx))
-            })
             .child(reader(
                 tab.editor.clone(),
                 tab.reader.clone(),
@@ -1035,6 +1032,10 @@ impl Workspace {
                     .left_0()
                     .size(RULE_WIDTH),
                 )
+            })
+            // Last, so that the bar paints above the document and its scrollbar.
+            .when(self.mode == Mode::Reader, |pane| {
+                pane.children(self.find_bar(cx))
             })
     }
 
@@ -1153,6 +1154,23 @@ impl Workspace {
                             theme,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx))),
+                )
+                .child(
+                    Icon::Search
+                        .bar_button(
+                            "toggle-find",
+                            (i18n.text(Message::Find), "Ctrl+F"),
+                            false,
+                            self.find.open,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.find.open {
+                                this.close_find(window, cx);
+                            } else {
+                                this.open_find(false, window, cx);
+                            }
+                        })),
                 )
             })
             .child(separator())
@@ -1443,6 +1461,7 @@ impl Workspace {
                         .flex_1()
                         // Room for the longest position keeps the commands in place while navigating.
                         .min_w(rems(10.5))
+                        .font_features(crate::theme::tabular_figures())
                         .h_full()
                         .items_center()
                         .gap_1p5()
@@ -1453,38 +1472,23 @@ impl Workspace {
                     theme,
                 ))
                 // One button split in two keeps both directions beside the counter.
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_shrink_0()
-                        .h_full()
-                        .w(rems(1.75))
-                        .child(
-                            Icon::ChevronUp
-                                .half_bar_button(
-                                    "previous-change",
-                                    i18n.text(Message::PreviousChange),
-                                    theme,
-                                )
-                                .rounded_t_md()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.step_change(-1, window, cx)
-                                })),
+                .child(stepper(
+                    Icon::ChevronUp
+                        .half_bar_button(
+                            "previous-change",
+                            i18n.text(Message::PreviousChange),
+                            theme,
+                            true,
                         )
-                        .child(
-                            Icon::ChevronDown
-                                .half_bar_button(
-                                    "next-change",
-                                    i18n.text(Message::NextChange),
-                                    theme,
-                                )
-                                .rounded_b_md()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.step_change(1, window, cx)
-                                })),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.step_change(-1, window, cx)),
                         ),
-                )
+                    Icon::ChevronDown
+                        .half_bar_button("next-change", i18n.text(Message::NextChange), theme, true)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.step_change(1, window, cx)),
+                        ),
+                ))
                 .child(attach_tooltip(
                     notice_button(
                         "acknowledge-changes",

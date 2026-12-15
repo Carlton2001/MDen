@@ -9,11 +9,11 @@ use gpui::{
 use mden_core::{Search, SearchQuery};
 use serde::{Deserialize, Serialize};
 
-use super::{Mode, Workspace};
+use super::{Mode, Workspace, bar_separator};
 use crate::{
     dimensions::{BAR_HEIGHT, RULE_WIDTH},
     i18n::{FluentArgs, I18n, Message},
-    icons::Icon,
+    icons::{Icon, stepper},
     reader, scroll,
     scrollbar::TRACK_WIDTH,
     source::SourceEditor,
@@ -477,9 +477,8 @@ impl Workspace {
                     button.on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
                 })
         };
-        let toggle = if self.mode == Mode::Reader {
-            div().w(BAR_HEIGHT).flex_shrink_0().into_any_element()
-        } else {
+        // Reader cannot replace, so its bar has no chevron for the replacement row.
+        let toggle = (self.mode != Mode::Reader).then(|| {
             Icon::from_open(replace)
                 .bar_button(
                     "find-toggle-replace",
@@ -489,13 +488,16 @@ impl Workspace {
                     theme,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_replace(window, cx)))
-                .into_any_element()
-        };
+        });
         let find_row = div()
             .flex()
             .items_center()
             .h(BAR_HEIGHT)
-            .child(toggle)
+            // Without the chevron, the field keeps the same margin on its left as above it.
+            .when(toggle.is_none(), |row| {
+                row.pl((BAR_HEIGHT - FIELD_HEIGHT) / 2.)
+            })
+            .children(toggle)
             .child(field(
                 &self.find.query,
                 i18n.text(Message::FindPlaceholder),
@@ -531,35 +533,48 @@ impl Workspace {
                 FindOption::Regex,
                 cx,
             ))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .min_w(rems(5.5))
-                    .px_1()
-                    .text_xs()
-                    .whitespace_nowrap()
-                    .when_some(status, |label, (text, color)| {
-                        label.text_color(rgb(color)).child(text)
-                    }),
-            )
-            .child(command(
-                Icon::ArrowUp,
-                "find-previous",
-                i18n.text(Message::PreviousMatch),
-                "Shift+Enter",
-                total > 0,
-                cx,
-                |this, window, cx| this.find_next(false, window, cx),
-            ))
-            .child(command(
-                Icon::ArrowDown,
-                "find-next",
-                i18n.text(Message::NextMatch),
-                "Enter",
-                total > 0,
-                cx,
-                |this, window, cx| this.find_next(true, window, cx),
-            ))
+            .child(bar_separator(theme))
+            // The counter takes only the width of its text, leaving the rest to the field.
+            .when_some(status, |row, (text, color)| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_1()
+                        .text_xs()
+                        .whitespace_nowrap()
+                        .font_features(crate::theme::tabular_figures())
+                        .text_color(rgb(color))
+                        .child(text),
+                )
+            })
+            .child({
+                let step = |icon: Icon, id, label, shortcut, forward, cx: &mut Context<Self>| {
+                    icon.half_bar_button(id, (label, shortcut), theme, total > 0)
+                        .when(total > 0, |button| {
+                            button.on_click(cx.listener(move |this, _, window, cx| {
+                                this.find_next(forward, window, cx)
+                            }))
+                        })
+                };
+                stepper(
+                    step(
+                        Icon::ChevronUp,
+                        "find-previous",
+                        i18n.text(Message::PreviousMatch),
+                        "Shift+Enter",
+                        false,
+                        cx,
+                    ),
+                    step(
+                        Icon::ChevronDown,
+                        "find-next",
+                        i18n.text(Message::NextMatch),
+                        "Enter",
+                        true,
+                        cx,
+                    ),
+                )
+            })
             .child(command(
                 Icon::X,
                 "find-close",
@@ -613,7 +628,7 @@ impl Workspace {
                 .max_w(gpui::relative(0.92))
                 .flex()
                 .flex_col()
-                .pr_1()
+                // The bar clips the outer commands to its rounded corners.
                 .rounded_md()
                 .border(RULE_WIDTH)
                 .border_color(rgb(theme.border))
