@@ -26,6 +26,11 @@ impl Language {
         }
     }
 
+    /// French for a French system locale, English otherwise.
+    pub(crate) fn system() -> Self {
+        Self::from_locale(sys_locale::get_locale().as_deref())
+    }
+
     fn from_locale(locale: Option<&str>) -> Self {
         match locale.and_then(|locale| locale.split(['-', '_', '.', '@']).next()) {
             Some(code) if code.eq_ignore_ascii_case("fr") => Self::French,
@@ -64,6 +69,10 @@ messages! {
     AutoSave => "auto-save",
     InterfaceScale => "interface-scale",
     InterfaceScaleValue => "interface-scale-value",
+    ResetPreferences => "reset-preferences",
+    ResetPreferencesTitle => "reset-preferences-title",
+    ResetPreferencesDetail => "reset-preferences-detail",
+    Reset => "reset",
     ZoomIn => "zoom-in",
     ZoomOut => "zoom-out",
     ZoomReset => "zoom-reset",
@@ -320,7 +329,7 @@ impl Global for I18n {}
 impl Default for I18n {
     fn default() -> Self {
         Self {
-            language: Language::from_locale(sys_locale::get_locale().as_deref()),
+            language: Language::system(),
             catalogs: Rc::new(Catalogs {
                 french: bundle("fr", FRENCH),
                 english: bundle("en", ENGLISH),

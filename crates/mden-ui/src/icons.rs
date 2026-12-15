@@ -110,6 +110,7 @@ lucide_icons! {
     List => "list",
     ListCollapse => "list-collapse",
     ListOrdered => "list-ordered",
+    ListRestart => "list-restart",
     ListTodo => "list-todo",
     ListTree => "list-tree",
     LocateFixed => "locate-fixed",

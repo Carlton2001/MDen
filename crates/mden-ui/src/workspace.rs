@@ -441,6 +441,7 @@ pub struct Workspace {
     settings_focus: FocusHandle,
     document_commands: Vec<(Message, export::Command, FocusHandle)>,
     auto_save_focus: FocusHandle,
+    reset_preferences_focus: FocusHandle,
     minimap_focus: FocusHandle,
     spell_check_focus: FocusHandle,
     language_focus: FocusHandle,
@@ -611,6 +612,7 @@ impl Workspace {
                 .map(|(label, command)| (label, command, cx.focus_handle()))
                 .collect(),
             auto_save_focus: cx.focus_handle(),
+            reset_preferences_focus: cx.focus_handle(),
             minimap_focus: cx.focus_handle(),
             spell_check_focus: cx.focus_handle(),
             language_focus: cx.focus_handle(),

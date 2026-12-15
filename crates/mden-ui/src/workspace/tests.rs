@@ -6122,3 +6122,158 @@ fn the_session_is_saved_shortly_after_a_change() -> Result<(), Box<dyn std::erro
     });
     outcome.replace(Ok(()))
 }
+
+#[test]
+#[ignore = "requires a native display server"]
+fn resetting_preferences_restores_the_installed_state() -> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let directory = tempfile::tempdir()?;
+    let saved = directory.path().join("saved.md");
+    fs::write(&saved, "# Saved\n")?;
+    let outcome: Rc<RefCell<Result<(), String>>> = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".into(),
+    )));
+    let finished = outcome.clone();
+    let folder = directory.path().to_owned();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |workspace, window, cx| {
+            workspace.open_paths(&[folder.clone(), saved.clone()], window, cx);
+            workspace.add_tab(
+                Document::from_draft("Draft", "", None),
+                Mode::Source,
+                window,
+                cx,
+            );
+            workspace.markdown_completion = false;
+            workspace.spell_check = false;
+            workspace.auto_save = false;
+            workspace.code_minimap = true;
+            workspace.full_width = true;
+            workspace.tab_position = TabPosition::Left;
+            workspace.sidebar_open = true;
+            workspace.outline_open = true;
+            workspace.split_reversed = true;
+            workspace.set_theme_mode(ThemeMode::Dark, cx);
+            let other = match Language::system() {
+                Language::French => Language::English,
+                Language::English => Language::French,
+            };
+            workspace.select_language(other, cx);
+            workspace.zoom(zoom::Zoom::In, window, cx);
+            let recent = (
+                workspace.recent_files.clone(),
+                workspace.recent_folders.clone(),
+            );
+            workspace.open_settings(window, cx);
+            workspace.request_reset_preferences(window, cx);
+            let root = cx.entity();
+            after_draw(window, move |window, cx| {
+                let checked = if !window.has_active_prompt() || root.read(cx).settings_open {
+                    Err("Reset preferences did not close the menu and ask for confirmation")
+                } else {
+                    root.update(cx, |workspace, cx| {
+                        workspace.reset_preferences(window, cx);
+                        let documents: Vec<_> = workspace
+                            .tabs
+                            .iter()
+                            .map(|tab| tab.editor.read(cx).document().rope().to_string())
+                            .collect();
+                        if !workspace.markdown_completion
+                            || !workspace.spell_check
+                            || !workspace.auto_save
+                            || workspace.code_minimap
+                            || workspace.full_width
+                            || workspace.tab_position != TabPosition::Top
+                            || workspace.sidebar_open
+                            || workspace.outline_open
+                            || workspace.split_reversed
+                            || workspace.theme_mode != ThemeMode::System
+                            || I18n::get(cx).language() != Language::system()
+                            || window.rem_size() != crate::dimensions::DEFAULT_REM_SIZE
+                        {
+                            Err("a setting or the layout kept its changed value")
+                        } else if documents != ["Draft"] || workspace.mode != Mode::Reader {
+                            Err("the reset did not keep only the unsaved draft in Reader")
+                        } else if workspace.project_folder.is_some() {
+                            Err("the opened folder stayed open")
+                        } else if (
+                            workspace.recent_files.clone(),
+                            workspace.recent_folders.clone(),
+                        ) != recent
+                            || workspace.recent_files.is_empty()
+                        {
+                            Err("the recent paths changed")
+                        } else {
+                            Ok(())
+                        }
+                    })
+                };
+                *finished.borrow_mut() = checked.map_err(str::to_owned);
+                cx.quit();
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn resetting_preferences_restores_a_maximized_window() -> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let outcome: Rc<RefCell<Result<(), Box<dyn std::error::Error>>>> = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".into(),
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let result = async {
+                let timer = cx.background_executor().clone();
+                handle.update(cx, |_, window, _| window.zoom_window())?;
+                timer.timer(Duration::from_millis(500)).await;
+                if !handle.update(cx, |_, window, _| window.is_maximized())? {
+                    return Err("the test window could not be maximized".into());
+                }
+                handle.update(cx, |workspace, window, cx| {
+                    workspace.reset_preferences(window, cx);
+                })?;
+                timer.timer(Duration::from_millis(800)).await;
+                let (maximized, size) = handle.update(cx, |_, window, _| {
+                    (
+                        window.is_maximized(),
+                        window.window_bounds().get_bounds().size,
+                    )
+                })?;
+                let expected = crate::dimensions::default_window_size();
+                if maximized
+                    || (size.width - expected.width).abs() > px(1.)
+                    || (size.height - expected.height).abs() > px(1.)
+                {
+                    return Err(format!(
+                        "the window stayed maximized ({maximized}) or measured {size:?}"
+                    )
+                    .into());
+                }
+                Ok(())
+            }
+            .await;
+            *finished.borrow_mut() = result;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    outcome.replace(Ok(()))
+}

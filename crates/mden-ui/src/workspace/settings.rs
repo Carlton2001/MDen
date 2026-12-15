@@ -2,8 +2,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnimationExt, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent, Modifiers,
-    MouseDownEvent, Pixels, Role, SharedString, SpringAnimation, SpringConfig, Toggled, Window,
-    anchored, canvas, deferred, div, prelude::*, rems, rgb,
+    MouseDownEvent, Pixels, PromptButton, PromptLevel, Role, SharedString, SpringAnimation,
+    SpringConfig, Toggled, Window, anchored, canvas, deferred, div, prelude::*, rems, rgb,
 };
 
 use crate::{
@@ -16,6 +16,7 @@ use crate::{
 use super::{
     ThemeMode, Workspace,
     export::Command,
+    prompt,
     zoom::{Zoom, scale_percentage},
 };
 
@@ -189,6 +190,7 @@ impl Workspace {
                 cx,
             ))
             .child(self.settings_scale(window, &i18n, theme, cx))
+            .child(self.reset_preferences_button(&i18n, theme, cx))
             .child(
                 div()
                     .mt_1()
@@ -229,6 +231,111 @@ impl Workspace {
                         })
                 },
             ))
+    }
+
+    fn reset_preferences_button(
+        &self,
+        i18n: &I18n,
+        theme: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let label = i18n.text(Message::ResetPreferences);
+        div()
+            .id("reset-preferences")
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .track_focus(&self.reset_preferences_focus)
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(rems(2.))
+            .px_2()
+            .rounded(rems(0.3125))
+            .text_sm()
+            .focus(move |row| row.bg(rgb(theme.raised)))
+            .hover(move |row| row.bg(rgb(theme.raised)))
+            .child(Icon::ListRestart.sized(theme.foreground, rems(0.875)))
+            .child(label)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.request_reset_preferences(window, cx);
+            }))
+    }
+
+    /// Asks before returning every setting of the menu to its default value.
+    pub(super) fn request_reset_preferences(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_settings(window, cx);
+        if self.dialog_open {
+            return;
+        }
+        self.dialog_open = true;
+        let i18n = I18n::get(cx);
+        let answer = prompt::show(
+            self.palette(),
+            PromptLevel::Warning,
+            &i18n.text(Message::ResetPreferencesTitle),
+            Some(&i18n.text(Message::ResetPreferencesDetail)),
+            &[
+                PromptButton::cancel(i18n.text(Message::Cancel)),
+                PromptButton::new(i18n.text(Message::Reset)),
+            ],
+            window,
+            cx,
+        );
+        let weak = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                let answer = answer.await;
+                let _ = cx.update(|window, cx| {
+                    weak.update(cx, |this, cx| {
+                        this.finish_dialog(cx);
+                        if answer == Some(1) {
+                            this.reset_preferences(window, cx);
+                        }
+                    })
+                });
+            })
+            .detach();
+    }
+
+    /// Returns MDen to its state after installation: every setting, the layout, the panels
+    /// and the window size. Documents without unsaved edits close and the opened folder is
+    /// forgotten; documents with unsaved edits and the recent paths are kept.
+    pub(super) fn reset_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = super::Session::default();
+        self.apply_preferences(&defaults, window, cx);
+        self.select_language(Language::system(), cx);
+        self.configure_editor_completion(cx);
+        self.close_find(window, cx);
+        let clean: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.editor.read(cx).document().is_dirty())
+            .map(|tab| tab.id())
+            .collect();
+        for id in clean {
+            self.close_tab(id, window, cx);
+        }
+        self.project_folder = None;
+        self.project_tree = None;
+        self.sync_folder(cx);
+        self.update_watch(cx);
+        for index in 0..self.tabs.len() {
+            let tab = &self.tabs[index];
+            tab.reader.remeasure();
+            tab.editor.update(cx, |editor, cx| {
+                editor.minimap = false;
+                cx.notify();
+            });
+            self.queue_auto_save(index, cx);
+        }
+        self.change_mode(defaults.mode(), window, cx);
+        window.refresh();
+        super::frame::restore_default_size(window, cx);
+        cx.notify();
     }
 
     fn run_menu_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -501,6 +608,7 @@ impl Workspace {
             &self.language_focus,
             &self.theme_focus,
             &self.scale_focus,
+            &self.reset_preferences_focus,
         ];
         if !self.showing_welcome() {
             controls.extend(self.document_commands.iter().map(|(_, _, focus)| focus));
@@ -568,6 +676,8 @@ impl Workspace {
                     .find(|(_, _, focus)| focus.is_focused(window))
                 {
                     self.run_menu_command(*command, window, cx);
+                } else if self.reset_preferences_focus.is_focused(window) {
+                    self.request_reset_preferences(window, cx);
                 } else if self.spell_check_focus.is_focused(window) {
                     self.toggle_setting(SettingsSwitch::SpellCheck, cx);
                 } else if self.minimap_focus.is_focused(window) {
@@ -610,7 +720,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn select_language(&mut self, language: Language, cx: &mut Context<Self>) {
+    pub(super) fn select_language(&mut self, language: Language, cx: &mut Context<Self>) {
         if language != I18n::get(cx).language() {
             I18n::set_language(language, cx);
             for tab in &self.tabs {

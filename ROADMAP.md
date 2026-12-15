@@ -4,7 +4,6 @@ Travaux prévus et lacunes connues. Déplacer un élément dans [docs/](docs/REA
 
 ## Fonctionnalités
 
-* **Configuration.** Seul `[editor] assets_dir` est lu dans `config.toml` aujourd’hui. Candidats : mode d’affichage par défaut, polices, tailles et interlignes de l’éditeur et du rendu, largeur des tabulations, numéros de ligne.
 * **Thèmes.** Charger des thèmes TOML supplémentaires, par exemple sépia.
 
 ## Vérification

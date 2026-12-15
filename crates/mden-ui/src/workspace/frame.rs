@@ -194,3 +194,59 @@ fn resize_handle(edge: ResizeEdge, cursor: CursorStyle) -> Div {
             cx.stop_propagation();
         })
 }
+
+/// Leaves full screen or the maximized state, one step at a time, then gives the window
+/// its size at first launch. The platform applies each step asynchronously.
+pub(super) fn restore_default_size(window: &mut Window, cx: &mut gpui::App) {
+    let size = crate::dimensions::default_window_size();
+    if !window.is_fullscreen() && !window.is_maximized() {
+        window.resize(size);
+        return;
+    }
+    window
+        .spawn(cx, async move |cx| {
+            for _ in 0..8 {
+                let restored = cx.update(|window, _| {
+                    if window.is_fullscreen() {
+                        window.toggle_fullscreen();
+                    } else if window.is_maximized() {
+                        unmaximize(window);
+                    } else {
+                        window.resize(size);
+                        return true;
+                    }
+                    false
+                });
+                if restored.unwrap_or(true) {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+            }
+        })
+        .detach();
+}
+
+/// GPUI only maximizes a window on Windows; the system restores it. The reset runs from
+/// the window, so it is the active window of the interface thread.
+#[cfg(windows)]
+fn unmaximize(_: &Window) {
+    use windows::Win32::UI::{
+        Input::KeyboardAndMouse::GetActiveWindow,
+        WindowsAndMessaging::{SW_RESTORE, ShowWindowAsync},
+    };
+    // SAFETY: both calls only read and post to a window of this thread.
+    unsafe {
+        let window = GetActiveWindow();
+        if !window.is_invalid() {
+            let _ = ShowWindowAsync(window, SW_RESTORE);
+        }
+    }
+}
+
+/// On Linux, zooming a maximized window restores it.
+#[cfg(not(windows))]
+fn unmaximize(window: &Window) {
+    window.zoom_window();
+}

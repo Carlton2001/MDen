@@ -178,6 +178,10 @@ enum LegacySidebar {
 }
 
 impl Session {
+    pub(super) fn mode(&self) -> Mode {
+        self.mode
+    }
+
     fn theme_mode(&self) -> ThemeMode {
         self.theme.unwrap_or(match self.dark {
             Some(true) => ThemeMode::Dark,
@@ -537,42 +541,7 @@ impl Workspace {
         ];
         let Some(session) = session else { return };
         self.home_open = false;
-        if let Some(language) = session.language {
-            I18n::set_language(language, cx);
-        }
-        self.set_theme_mode(session.theme_mode(), cx);
-        self.mode = session.mode;
-        self.full_width = session.full_width;
-        self.tab_position = session.tab_position();
-        self.tab_sidebar_width = if session.tab_sidebar_width.is_finite() {
-            session.tab_sidebar_width.max(MIN_TAB_SIDEBAR_WIDTH)
-        } else {
-            DEFAULT_TAB_SIDEBAR_WIDTH
-        };
-        self.markdown_toolbar = session.markdown_toolbar;
-        self.toolbar_position = session
-            .toolbar_position
-            .map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
-        self.toolbar_dock = session.toolbar_dock();
-        self.markdown_completion = session.markdown_completion;
-        self.spell_check = session.spell_check;
-        self.code_minimap = session.code_minimap;
-        self.auto_save = session.auto_save;
-        window.set_rem_size(super::zoom::normalized_rem_size(px(session.rem_size)));
-        self.rem_size = window.rem_size();
-        self.reset_tab_scroll();
-        self.split_ratio = if session.split_ratio.is_finite() {
-            session.split_ratio.clamp(0.01, 0.99)
-        } else {
-            0.5
-        };
-        self.split_reversed = session.split_reversed;
-        (self.sidebar_open, self.outline_open) = session.panel_visibility();
-        self.docks = session.docks.validated();
-        self.folder_width = navigation_width(session.folder_width);
-        self.outline_width = navigation_width(session.outline_width);
-        self.show_word_count = session.show_word_count;
-        self.find.options = session.find;
+        self.apply_preferences(&session, window, cx);
         let recover_recent_files = session.recent_files.is_none();
         self.recent_files = load_recent_paths(session.recent_files.unwrap_or_default());
         self.recent_folders = load_recent_paths(session.recent_folders);
@@ -663,6 +632,51 @@ impl Workspace {
             );
         }
         cx.notify();
+    }
+
+    /// Applies the settings and the layout of `session`, leaving documents and paths alone.
+    pub(super) fn apply_preferences(
+        &mut self,
+        session: &Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(language) = session.language {
+            I18n::set_language(language, cx);
+        }
+        self.set_theme_mode(session.theme_mode(), cx);
+        self.mode = session.mode;
+        self.full_width = session.full_width;
+        self.tab_position = session.tab_position();
+        self.tab_sidebar_width = if session.tab_sidebar_width.is_finite() {
+            session.tab_sidebar_width.max(MIN_TAB_SIDEBAR_WIDTH)
+        } else {
+            DEFAULT_TAB_SIDEBAR_WIDTH
+        };
+        self.markdown_toolbar = session.markdown_toolbar;
+        self.toolbar_position = session
+            .toolbar_position
+            .map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
+        self.toolbar_dock = session.toolbar_dock();
+        self.markdown_completion = session.markdown_completion;
+        self.spell_check = session.spell_check;
+        self.code_minimap = session.code_minimap;
+        self.auto_save = session.auto_save;
+        window.set_rem_size(super::zoom::normalized_rem_size(px(session.rem_size)));
+        self.rem_size = window.rem_size();
+        self.reset_tab_scroll();
+        self.split_ratio = if session.split_ratio.is_finite() {
+            session.split_ratio.clamp(0.01, 0.99)
+        } else {
+            0.5
+        };
+        self.split_reversed = session.split_reversed;
+        (self.sidebar_open, self.outline_open) = session.panel_visibility();
+        self.docks = session.docks.validated();
+        self.folder_width = navigation_width(session.folder_width);
+        self.outline_width = navigation_width(session.outline_width);
+        self.show_word_count = session.show_word_count;
+        self.find.options = session.find;
     }
 
     /// Saves the session in the background after [`SAVE_DELAY`], unless a save is pending.
