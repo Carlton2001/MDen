@@ -5355,6 +5355,21 @@ fn visual_editing_adds_blocks_between_blocks_and_drops_empty_ones()
                                         "the new table has {lines} lines in {height:?}, below {needed:?}"
                                     ));
                                 }
+                                let block = live
+                                    .list
+                                    .bounds_for_item(live.active)
+                                    .ok_or("the table was not laid out")?;
+                                let before = text(&editor, cx);
+                                let margin = point(
+                                    block.left() + rems(0.5).to_pixels(window.rem_size()),
+                                    block.center().y,
+                                );
+                                click_at(margin, MouseButton::Left, window, cx);
+                                if text(&editor, cx) != before || editing(&editor, cx) {
+                                    return Err(
+                                        "clicking beside the column kept the block open".to_owned()
+                                    );
+                                }
                                 Ok(())
                             })();
                             cx.quit();

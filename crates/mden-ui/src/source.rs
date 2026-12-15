@@ -1533,7 +1533,7 @@ impl Render for SourceEditor {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                        if this.below_document(event.position) {
+                        if this.outside_flow(event.position, window) {
                             this.close_block(window, cx);
                         }
                     }),

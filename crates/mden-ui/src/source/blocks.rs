@@ -211,7 +211,7 @@ impl SourceEditor {
             .gap_at(pointer, self.column_width(window))
     }
 
-    /// Track the gap under the pointer, or close the block when clicking below the document.
+    /// Track the gap under the pointer.
     pub(super) fn hover_gaps(
         &mut self,
         pointer: Point<Pixels>,
@@ -236,15 +236,12 @@ impl SourceEditor {
         self.insert_gap.is_some()
     }
 
-    /// Whether `pointer` is below the last rendered row of the document.
-    pub(super) fn below_document(&self, pointer: Point<Pixels>) -> bool {
-        self.live.as_ref().is_some_and(|live| {
-            live.list.viewport_bounds().contains(&pointer)
-                && live
-                    .list
-                    .bounds_for_item(live.rows.len() - 1)
-                    .is_some_and(|bounds| pointer.y > bounds.bottom())
-        })
+    /// Whether `pointer` is outside the rendered blocks: beside the column, between blocks or
+    /// below the document.
+    pub(super) fn outside_flow(&self, pointer: Point<Pixels>, window: &Window) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.outside_flow(pointer, self.column_width(window)))
     }
 
     /// A plus button in the left margin and a rule across the column at the hovered gap.

@@ -3,7 +3,10 @@ use std::ops::Range;
 use gpui::{Bounds, ListAlignment, ListOffset, ListState, Pixels, Point, Rems, px, rems};
 use mden_core::Document;
 
-use crate::{dimensions::LIST_OVERDRAW, scrollbar::LIST_ROW_HINT, source::LINE_HEIGHT};
+use crate::{
+    dimensions::LIST_OVERDRAW, reader::COLUMN_PADDING, scrollbar::LIST_ROW_HINT,
+    source::LINE_HEIGHT,
+};
 
 pub(crate) const ROW_PADDING: Rems = rems(0.5);
 pub(crate) const FIRST_ROW_TOP_PADDING: Rems = rems(2.);
@@ -256,6 +259,42 @@ impl LivePreview {
         let text_bottom = bounds.bottom() - padding;
         (pointer.y >= text_bottom && pointer.y <= bounds.bottom() + reach * 2.)
             .then(|| gap(self.rows[index].lines.end, bounds.bottom(), bounds))
+    }
+
+    /// Whether `pointer` is in the viewport but outside the content of every rendered row: in the
+    /// margins beside the column, the padding between blocks, or below the document.
+    pub fn outside_flow(&self, pointer: Point<Pixels>, column_width: Option<Pixels>) -> bool {
+        let viewport = self.list.viewport_bounds();
+        if !viewport.contains(&pointer) {
+            return false;
+        }
+        let rem_size = self.rem_size;
+        let padding = ROW_PADDING.to_pixels(rem_size);
+        let side = COLUMN_PADDING.to_pixels(rem_size);
+        let start = self.list.logical_scroll_top().item_ix.saturating_sub(1);
+        for index in start..self.rows.len() {
+            let Some(bounds) = self.list.bounds_for_item(index) else {
+                continue;
+            };
+            if bounds.top() > viewport.bottom() {
+                break;
+            }
+            let width =
+                column_width.map_or(bounds.size.width, |width| width.min(bounds.size.width));
+            let left = bounds.left() + (bounds.size.width - width) / 2. + side;
+            let right = left + width - side * 2.;
+            let top = bounds.top()
+                + if index == 0 {
+                    FIRST_ROW_TOP_PADDING.to_pixels(rem_size)
+                } else {
+                    padding
+                };
+            let bottom = bounds.bottom() - padding;
+            if pointer.x >= left && pointer.x < right && pointer.y >= top && pointer.y < bottom {
+                return false;
+            }
+        }
+        true
     }
 }
 
