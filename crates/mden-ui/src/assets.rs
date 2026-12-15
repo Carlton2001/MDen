@@ -52,7 +52,8 @@ pub fn directory() -> Result<PathBuf, Box<dyn Error>> {
         return Ok(default_directory());
     };
     let config: Config = match fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text)?,
+        // Editors may save a byte order mark, which TOML does not allow.
+        Ok(text) => toml::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text))?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Config::default(),
         Err(error) => return Err(error.into()),
     };

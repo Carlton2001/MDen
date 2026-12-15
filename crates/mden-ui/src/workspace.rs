@@ -45,7 +45,7 @@ mod toolbar;
 mod welcome;
 mod zoom;
 
-pub use session::{Session, session_path};
+pub use session::{Restored, Session, session_path};
 
 actions!(
     mden,
@@ -379,6 +379,8 @@ enum NoticeDetail {
     Error(String),
     Message(Message),
     MissingTabs(usize),
+    /// A message whose arguments are text.
+    Format(Message, Vec<(&'static str, String)>),
 }
 
 impl Notice {
@@ -396,6 +398,10 @@ impl Notice {
             NoticeDetail::MissingTabs(count) => {
                 let args = FluentArgs::from_iter([("count", *count)]);
                 i18n.format(Message::MissingTabs, Some(&args))
+            }
+            NoticeDetail::Format(message, args) => {
+                let args = FluentArgs::from_iter(args.iter().map(|(name, value)| (*name, value)));
+                i18n.format(*message, Some(&args))
             }
         }
     }
@@ -447,6 +453,7 @@ pub struct Workspace {
     /// Whether the HTML tag menu of the Markdown toolbar is open.
     html_menu: bool,
     session_path: Option<PathBuf>,
+    session_saver: session::SessionSaver,
     recent_files: Vec<PathBuf>,
     recent_folders: Vec<PathBuf>,
     recent_errors: HashMap<(bool, PathBuf), io::ErrorKind>,
@@ -615,6 +622,7 @@ impl Workspace {
             table_grid_focus: cx.focus_handle(),
             html_menu: false,
             session_path: None,
+            session_saver: Default::default(),
             recent_files: Vec::new(),
             recent_folders: Vec::new(),
             recent_errors: HashMap::new(),

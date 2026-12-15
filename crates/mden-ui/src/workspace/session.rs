@@ -3,9 +3,11 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
-use gpui::{App, Bounds, Context, Window, WindowBounds, point, px, rems, size};
+use gpui::{App, Bounds, Context, Task, Window, WindowBounds, point, px, rems, size};
 use mden_core::Document;
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +27,68 @@ use super::{
     welcome::{RECENT_PATH_LIMIT, remember_path},
 };
 
+/// The delay between a change and the session write it triggers. Further changes during
+/// the delay join the same write.
+const SAVE_DELAY: Duration = Duration::from_secs(1);
+
 pub fn session_path() -> Option<PathBuf> {
     assets::config_directory().map(|directory| directory.join("session.toml"))
+}
+
+/// The session read at launch.
+#[derive(Default)]
+pub struct Restored {
+    session: Option<Session>,
+    recovery: Option<Recovery>,
+}
+
+impl Restored {
+    pub fn window_bounds(&self, cx: &App) -> Option<WindowBounds> {
+        self.session.as_ref()?.window_bounds(cx)
+    }
+}
+
+/// A session file that could not be read whole. A copy of it is kept beside, since the
+/// next write replaces it.
+struct Recovery {
+    copy: PathBuf,
+    cause: RecoveryCause,
+}
+
+enum RecoveryCause {
+    /// Entries that took their default value. An element of a list is named with its index.
+    Entries(Vec<String>),
+    /// The file is not TOML, and the session starts afresh.
+    Syntax(String),
+}
+
+/// Writes the session as it changes, so that a crash loses at most the last second.
+#[derive(Default)]
+pub(super) struct SessionSaver {
+    /// The text last handed to a write.
+    queued: String,
+    generation: u64,
+    /// The generation of the text on disk. An older text is never written over it.
+    written: Arc<Mutex<u64>>,
+    pending: Option<Task<()>>,
+    observers: Vec<gpui::Subscription>,
+}
+
+impl SessionSaver {
+    fn write(&mut self, path: PathBuf, text: String) -> impl FnOnce() -> io::Result<()> + use<> {
+        self.generation += 1;
+        self.queued.clone_from(&text);
+        let (generation, written) = (self.generation, self.written.clone());
+        move || {
+            let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
+            if *written >= generation {
+                return Ok(());
+            }
+            write_file(&path, &text)?;
+            *written = generation;
+            Ok(())
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -152,10 +214,86 @@ impl Session {
 
     pub fn load(path: &Path) -> Result<Option<Self>, Box<dyn Error>> {
         match fs::read_to_string(path) {
-            Ok(text) => Ok(Some(toml::from_str(&text)?)),
+            Ok(text) => Ok(Some(toml::from_str(without_bom(&text))?)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Reads the session at launch. Entries that cannot be read take their default value
+    /// instead of costing the whole session, and the file as found is copied to
+    /// `session.toml.invalid`. Fails, leaving the file untouched, when it cannot be read
+    /// from the disk or copied.
+    pub fn restore(path: &Path) -> Result<Restored, Box<dyn Error>> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Restored::default()),
+            Err(error) => return Err(error.into()),
+        };
+        let parsed = String::from_utf8(bytes).map_err(|error| error.to_string());
+        let (session, cause) = match parsed.as_deref().map(without_bom) {
+            Ok(text) => match toml::from_str::<toml::Table>(text) {
+                Ok(table) => match Self::recover(table) {
+                    (session, reset) if reset.is_empty() => {
+                        return Ok(Restored {
+                            session: Some(session),
+                            recovery: None,
+                        });
+                    }
+                    (session, reset) => (Some(session), RecoveryCause::Entries(reset)),
+                },
+                Err(error) => (None, RecoveryCause::Syntax(error.to_string())),
+            },
+            Err(error) => (None, RecoveryCause::Syntax(error.clone())),
+        };
+        let mut copy = path.as_os_str().to_owned();
+        copy.push(".invalid");
+        let copy = PathBuf::from(copy);
+        fs::copy(path, &copy)?;
+        Ok(Restored {
+            session,
+            recovery: Some(Recovery { copy, cause }),
+        })
+    }
+
+    /// The session made of the entries of `table` that can be read, with the names of
+    /// those that cannot. A list keeps its readable elements.
+    fn recover(table: toml::Table) -> (Self, Vec<String>) {
+        // Every entry has a default, so each one can be tried alone.
+        let accepts = |key: &str, value: toml::Value| {
+            toml::Value::Table(toml::Table::from_iter([(key.to_owned(), value)]))
+                .try_into::<Self>()
+                .is_ok()
+        };
+        let mut kept = toml::Table::new();
+        let mut reset = Vec::new();
+        for (key, value) in table {
+            if accepts(&key, value.clone()) {
+                kept.insert(key, value);
+                continue;
+            }
+            let toml::Value::Array(items) = value else {
+                reset.push(key);
+                continue;
+            };
+            let (valid, invalid): (Vec<_>, Vec<_>) = items
+                .into_iter()
+                .enumerate()
+                .partition(|(_, item)| accepts(&key, toml::Value::Array(vec![item.clone()])));
+            let valid: Vec<_> = valid.into_iter().map(|(_, item)| item).collect();
+            if !valid.is_empty() && accepts(&key, toml::Value::Array(valid.clone())) {
+                reset.extend(
+                    invalid
+                        .into_iter()
+                        .map(|(index, _)| format!("{key}[{index}]")),
+                );
+                kept.insert(key, toml::Value::Array(valid));
+            } else {
+                reset.push(key);
+            }
+        }
+        let session = toml::Value::Table(kept).try_into().unwrap_or_default();
+        (session, reset)
     }
 
     pub fn window_bounds(&self, cx: &App) -> Option<WindowBounds> {
@@ -182,16 +320,42 @@ impl Session {
         })
     }
 
+    #[cfg(test)]
     fn write(&self, path: &Path) -> Result<(), Box<dyn Error>> {
-        let directory = path
-            .parent()
-            .ok_or_else(|| io::Error::other("Missing session directory"))?;
-        fs::create_dir_all(directory)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        file.write_all(toml::to_string(self)?.as_bytes())?;
-        file.as_file().sync_all()?;
-        file.persist(path)?;
-        Ok(())
+        Ok(write_file(path, &toml::to_string(self)?)?)
+    }
+}
+
+/// Editors may save a byte order mark, which TOML does not allow.
+fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// Writes `text` to `path` unless the file already holds it. The text goes to a temporary
+/// file first, so an interrupted write leaves the previous session whole.
+fn write_file(path: &Path, text: &str) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|current| current == text.as_bytes()) {
+        return Ok(());
+    }
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing session directory"))?;
+    fs::create_dir_all(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    // An antivirus or a backup tool briefly holding the file refuses its replacement.
+    let mut attempt = 0;
+    loop {
+        match file.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(error) if attempt < 4 && error.error.kind() == io::ErrorKind::PermissionDenied => {
+                file = error.file;
+                std::thread::sleep(Duration::from_millis(50 << attempt));
+                attempt += 1;
+            }
+            Err(error) => return Err(error.error),
+        }
     }
 }
 
@@ -317,6 +481,43 @@ impl Workspace {
         self.show_error(Message::LoadSessionFailed, error, cx);
     }
 
+    /// Restores the session read at launch and saves it at `path` from then on. A session
+    /// that could not be read leaves the file untouched and is not saved.
+    pub fn restore_session(
+        &mut self,
+        path: PathBuf,
+        restored: Result<Restored, Box<dyn Error>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let restored = match restored {
+            Ok(restored) => restored,
+            Err(error) => return self.session_load_failed(error.to_string(), cx),
+        };
+        self.enable_session(path, restored.session, window, cx);
+        let Some(Recovery { copy, cause }) = restored.recovery else {
+            return;
+        };
+        let file = copy.display().to_string();
+        let (title, detail) = match cause {
+            RecoveryCause::Entries(reset) => (
+                Message::SessionPartlyRestored,
+                NoticeDetail::Format(
+                    Message::SessionEntriesReset,
+                    vec![("entries", reset.join(", ")), ("file", file)],
+                ),
+            ),
+            RecoveryCause::Syntax(error) => (
+                Message::LoadSessionFailed,
+                NoticeDetail::Format(
+                    Message::SessionSetAside,
+                    vec![("error", error.trim_end().to_owned()), ("file", file)],
+                ),
+            ),
+        };
+        self.show_notice(Notice { title, detail }, cx);
+    }
+
     pub fn enable_session(
         &mut self,
         path: PathBuf,
@@ -325,6 +526,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.session_path = Some(path);
+        let workspace = cx.entity();
+        self.session_saver.observers = vec![
+            cx.observe_in(&workspace, window, |workspace, _, window, cx| {
+                workspace.schedule_session_save(window, cx);
+            }),
+            cx.observe_window_bounds(window, |workspace, window, cx| {
+                workspace.schedule_session_save(window, cx);
+            }),
+        ];
         let Some(session) = session else { return };
         self.home_open = false;
         if let Some(language) = session.language {
@@ -455,10 +665,56 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn persist_session(&self, window: &Window, cx: &App) -> Result<(), Box<dyn Error>> {
-        let Some(path) = &self.session_path else {
+    /// Saves the session in the background after [`SAVE_DELAY`], unless a save is pending.
+    fn schedule_session_save(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.session_path.is_none() || self.session_saver.pending.is_some() {
+            return;
+        }
+        self.session_saver.pending = Some(cx.spawn_in(window, async move |workspace, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.session_saver.pending = None;
+                workspace.save_session_in_background(window, cx);
+            });
+        }));
+    }
+
+    /// A failed write is retried with the next change, and reported when the window closes.
+    fn save_session_in_background(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(path) = self.session_path.clone() else {
+            return;
+        };
+        let Ok(text) = self.session_text(window, cx) else {
+            return;
+        };
+        if text == self.session_saver.queued {
+            return;
+        }
+        let write = self.session_saver.write(path, text);
+        let write = cx.background_executor().spawn(async move { write() });
+        cx.spawn(async move |workspace, cx| {
+            if write.await.is_err() {
+                let _ = workspace.update(cx, |workspace, _| workspace.session_saver.queued.clear());
+            }
+        })
+        .detach();
+    }
+
+    /// Writes the session now, waiting for a background write in progress.
+    pub(super) fn persist_session(
+        &mut self,
+        window: &Window,
+        cx: &App,
+    ) -> Result<(), Box<dyn Error>> {
+        let Some(path) = self.session_path.clone() else {
             return Ok(());
         };
+        let text = self.session_text(window, cx)?;
+        self.session_saver.pending = None;
+        Ok(self.session_saver.write(path, text)()?)
+    }
+
+    fn session_text(&self, window: &Window, cx: &App) -> Result<String, toml::ser::Error> {
         let mut tabs = Vec::with_capacity(self.tabs.len());
         for tab in &self.tabs {
             let editor = tab.editor.read(cx);
@@ -482,7 +738,7 @@ impl Workspace {
                 }),
             });
         }
-        Session {
+        let session = Session {
             window: Some(window.window_bounds().into()),
             mode: self.mode,
             theme: Some(self.theme_mode),
@@ -524,8 +780,8 @@ impl Workspace {
                 .collect(),
             selected: self.selected,
             tabs,
-        }
-        .write(path)
+        };
+        toml::to_string(&session)
     }
 }
 
@@ -641,6 +897,67 @@ mod tests {
                 .tabs
                 .is_empty()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn unreadable_entries_take_their_default_and_keep_a_copy() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("session.toml");
+        let copy = directory.path().join("session.toml.invalid");
+        assert!(Session::restore(&path)?.session.is_none());
+        let text = "\u{feff}full_width = true\nrem_size = 'large'\n\
+            [[tabs]]\ncaret = 3\n[[tabs]]\ncaret = 'end'\n[[tabs]]\ncaret = 5\n";
+        fs::write(&path, text)?;
+        let restored = Session::restore(&path)?;
+        let session = restored.session.ok_or("the readable entries were lost")?;
+        assert!(session.full_width);
+        assert_eq!(session.rem_size, 16.);
+        assert_eq!(
+            session.tabs.iter().map(|tab| tab.caret).collect::<Vec<_>>(),
+            [3, 5]
+        );
+        let Some(Recovery {
+            copy: kept,
+            cause: RecoveryCause::Entries(reset),
+        }) = restored.recovery
+        else {
+            return Err("the unreadable entries were not reported".into());
+        };
+        assert_eq!(reset, ["rem_size", "tabs[1]"]);
+        assert_eq!(kept, copy);
+        assert_eq!(fs::read_to_string(&copy)?, text);
+
+        fs::write(&path, "[window\nbounds = ")?;
+        let restored = Session::restore(&path)?;
+        assert!(restored.session.is_none());
+        assert!(matches!(
+            restored.recovery,
+            Some(Recovery {
+                cause: RecoveryCause::Syntax(_),
+                ..
+            })
+        ));
+        assert_eq!(fs::read_to_string(&copy)?, "[window\nbounds = ");
+
+        fs::remove_file(&copy)?;
+        fs::write(&path, "\u{feff}full_width = true\n")?;
+        let restored = Session::restore(&path)?;
+        assert!(restored.recovery.is_none() && restored.session.is_some_and(|s| s.full_width));
+        assert!(!copy.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn an_older_session_text_never_replaces_a_newer_one() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("session.toml");
+        let mut saver = SessionSaver::default();
+        let older = saver.write(path.clone(), "mode = 'reader'\n".into());
+        let newer = saver.write(path.clone(), "mode = 'source'\n".into());
+        newer()?;
+        older()?;
+        assert_eq!(fs::read_to_string(&path)?, "mode = 'source'\n");
         Ok(())
     }
 

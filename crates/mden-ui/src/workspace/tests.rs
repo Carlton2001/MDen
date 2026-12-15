@@ -6062,3 +6062,63 @@ fn split_reader_scrolls_up_into_a_measured_block_at_once() -> Result<(), Box<dyn
     });
     outcome.replace(Ok(())).map_err(Into::into)
 }
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_session_is_saved_shortly_after_a_change() -> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("session.toml");
+    let outcome: Rc<RefCell<Result<(), Box<dyn std::error::Error>>>> = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".into(),
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(move |cx| Workspace::new(None, None, themes, None, window, cx))
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".into());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            let result = async {
+                let timer = cx.background_executor().clone();
+                let saved_mode = || -> Result<Option<String>, Box<dyn std::error::Error>> {
+                    let Ok(text) = fs::read_to_string(&path) else {
+                        return Ok(None);
+                    };
+                    let table: toml::Table = toml::from_str(&text)?;
+                    Ok(table
+                        .get("mode")
+                        .and_then(|mode| mode.as_str())
+                        .map(str::to_owned))
+                };
+                handle.update(cx, |workspace, window, cx| {
+                    workspace.enable_session(path.clone(), None, window, cx);
+                })?;
+                for (mode, name) in [(Mode::Source, "source"), (Mode::Split, "split")] {
+                    handle.update(cx, |workspace, window, cx| {
+                        workspace.change_mode(mode, window, cx);
+                    })?;
+                    timer.timer(Duration::from_millis(300)).await;
+                    if saved_mode()?.as_deref() == Some(name) {
+                        return Err("the session was written before the save delay".into());
+                    }
+                    timer.timer(Duration::from_millis(1500)).await;
+                    if saved_mode()?.as_deref() != Some(name) {
+                        return Err(
+                            format!("the session was not saved after switching to {name}").into(),
+                        );
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            *finished.borrow_mut() = result;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    outcome.replace(Ok(()))
+}

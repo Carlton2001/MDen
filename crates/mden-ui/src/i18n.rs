@@ -278,6 +278,9 @@ messages! {
     InsertImageFailed => "insert-image-failed",
     SaveBeforeInsertingImage => "save-before-inserting-image",
     SessionRestored => "session-restored",
+    SessionPartlyRestored => "session-partly-restored",
+    SessionEntriesReset => "session-entries-reset",
+    SessionSetAside => "session-set-aside",
     LineColumn => "line-column",
     WordCount => "word-count",
     MissingTabs => "missing-tabs",
@@ -403,6 +406,9 @@ mod tests {
         ]);
         args.set("ending", "LF");
         args.set("time", "14:32");
+        args.set("entries", "rem_size, tabs[1]");
+        args.set("file", "session.toml.invalid");
+        args.set("error", "invalid TOML");
         for message in Message::ALL {
             for (locale, bundle) in [("fr", &catalogs.french), ("en", &catalogs.english)] {
                 assert!(

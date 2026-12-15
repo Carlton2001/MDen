@@ -25,7 +25,12 @@ Run one primary instance per user and graphical session. A later launch with a f
 
 ## Configuration
 
-User settings live in `session.toml` and are changed from the interface. `config.toml`, in `$XDG_CONFIG_HOME/mden/` (or `~/.config/mden/`) on Linux and `%APPDATA%\mden\` on Windows, currently holds a single optional setting:
+User settings live in `session.toml` and are changed from the interface. The session also keeps the window placement, the layout, the open tabs and the drafts of unsaved documents.
+
+* **Saving.** Write the session in the background one second after a change, gathering the changes made meanwhile, and again when the window closes, so that a crash loses at most the last second. Skip the write when the file already holds the same text. Write through a temporary file replaced in one step, and retry the replacement for a moment when another program, such as an antivirus, briefly holds the file. A write never replaces a more recent one. A failed background write is retried with the next change and reported when the window closes.
+* **Recovery.** Accept a leading byte order mark. When some entries cannot be read, restore the others with defaults for the unreadable ones, keeping the readable elements of a list, such as the tabs that can be reopened. When the file is not TOML, start with a fresh session. In both cases, copy the file as found to `session.toml.invalid` before the next write replaces it, and show the unreadable entries or the parsing error with the copy's path. When the file cannot be read from the disk or copied, report the error, leave the file untouched and do not save the session until the next launch.
+
+`config.toml`, in `$XDG_CONFIG_HOME/mden/` (or `~/.config/mden/`) on Linux and `%APPDATA%\mden\` on Windows, currently holds a single optional setting, read with or without a leading byte order mark:
 
 ```toml
 [editor]

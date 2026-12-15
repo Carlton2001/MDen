@@ -104,11 +104,10 @@ fn launch(
     requests: async_channel::Receiver<ipc::Request>,
     ipc_lifetime: ipc::Lifetime,
 ) -> Result<(), Box<dyn Error>> {
-    let session_file = session_path();
-    let (session, session_error) = match session_file.as_deref().map(Session::load).transpose() {
-        Ok(session) => (session.flatten(), None),
-        Err(error) => (None, Some(error.to_string())),
-    };
+    let session = session_path().map(|path| {
+        let restored = Session::restore(&path);
+        (path, restored)
+    });
     let result = Rc::new(RefCell::new(Ok(())));
     let launch_result = result.clone();
     let http = reqwest_client::ReqwestClient::proxy_user_agent_and_read_timeout(
@@ -129,7 +128,7 @@ fn launch(
         .detach();
         let bounds = session
             .as_ref()
-            .and_then(|session| session.window_bounds(cx))
+            .and_then(|(_, restored)| restored.as_ref().ok()?.window_bounds(cx))
             .unwrap_or_else(|| WindowBounds::centered(None, default_window_size(), cx));
         let display_id = cx
             .displays()
@@ -191,14 +190,11 @@ fn launch(
         match cx.open_window(options, move |window, cx| {
             cx.new(move |cx| {
                 let mut workspace = Workspace::new(None, None, themes, watch, window, cx);
-                if let Some(path) = session_file {
-                    workspace.enable_session(path, session, window, cx);
+                if let Some((path, restored)) = session {
+                    workspace.restore_session(path, restored, window, cx);
                 }
                 if let Some(path) = open_path {
                     workspace.open_path(path, window, cx);
-                }
-                if let Some(error) = session_error {
-                    workspace.session_load_failed(error, cx);
                 }
                 if let Some(error) = watch_error {
                     workspace.watch_failed(error, cx);

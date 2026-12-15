@@ -209,6 +209,11 @@ export-failed = Export failed
 insert-image-failed = Could not insert image
 save-before-inserting-image = Save the Markdown document before inserting images.
 session-restored = Session restored
+session-partly-restored = Some session settings were reset
+session-entries-reset = These entries could not be read and took their default value: { $entries }. The original file was kept as { $file }.
+session-set-aside =
+    { $error }
+    The original file was kept as { $file }.
 line-column = Ln { $line }, Col { $column } · UTF-8 · { $ending }
 word-count = { $count ->
     [one] { $count } word
