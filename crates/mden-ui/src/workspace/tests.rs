@@ -4914,6 +4914,152 @@ fn editors_open_their_context_menu_under_the_pointer() -> Result<(), Box<dyn std
     outcome.replace(Ok(())).map_err(Into::into)
 }
 
+/// Moves through the submenus of `path` in the open menu, then clicks its last item.
+fn choose_menu_path(path: &[&str], window: &mut Window, cx: &mut App) -> Result<(), String> {
+    let mut item = Bounds::default();
+    for id in path {
+        item = crate::menu::probe::bounds(id).ok_or(format!("the menu did not show {id}"))?;
+        // Each hover draws at once: the compositor may report its own pointer before the
+        // next frame.
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: item.center(),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.draw(cx).clear(cx);
+    }
+    click_at(item.center(), MouseButton::Left, window, cx);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_editor_menu_changes_the_case_of_a_word_or_the_selection()
+-> Result<(), Box<dyn std::error::Error>> {
+    const MARKDOWN: &str = "bonjour le monde\n";
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Some(handle) = open_document_window(MARKDOWN, themes, cx) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        let _ = handle.update(cx, move |_, window, cx| {
+            let root = cx.entity();
+            window.on_next_frame(move |window, cx| {
+                let _ = press("ctrl-1", window, cx);
+                let editor = root.read(cx).active().editor.clone();
+                cx.spawn(async move |cx| {
+                    let text = |cx: &mut gpui::AsyncApp| {
+                        editor.read_with(cx, |editor, _| editor.document().rope().to_string())
+                    };
+                    // The word under the caret, then the whole selection through a nested
+                    // submenu.
+                    let steps: [(Option<&str>, usize, &[&str], &str, Option<_>); 2] = [
+                        (
+                            None,
+                            9,
+                            &["change-case", "uppercase"],
+                            "bonjour LE monde\n",
+                            None,
+                        ),
+                        (
+                            Some("ctrl-a"),
+                            3,
+                            &["change-case", "programming-case", "kebab-case"],
+                            "bonjour-le-monde\n",
+                            Some(0.."bonjour-le-monde\n".len()),
+                        ),
+                    ];
+                    let mut result = Ok(());
+                    for (keys, byte, path, expected, selected) in steps {
+                        result = cx
+                            .update_window(handle.into(), |_, window, cx| {
+                                if let Some(keys) = keys {
+                                    press(keys, window, cx)?;
+                                }
+                                window.draw(cx).clear(cx);
+                                crate::menu::probe::forget();
+                                let target = editor
+                                    .read(cx)
+                                    .point_for_byte(byte)
+                                    .ok_or("the source did not paint")?;
+                                click_at(target, MouseButton::Right, window, cx);
+                                Ok(())
+                            })
+                            .unwrap_or_else(|error| Err(error.to_string()));
+                        if result.is_err() {
+                            break;
+                        }
+                        // Wait for the menu to paint: a loaded machine can take several frames.
+                        for _ in 0..40 {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(50))
+                                .await;
+                            if crate::menu::probe::bounds(path[0]).is_some() {
+                                break;
+                            }
+                        }
+                        let shown = crate::menu::probe::shown();
+                        if keys.is_none()
+                            && (!shown.iter().any(|id| id == "pascal-case")
+                                || shown.iter().any(|id| id == "lowercase" || id == "snake-case"))
+                        {
+                            result = Err(format!("the menu offered conversions of le: {shown:?}"));
+                            break;
+                        }
+                        result = cx
+                            .update_window(handle.into(), |_, window, cx| {
+                                choose_menu_path(path, window, cx)
+                            })
+                            .unwrap_or_else(|error| Err(error.to_string()));
+                        if result.is_err() {
+                            break;
+                        }
+                        let (converted, selection, caret) = editor.read_with(cx, |editor, _| {
+                            (
+                                editor.document().rope().to_string(),
+                                editor.selected_range(),
+                                editor.position(),
+                            )
+                        });
+                        let kept = match &selected {
+                            Some(selected) => selection == *selected,
+                            None => selection.is_empty() && caret == (0, byte),
+                        };
+                        if converted != expected || !kept {
+                            result = Err(format!(
+                                "{path:?} gave {converted:?} with {selection:?} and the caret at {caret:?}"
+                            ));
+                            break;
+                        }
+                    }
+                    if result.is_ok() {
+                        result = cx
+                            .update_window(handle.into(), |_, window, cx| press("ctrl-z", window, cx))
+                            .unwrap_or_else(|error| Err(error.to_string()));
+                        let undone = text(cx);
+                        if result.is_ok() && undone != "bonjour LE monde\n" {
+                            result = Err(format!("undoing the conversion gave {undone:?}"));
+                        }
+                    }
+                    *finished.borrow_mut() = result;
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            });
+        });
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
 #[test]
 #[ignore = "requires a native display server"]
 fn context_menus_hide_tooltips_while_open() -> Result<(), Box<dyn std::error::Error>> {

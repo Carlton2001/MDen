@@ -4,7 +4,6 @@ Travaux prévus et lacunes connues. Déplacer un élément dans [docs/](docs/REA
 
 ## Fonctionnalités
 
-* **Menu de changement de casse.**
 * **Rechercher et remplacer.** Barre `Ctrl+F` / `Ctrl+H` avec recherche littérale ou par expression régulière, options de respect de la casse et de mot entier, sur toute la source, y compris le texte absent du rendu comme les définitions de références.
 * **Zoom.** `Ctrl++` / `Ctrl+-` / `Ctrl+0` pour agrandir ou réduire le texte de l’éditeur et du rendu.
 * **Mode zen.** `F11` masque la barre d’état et l’habillage de la fenêtre.

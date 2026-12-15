@@ -1,5 +1,7 @@
 //! Clipboard commands and the context menu of the source editor.
 
+use std::ops::Range;
+
 use gpui::{AnyElement, ClipboardEntry, ClipboardItem, Context, Pixels, Point, Window, prelude::*};
 
 use super::{
@@ -7,6 +9,7 @@ use super::{
     markdown::{Inline, Markdown},
 };
 use crate::{
+    case::Case,
     i18n::{I18n, Message},
     icons::Icon,
     menu::{self, ContextMenu, MenuItem, MenuKind},
@@ -67,6 +70,115 @@ impl SourceEditor {
         if !selected.is_empty() {
             self.replace(selected, "", window, cx);
         }
+    }
+
+    /// The selection, or else the word under the caret, with its text.
+    fn case_target(&self) -> Option<(Range<usize>, String)> {
+        let mut range = self.selection();
+        if range.is_empty() {
+            range = self.word_range(self.caret);
+        }
+        let text = self
+            .document
+            .rope()
+            .get_byte_slice(range.clone())?
+            .to_string();
+        text.chars()
+            .any(char::is_alphanumeric)
+            .then_some((range, text))
+    }
+
+    /// Converts the case of the selection, which it keeps, or of the word under the caret.
+    fn change_case(&mut self, case: Case, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((range, text)) = self.case_target() else {
+            return;
+        };
+        let converted = case.convert(&text);
+        if converted == text {
+            return;
+        }
+        let selected = self.anchor != self.caret;
+        let backward = self.caret < self.anchor;
+        let caret = self.caret;
+        let inserted = self.replace(range, &converted, window, cx);
+        if selected {
+            let (anchor, caret) = if backward {
+                (inserted.end, inserted.start)
+            } else {
+                (inserted.start, inserted.end)
+            };
+            self.anchor = anchor;
+            self.choose(caret, true, window, cx);
+        } else if converted.len() == text.len() {
+            self.choose(caret, false, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A submenu of the case conversions that change the selection or the word under the caret.
+    fn case_items(&self, cx: &mut Context<Self>) -> Option<MenuItem> {
+        let (_, text) = self.case_target()?;
+        let i18n = I18n::get(cx);
+        let owner = cx.weak_entity();
+        let item = |id: &'static str, icon: Icon, label: Message, case: Case| {
+            let owner = owner.clone();
+            MenuItem::new(id, icon, i18n.text(label), move |window, cx| {
+                let _ = owner.update(cx, |editor, cx| editor.change_case(case, window, cx));
+            })
+            .available(case.convert(&text) != text)
+        };
+        let programming = [
+            ("camel-case", Message::CamelCase, Case::Camel),
+            ("pascal-case", Message::PascalCase, Case::Pascal),
+            ("snake-case", Message::SnakeCase, Case::Snake),
+            ("kebab-case", Message::KebabCase, Case::Kebab),
+            ("constant-case", Message::ConstantCase, Case::Constant),
+        ]
+        .into_iter()
+        .map(|(id, label, case)| item(id, Icon::Variable, label, case))
+        .collect();
+        Some(
+            MenuItem::submenu(
+                "change-case",
+                Icon::CaseSensitive,
+                i18n.text(Message::ChangeCase),
+                vec![
+                    item(
+                        "uppercase",
+                        Icon::CaseUpper,
+                        Message::Uppercase,
+                        Case::Upper,
+                    ),
+                    item(
+                        "lowercase",
+                        Icon::CaseLower,
+                        Message::Lowercase,
+                        Case::Lower,
+                    ),
+                    item(
+                        "sentence-case",
+                        Icon::TextInitial,
+                        Message::SentenceCase,
+                        Case::Sentence,
+                    ),
+                    item("title-case", Icon::Type, Message::TitleCase, Case::Title),
+                    item(
+                        "toggle-case",
+                        Icon::ArrowUpDown,
+                        Message::ToggleCase,
+                        Case::Toggle,
+                    ),
+                    MenuItem::submenu(
+                        "programming-case",
+                        Icon::Variable,
+                        i18n.text(Message::ProgrammingCase),
+                        programming,
+                    )
+                    .separated(),
+                ],
+            )
+            .separated(),
+        )
     }
 
     pub(super) fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,6 +331,7 @@ impl SourceEditor {
                 },
             ));
         }
+        items.extend(self.case_items(cx));
         items.push(
             item(
                 "select-all",

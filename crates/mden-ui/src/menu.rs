@@ -33,10 +33,10 @@ type Command = Rc<dyn Fn(&mut Window, &mut App)>;
 thread_local! {
     /// Whether the frame being drawn shows a context menu.
     static OPEN: Cell<bool> = const { Cell::new(false) };
-    /// The item whose submenu is open.
-    static SUBMENU: RefCell<Option<ElementId>> = const { RefCell::new(None) };
-    /// Whether the pointer is over the open submenu, which is outside its menu.
-    static IN_SUBMENU: Cell<bool> = const { Cell::new(false) };
+    /// The items whose submenus are open, from the menu to the innermost submenu.
+    static SUBMENUS: RefCell<Vec<ElementId>> = const { RefCell::new(Vec::new()) };
+    /// The open submenus under the pointer, one bit per depth. They lie outside their menu.
+    static IN_SUBMENU: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Forgets the menus of the previous frame. The window root calls it before rendering.
@@ -47,8 +47,21 @@ pub(crate) fn begin_frame() {
 }
 
 fn close_submenu() {
-    SUBMENU.take();
-    IN_SUBMENU.set(false);
+    SUBMENUS.take();
+    IN_SUBMENU.set(0);
+}
+
+/// Opens the submenu of `item`, at `depth`, in place of any open at that depth or deeper.
+/// Returns whether the open submenus changed.
+fn open_submenu(depth: usize, item: Option<ElementId>) -> bool {
+    SUBMENUS.with_borrow_mut(|open| {
+        let changed = open.get(depth) != item.as_ref() || open.len() > depth + 1;
+        open.truncate(depth);
+        open.extend(item);
+        // The submenus closed lose the pointer without seeing it leave.
+        IN_SUBMENU.set(IN_SUBMENU.get() & ((1 << (open.len() + 1)) - 1));
+        changed
+    })
 }
 
 /// Whether a context menu is shown, in which case tooltips stay hidden.
@@ -205,8 +218,8 @@ fn menu(
     let dismiss: Command = Rc::new(dismiss);
     let outside = dismiss.clone();
     Some(deferred(anchored.child(
-        panel(id, items, theme, dismiss, false).on_mouse_down_out(move |_, window, cx| {
-            if !IN_SUBMENU.get() {
+        panel(id, items, theme, dismiss, 0).on_mouse_down_out(move |_, window, cx| {
+            if IN_SUBMENU.get() == 0 {
                 close_submenu();
                 outside(window, cx);
             }
@@ -219,7 +232,7 @@ fn panel(
     items: Vec<MenuItem>,
     theme: Palette,
     dismiss: Command,
-    nested: bool,
+    depth: usize,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -236,16 +249,16 @@ fn panel(
         .children(
             items
                 .into_iter()
-                .map(move |item| row(item, theme, dismiss.clone(), nested)),
+                .map(move |item| row(item, theme, dismiss.clone(), depth)),
         )
 }
 
-/// An item of a menu, or of a submenu when `nested` is set.
-fn row(item: MenuItem, theme: Palette, dismiss: Command, nested: bool) -> impl IntoElement {
+/// An item of a menu, or of a submenu at `depth` above zero.
+fn row(item: MenuItem, theme: Palette, dismiss: Command, depth: usize) -> impl IntoElement {
     let run = item.run;
     let id = item.id;
     let has_submenu = !item.submenu.is_empty();
-    let open = has_submenu && SUBMENU.with_borrow(|open| open.as_ref() == Some(&id));
+    let open = has_submenu && SUBMENUS.with_borrow(|open| open.get(depth) == Some(&id));
     let hovered = id.clone();
     let clicked = id.clone();
     let submenu_dismiss = dismiss.clone();
@@ -282,25 +295,17 @@ fn row(item: MenuItem, theme: Palette, dismiss: Command, nested: bool) -> impl I
         .when(has_submenu, |row| {
             row.child(Icon::ChevronRight.sized(theme.muted, rems(0.875)))
         })
-        // Hovering an item opens its submenu and closes any other.
+        // Hovering an item opens its submenu and closes the others of its menu, while the
+        // submenus containing it stay open.
         .on_hover(move |&entered, window, _| {
-            // The items of a submenu keep it open.
-            if entered && !nested {
-                let next = has_submenu.then(|| hovered.clone());
-                let changed = SUBMENU.with_borrow_mut(|open| {
-                    let changed = *open != next;
-                    *open = next;
-                    changed
-                });
-                if changed {
-                    window.refresh();
-                }
+            if entered && open_submenu(depth, has_submenu.then(|| hovered.clone())) {
+                window.refresh();
             }
         })
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             if has_submenu {
-                SUBMENU.set(Some(clicked.clone()));
+                open_submenu(depth, Some(clicked.clone()));
                 window.refresh();
             } else {
                 close_submenu();
@@ -317,9 +322,17 @@ fn row(item: MenuItem, theme: Palette, dismiss: Command, nested: bool) -> impl I
                     .child(
                         deferred(
                             anchored().snap_to_window_with_margin(px(4.)).child(
-                                panel("submenu", item.submenu, theme, submenu_dismiss, true)
+                                panel("submenu", item.submenu, theme, submenu_dismiss, depth + 1)
                                     .ml(rems(0.25))
-                                    .on_hover(|&inside, _, _| IN_SUBMENU.set(inside)),
+                                    .on_hover(move |&inside, _, _| {
+                                        let bit = 1 << (depth + 1);
+                                        let under = IN_SUBMENU.get();
+                                        IN_SUBMENU.set(if inside {
+                                            under | bit
+                                        } else {
+                                            under & !bit
+                                        });
+                                    }),
                             ),
                         )
                         .with_priority(1),
@@ -384,12 +397,15 @@ pub(crate) mod probe {
     pub(super) fn record(items: &[super::MenuItem]) {
         // Only the items drawn in this frame are placed.
         PLACED.with_borrow_mut(Vec::clear);
+        fn ids(items: &[super::MenuItem], shown: &mut Vec<String>) {
+            for item in items {
+                shown.push(item.id.to_string());
+                ids(&item.submenu, shown);
+            }
+        }
         SHOWN.with_borrow_mut(|shown| {
-            *shown = items
-                .iter()
-                .flat_map(|item| std::iter::once(item).chain(&item.submenu))
-                .map(|item| item.id.to_string())
-                .collect();
+            shown.clear();
+            ids(items, shown);
         });
     }
 

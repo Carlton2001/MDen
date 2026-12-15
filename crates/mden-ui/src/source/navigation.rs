@@ -37,6 +37,11 @@ impl SourceEditor {
         (start, text, next)
     }
 
+    /// The word at `byte`, or the run of spaces or the punctuation mark there.
+    pub(super) fn word_range(&self, byte: usize) -> Range<usize> {
+        self.unit_range(byte, Unit::Word)
+    }
+
     fn unit_range(&self, byte: usize, unit: Unit) -> Range<usize> {
         let (start, text, next) = self.line_bounds(byte);
         match unit {
