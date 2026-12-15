@@ -37,7 +37,7 @@ Window chrome, tabs, panels, menus and the status bar.
 * Give **Open Markdown**, **Open Folder** and **New document** a Lucide icon. Show the shortcuts of the first two in muted text after their labels.
 * Shorten recent paths longer than 42 characters in the middle, keeping their first 10 and last 31 characters.
 * List up to eight recently opened files and eight explicitly opened folders on the welcome page, newest first. Selecting an entry opens it in MDen and moves it to the top of its list. The session saves the lists and restores welcome tabs.
-* Check recent paths in the background when the welcome page appears or the window becomes active on that page. Mark missing and inaccessible paths in their rows. Selecting an entry tries to open it and updates the row on failure. Use the cross at the end of a row to remove that entry or **Clear history** to empty both lists. These actions change the history saved with the session and leave files and folders on disk.
+* Check recent paths in the background when the welcome page appears or the window becomes active on that page. Mark missing and inaccessible paths in their rows, and dim the rows of missing paths to half opacity. Selecting an entry tries to open it and updates the row on failure. Use the cross at the end of a row to remove that entry or **Clear history** to empty both lists. These actions change the history saved with the session and leave files and folders on disk.
 
 ## Tabs
 

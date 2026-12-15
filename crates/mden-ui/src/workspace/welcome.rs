@@ -13,6 +13,7 @@ use crate::{
 };
 
 pub(super) const RECENT_PATH_LIMIT: usize = 8;
+const MISSING_OPACITY: f32 = 0.5;
 
 pub(super) fn remember_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
     paths.retain(|entry| entry != &path);
@@ -273,16 +274,15 @@ impl Workspace {
                     .to_string_lossy();
                 let name = name.replace(['\r', '\n'], " ");
                 let display = path.to_string_lossy().replace(['\r', '\n'], " ");
-                let status = self
-                    .recent_errors
-                    .get(&(folders, path.clone()))
-                    .map(|&kind| {
-                        i18n.text(if kind == io::ErrorKind::NotFound {
-                            Message::RecentMissing
-                        } else {
-                            Message::RecentInaccessible
-                        })
-                    });
+                let error = self.recent_errors.get(&(folders, path.clone())).copied();
+                let missing = error == Some(io::ErrorKind::NotFound);
+                let status = error.map(|kind| {
+                    i18n.text(if kind == io::ErrorKind::NotFound {
+                        Message::RecentMissing
+                    } else {
+                        Message::RecentInaccessible
+                    })
+                });
                 let open_path = path.clone();
                 let open = div()
                     .id("open")
@@ -303,10 +303,24 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_recent_path(folders, &open_path, window, cx);
                     }))
-                    .child(div().flex_shrink_0().child(icon.render(theme.muted)))
-                    .child(div().min_w_0().flex_1().truncate().text_sm().child(name))
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .when(missing, |icon| icon.opacity(MISSING_OPACITY))
+                            .child(icon.render(theme.muted)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_sm()
+                            .when(missing, |name| name.opacity(MISSING_OPACITY))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .when(missing, |status| status.opacity(MISSING_OPACITY))
                             .min_w_0()
                             .max_w(gpui::relative(0.55))
                             .truncate()
