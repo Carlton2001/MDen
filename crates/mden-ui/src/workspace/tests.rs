@@ -748,6 +748,14 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
             })
     }
 
+    // Fractional display scales round layout to device pixels.
+    fn roughly_equal(left: Bounds<Pixels>, right: Bounds<Pixels>) -> bool {
+        (left.left() - right.left()).abs() <= px(1.)
+            && (left.top() - right.top()).abs() <= px(1.)
+            && (left.right() - right.right()).abs() <= px(1.)
+            && (left.bottom() - right.bottom()).abs() <= px(1.)
+    }
+
     let directory = tempfile::tempdir()?;
     let folder = directory.path().to_owned();
     let themes = Themes::load()?;
@@ -873,9 +881,10 @@ fn switching_tab_layout_keeps_an_overflowing_selection_visible()
                                 != TabPosition::Bottom
                                 || (scroll.bounds().bottom() - status_top).abs() > px(1.)
                                 || scroll.bounds().left() >= folder_bounds.right()
-                                || workspace.files_scroll.0.borrow().base_handle.bounds()
-                                    != folder_bounds - point(px(0.), bar_height)
-                            {
+                                || !roughly_equal(
+                                    workspace.files_scroll.0.borrow().base_handle.bounds(),
+                                    folder_bounds - point(px(0.), bar_height),
+                                ) {
                                 Err("the bottom tabs or folder panel were misplaced")
                             } else if workspace.active().id() == selected
                                 && offset.x < px(0.)
