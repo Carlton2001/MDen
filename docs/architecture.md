@@ -72,19 +72,25 @@ Oniguruma, a C library compiled and linked statically by `onig_sys`, has been ar
 
 ## Performance
 
-The goal is to be as fast and light as possible, without arbitrary absolute targets. `scripts/perf.ps1` measures the release build on Windows and compares each measure with `perf/baseline.toml`, recorded on the development machine. A duration worse than its baseline by more than 10%, or a size by more than 5%, is a regression to fix or justify; the script then exits with an error. `scripts/perf.ps1 -Update` records the current measures as the new baseline, after an improvement or a justified regression.
+The goal is to be as fast and light as possible, without arbitrary absolute targets. `scripts/perf.ps1` measures the release build on Windows and compares each measure with `perf/baseline.toml`, recorded on the development machine. A duration worse than its baseline by more than 10%, or a size by more than 5%, is a regression to fix or justify; the script then exits with an error, as it does for a latency over its absolute limit. `scripts/perf.ps1 -Update` records the current measures as the new baseline, after an improvement or a justified regression.
 
 * **Binary size**, stripped, with default features (`binary_mb`) and with `--no-default-features` (`binary_light_mb`).
 * **Parsing**: median of the parse and reindex after an edit, measured by the `parse_edit` benchmark of `mden-core` (`parse_edit_ms`).
 * **Startup**: median time from process creation to the end of the first frame showing the document (`startup_5000_ms`, `startup_50000_ms`), over 20 launches after a warm-up launch.
 * **Memory**: median peak working set one second after that frame (`memory_5000_mb`, `memory_50000_mb`).
+* **Typing**: median time to process a keystroke typed in Source and present the frame showing it (`typing_5000_ms`, `typing_50000_ms`).
+* **Scrolling**: median time to process a scroll step in the Reader and present the frame (`scroll_50000_ms`).
 
-Startup and memory are measured on 5,000-line and 50,000-line files built from `perf/fixture.md` (prose, lists, a table, code blocks and a local image) in `target/perf`. The script launches `mden --perf <file.md>` on a separate desktop through `scripts/headless.ps1`. This mode opens the file in the Reader without the session or the single instance, prints the measures and exits. Durations use the median because the p95 of these runs varies by up to 25% from one run to the next.
+The measures use 5,000-line and 50,000-line files built from `perf/fixture.md` (prose, lists, a table, code blocks and a local image) in `target/perf`. The script launches MDen on a separate desktop through `scripts/headless.ps1`, without the session or the single instance; each mode prints its measures and exits:
 
-Two thresholds are absolute because beyond them the delay is perceptible. They are not measured automatically yet:
+* `mden --perf <file.md>` opens the file in the Reader. Durations use the median of 20 launches because their p95 varies by up to 25% from one run to the next.
+* `mden --perf-typing <file.md>` switches to Source, moves the cursor 50 pages down and types 100 characters 100 ms apart, after 10 unmeasured ones.
+* `mden --perf-scroll <file.md>` scrolls the Reader by 40 pixels per frame for 300 frames, after 10 unmeasured ones.
 
-* Typing latency under one frame at 120 Hz (8 ms) p95, from input to the first frame showing the edit.
-* An updated frame on at least 95% of refreshes while scrolling at 120 Hz.
+Typing and scrolling dispatch each input at the start of a frame and time it until that frame is presented: the measure covers MDen's work, not the system's input delivery nor the compositor's latency. Their p95 must stay under one frame at 120 Hz, beyond which the delay is perceptible; the script reports a p95 over this limit as an error, whatever the baseline:
+
+* Typing: 8 ms (`typing_5000_p95_ms`, `typing_50000_p95_ms`).
+* Scrolling: 8.33 ms, so that at least 95% of the frames fit a 120 Hz refresh (`scroll_50000_p95_ms`).
 
 ## Code conventions
 

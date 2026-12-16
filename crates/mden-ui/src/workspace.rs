@@ -1145,6 +1145,16 @@ impl Workspace {
         self.open_paths(std::slice::from_ref(&path), window, cx);
     }
 
+    /// The revision of the active document, which `mden --perf-typing` checks.
+    pub fn active_revision(&self, cx: &App) -> u64 {
+        self.active().editor.read(cx).document().revision()
+    }
+
+    /// The first block shown by the active Reader, which `mden --perf-scroll` checks.
+    pub fn reader_top_block(&self) -> usize {
+        self.active().reader.logical_scroll_top().item_ix
+    }
+
     fn open_markdown_link(
         &mut self,
         link: &OpenMarkdownLink,

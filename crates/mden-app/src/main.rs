@@ -61,12 +61,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             format.write(&load(source)?, &PathBuf::from(destination))?;
             return Ok(());
         }
-        Some(flag) if flag == "--perf" => {
-            let path = args.next().ok_or("expected --perf <file.md>")?;
+        Some(flag) if flag == "--perf" || flag == "--perf-typing" || flag == "--perf-scroll" => {
+            let scenario = match flag.to_str() {
+                Some("--perf-typing") => perf::Scenario::Typing,
+                Some("--perf-scroll") => perf::Scenario::Scroll,
+                _ => perf::Scenario::Startup,
+            };
+            let path = args.next().ok_or("expected a Markdown file to measure")?;
             if args.next().is_some() {
                 return Err("expected one Markdown file".into());
             }
-            return launch(Some(path.into()), Themes::load()?, Instance::Perf);
+            return launch(Some(path.into()), Themes::load()?, Instance::Perf(scenario));
         }
         Some(path) => {
             if args.next().is_some() {
@@ -105,7 +110,7 @@ enum Instance {
         ipc_lifetime: ipc::Lifetime,
     },
     /// A measurement run, independent of the running instance and of the session.
-    Perf,
+    Perf(perf::Scenario),
 }
 
 fn load(path: PathBuf) -> std::io::Result<Document> {
@@ -129,16 +134,19 @@ fn launch(
     themes: Themes,
     instance: Instance,
 ) -> Result<(), Box<dyn Error>> {
-    let perf = matches!(instance, Instance::Perf);
+    let perf = match instance {
+        Instance::Perf(scenario) => Some(scenario),
+        Instance::Single { .. } => None,
+    };
     let (requests, ipc_lifetime) = match instance {
         Instance::Single {
             requests,
             ipc_lifetime,
         } => (requests, Some(ipc_lifetime)),
         // Dropping the sender closes the channel, so the request loop ends at once.
-        Instance::Perf => (async_channel::unbounded().1, None),
+        Instance::Perf(_) => (async_channel::unbounded().1, None),
     };
-    let session = (!perf).then(session_path).flatten().map(|path| {
+    let session = perf.is_none().then(session_path).flatten().map(|path| {
         let restored = Session::restore(&path);
         (path, restored)
     });
@@ -233,8 +241,8 @@ fn launch(
                 if let Some(error) = watch_error {
                     workspace.watch_failed(error, cx);
                 }
-                if perf {
-                    perf::measure_next_frame(window);
+                if let Some(scenario) = perf {
+                    perf::run(scenario, window, cx.weak_entity());
                 }
                 workspace
             })
