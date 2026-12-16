@@ -22,6 +22,7 @@ SolidCompression=yes
 
 [Files]
 Source: "..\..\target\release\mden.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\assets\fonts\inter\OFL.txt"; DestDir: "{app}\licenses"; DestName: "Inter-OFL.txt"; Flags: ignoreversion
 Source: "..\..\assets\fonts\jetbrains-mono\OFL.txt"; DestDir: "{app}\licenses"; DestName: "JetBrainsMono-OFL.txt"; Flags: ignoreversion
 Source: "..\..\assets\fonts\newcm\GUST-FONT-LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "NewComputerModern-GUST-FONT-LICENSE.txt"; Flags: ignoreversion

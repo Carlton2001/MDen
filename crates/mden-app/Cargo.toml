@@ -3,6 +3,7 @@ name = "mden-app"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [features]
 default = ["math", "pdf-export"]
