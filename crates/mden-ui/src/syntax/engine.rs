@@ -7,31 +7,18 @@ use std::{
 use syntect::{
     easy::HighlightLines,
     highlighting::{Color, StyleModifier, Theme, ThemeItem},
-    parsing::{SyntaxDefinition, SyntaxReference, SyntaxSet},
+    parsing::{SyntaxReference, SyntaxSet},
 };
 
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const MAX_LINE_BYTES: usize = 16 * 1024;
 const MAX_SPANS: usize = 1_000_000;
-/// PowerShell compiled by Oxyde’s scripts/syntax-dump so that no YAML parser ships.
-/// It is looked up before two-face's own PowerShell grammar.
-const EXTRA_SYNTAXES: &[u8] = include_bytes!("../../../../assets/syntaxes/extra-syntaxes.packdump");
-/// Name, BLAKE3 of the source grammar and its compiled definition.
-type ExtraSyntaxes = Vec<(String, String, SyntaxDefinition)>;
-/// Suffixes and Markdown fence names read with another grammar. bat's TypeScript
-/// compiled to about 70 MiB of automata with the Rust regex backend; JavaScript
-/// covers its comments, strings, numbers and shared keywords.
+/// Suffixes and Markdown fence names read with another grammar.
 const ALIASES: &[(&str, &str)] = &[
     ("xaml", "xml"),
     ("csproj", "xml"),
     ("vcxproj", "xml"),
-    ("ts", "js"),
-    ("mts", "js"),
-    ("cts", "js"),
-    ("tsx", "js"),
     ("jsx", "js"),
-    ("typescript", "js"),
-    ("typescriptreact", "js"),
     ("javascript", "js"),
     ("powershell", "ps1"),
     ("pwsh", "ps1"),
@@ -42,8 +29,6 @@ const ALIASES: &[(&str, &str)] = &[
 ];
 /// Syntect reads these as Ruby Haml and Bash; bat has their own grammars.
 const BAT_FIRST: &[&str] = &["sass", "fish"];
-/// Never chosen, even through a first line or a fence name.
-const EXCLUDED: &[&str] = &["TypeScript", "TypeScriptReact"];
 /// Each regex compiles on its first use, up to tens of MiB for a rich grammar.
 /// They stay compiled between files, then are freed once unused this long.
 const IDLE_RELEASE: Duration = Duration::from_secs(30);
@@ -56,16 +41,6 @@ fn canonical(language: &str) -> String {
         .map_or(key, |(_, to)| to.to_string())
 }
 
-fn extra() -> SyntaxSet {
-    let mut builder = SyntaxSet::new().into_builder();
-    if let Ok(definitions) = syntect::dumps::from_reader::<ExtraSyntaxes, _>(EXTRA_SYNTAXES) {
-        for (_, _, syntax) in definitions {
-            builder.add(syntax);
-        }
-    }
-    builder.build()
-}
-
 // A linked set owns its lazily compiled regexes. Isolate each language so
 // activity in one grammar cannot keep another grammar alive.
 struct Grammar {
@@ -75,30 +50,20 @@ struct Grammar {
 
 impl Grammar {
     fn load(key: &str) -> Option<Self> {
-        let loaders: [fn() -> SyntaxSet; 3] = if BAT_FIRST.contains(&key) {
+        let loaders: [fn() -> SyntaxSet; 2] = if BAT_FIRST.contains(&key) {
             [
                 two_face::syntax::extra_newlines,
                 SyntaxSet::load_defaults_newlines,
-                extra,
-            ]
-        } else if key == "ps1" {
-            [
-                extra,
-                SyntaxSet::load_defaults_newlines,
-                two_face::syntax::extra_newlines,
             ]
         } else {
             [
                 SyntaxSet::load_defaults_newlines,
-                extra,
                 two_face::syntax::extra_newlines,
             ]
         };
         for load in loaders {
             let set = load();
-            if let Some(syntax) = set.find_syntax_by_token(key)
-                && !EXCLUDED.contains(&syntax.name.as_str())
-            {
+            if let Some(syntax) = set.find_syntax_by_token(key) {
                 let index = set
                     .syntaxes()
                     .iter()
@@ -286,19 +251,27 @@ mod tests {
         ] {
             assert!(grammar(language).is_some(), "{language}");
         }
-        for language in [
-            "TS",
-            "mts",
-            "cts",
-            "typescript",
-            "TSX",
-            "JSX",
-            "TypeScriptReact",
+        assert_eq!(canonical("JSX"), "js");
+        for (language, name) in [
+            ("TS", "TypeScript"),
+            ("mts", "TypeScript"),
+            ("cts", "TypeScript"),
+            ("typescript", "TypeScript"),
+            ("TSX", "TypeScriptReact"),
+            ("TypeScriptReact", "TypeScriptReact"),
+            ("powershell", "PowerShell"),
+            ("pwsh", "PowerShell"),
         ] {
-            assert_eq!(canonical(language), "js");
+            assert_eq!(grammar(language).unwrap().syntax().name, name, "{language}");
         }
-        assert_eq!(grammar("ts").unwrap().syntax().name, "JavaScript");
-        assert_eq!(grammar("powershell").unwrap().syntax().name, "PowerShell");
+        let source = "interface User { id: number } // note";
+        let kinds: Vec<_> = analyse("ts", source)
+            .into_iter()
+            .map(|span| (&source[span.range], span.kind))
+            .collect();
+        for expected in [("interface", 4), ("User", 5), ("//", 1)] {
+            assert!(kinds.contains(&expected), "{expected:?} in {kinds:?}");
+        }
         assert!(grammar("mden-unknown").is_none());
     }
 
