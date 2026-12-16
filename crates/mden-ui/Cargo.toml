@@ -18,6 +18,7 @@ mden-core.workspace = true
 mden-export.workspace = true
 mden-fonts.workspace = true
 mden-math.workspace = true
+mden-syntax.workspace = true
 percent-encoding = "2"
 pulldown-cmark.workspace = true
 ropey.workspace = true
@@ -28,8 +29,6 @@ toml.workspace = true
 unicode-segmentation.workspace = true
 unicode-width = "0.2"
 whatlang = "0.18"
-syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "regex-onig"] }
-two-face = { version = "0.5.3", default-features = false, features = ["syntect-onig"] }
 
 [dev-dependencies]
 gpui_platform.workspace = true
@@ -38,8 +37,6 @@ gpui_platform.workspace = true
 gpui_platform = { workspace = true, features = ["wayland"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# malloc_trim, to hand the pages of released grammars back to the system.
-libc = "0.2"
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings"] }
 futures-lite = "2.6"
 libloading = "0.8"

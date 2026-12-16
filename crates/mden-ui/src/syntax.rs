@@ -1,11 +1,12 @@
 //! Syntect analyses the Markdown source and each embedded language separately.
 //! The document AST maps fenced tokens back to source offsets, even in nested lists.
-mod engine;
+mod markdown;
 
 use crate::theme::Palette;
-use engine::{Markdown, Span};
 use gpui::{HighlightStyle, TextRun, rgb};
+use markdown::Markdown;
 use mden_core::{BlockId, BlockKind, BlockNode, Document, Events};
+use mden_syntax::{Kind, Span};
 use pulldown_cmark::{CodeBlockKind, Event, Tag};
 use ropey::Rope;
 use std::{
@@ -107,23 +108,23 @@ fn fallback(blocks: &[BlockNode]) -> Vec<Span> {
             let range = span.byte_range.clone();
             let kind = match span.event {
                 Event::Start(tag) => {
-                    let parent = style.last().copied().unwrap_or(0);
+                    let parent = style.last().copied().flatten();
                     let (kind, delimiter) = match tag {
-                        Tag::Link { .. } | Tag::Image { .. } => (4, 0),
-                        Tag::Heading { .. } => (8, 0),
-                        Tag::Strong => (9, 2),
-                        Tag::Emphasis => (10, 1),
+                        Tag::Link { .. } | Tag::Image { .. } => (Some(Kind::Keyword), 0),
+                        Tag::Heading { .. } => (Some(Kind::Heading), 0),
+                        Tag::Strong => (Some(Kind::Bold), 2),
+                        Tag::Emphasis => (Some(Kind::Italic), 1),
                         Tag::Strikethrough => (parent, 2),
                         _ => (parent, 0),
                     };
                     if delimiter > 0 && range.len() >= 2 * delimiter {
                         spans.push(Span {
                             range: range.start..range.start + delimiter,
-                            kind: 1,
+                            kind: Kind::Comment,
                         });
                         spans.push(Span {
                             range: range.end - delimiter..range.end,
-                            kind: 1,
+                            kind: Kind::Comment,
                         });
                     }
                     style.push(kind);
@@ -133,12 +134,14 @@ fn fallback(blocks: &[BlockNode]) -> Vec<Span> {
                     style.pop();
                     continue;
                 }
-                Event::Code(_) => 2,
-                Event::Html(_) | Event::InlineHtml(_) => 4,
-                Event::Text(_) => style.last().copied().unwrap_or(0),
-                _ => 0,
+                Event::Code(_) => Some(Kind::String),
+                Event::Html(_) | Event::InlineHtml(_) => Some(Kind::Keyword),
+                Event::Text(_) => style.last().copied().flatten(),
+                _ => None,
             };
-            if kind != 0 && !range.is_empty() {
+            if let Some(kind) = kind
+                && !range.is_empty()
+            {
                 spans.push(Span { range, kind });
             }
         }
@@ -257,16 +260,15 @@ impl Tokens {
     }
 }
 
-fn color(kind: u8, theme: Palette) -> u32 {
+fn color(kind: Kind, theme: Palette) -> u32 {
     match kind {
-        1 => theme.comment,
-        2 => theme.string,
-        3 | 9 => theme.number,
-        4 | 10 => theme.keyword,
-        5 => theme.function,
-        6 => theme.danger,
-        7 | 8 => theme.accent,
-        _ => theme.foreground,
+        Kind::Comment => theme.comment,
+        Kind::String => theme.string,
+        Kind::Constant | Kind::Bold => theme.number,
+        Kind::Keyword | Kind::Italic => theme.keyword,
+        Kind::Name => theme.function,
+        Kind::Invalid => theme.danger,
+        Kind::Variable | Kind::Heading => theme.accent,
     }
 }
 
@@ -307,7 +309,7 @@ struct Job {
 
 impl Job {
     pub fn analyse(self) -> (CodeId, Tokens) {
-        let spans = engine::analyse(&self.language, &self.content);
+        let spans = mden_syntax::highlight(&format!("block.{}", self.language), &self.content);
         (
             self.id,
             Tokens {
@@ -479,10 +481,10 @@ impl Syntax {
         self.source_ready = true;
         self.markdown = None;
         self.stale_markdown = text.len_bytes() > 0
-            && text.len_bytes() <= engine::MAX_BYTES
+            && text.len_bytes() <= mden_syntax::MAX_BYTES
             && text
                 .lines()
-                .all(|line| line.len_bytes() <= engine::MAX_LINE_BYTES);
+                .all(|line| line.len_bytes() <= mden_syntax::MAX_LINE_BYTES);
         self.source = self.region_spans(blocks, 0..usize::MAX);
         jobs
     }
@@ -506,7 +508,7 @@ impl Syntax {
         let Some(language) = info.split_whitespace().next() else {
             return;
         };
-        if first.byte_range.len() > engine::MAX_BYTES {
+        if first.byte_range.len() > mden_syntax::MAX_BYTES {
             return;
         }
         let mut content = String::new();
@@ -602,7 +604,10 @@ impl Syntax {
         if !formulas.is_empty() {
             // Formulas own their content: Markdown marks such as `_` do not apply inside them.
             spans = outside(spans, &formulas);
-            spans.extend(formulas.into_iter().map(|range| Span { range, kind: 3 }));
+            spans.extend(formulas.into_iter().map(|range| Span {
+                range,
+                kind: Kind::Constant,
+            }));
         }
         spans.sort_by_key(|s| s.range.start);
         spans
@@ -717,8 +722,8 @@ impl Syntax {
             run.len = end - start;
             run.color = rgb(color(span.kind, theme)).into();
             match span.kind {
-                9 => run.font.weight = gpui::FontWeight::BOLD,
-                10 => run.font.style = gpui::FontStyle::Italic,
+                Kind::Bold => run.font.weight = gpui::FontWeight::BOLD,
+                Kind::Italic => run.font.style = gpui::FontStyle::Italic,
                 _ => {}
             }
             runs.push(run);
@@ -826,19 +831,25 @@ mod tests {
             .iter()
             .map(|span| (&text[span.range.clone()], span.kind))
             .collect();
-        assert!(spans.contains(&("$a_1 * b_2$", 3)), "{spans:?}");
-        assert!(spans.contains(&("$$x_{i}$$", 3)), "{spans:?}");
-        assert!(spans.contains(&("Aire", 10)), "{spans:?}");
+        assert!(
+            spans.contains(&("$a_1 * b_2$", Kind::Constant)),
+            "{spans:?}"
+        );
+        assert!(spans.contains(&("$$x_{i}$$", Kind::Constant)), "{spans:?}");
+        assert!(spans.contains(&("Aire", Kind::Italic)), "{spans:?}");
         assert!(syntax.source.is_sorted_by_key(|span| span.range.start));
         let formula = text.find('$').unwrap()..text.find(" et").unwrap();
-        assert!(syntax.source.iter().all(|span| span.kind == 3
+        assert!(syntax.source.iter().all(|span| span.kind == Kind::Constant
             || span.range.end <= formula.start
             || span.range.start >= formula.end));
     }
 
     #[test]
     fn long_lines_fall_back_to_the_document_parser() {
-        let text = format!("**fort**\n\n{}", "x".repeat(engine::MAX_LINE_BYTES + 1));
+        let text = format!(
+            "**fort**\n\n{}",
+            "x".repeat(mden_syntax::MAX_LINE_BYTES + 1)
+        );
         let doc = Document::new(&text, None);
         let mut syntax = Syntax::default();
         assert!(syntax.prepare(&doc, true).is_empty());
@@ -846,7 +857,7 @@ mod tests {
             syntax
                 .source
                 .iter()
-                .any(|span| span.kind == 9 && &text[span.range.clone()] == "fort")
+                .any(|span| span.kind == Kind::Bold && &text[span.range.clone()] == "fort")
         );
     }
 
@@ -980,7 +991,12 @@ mod tests {
         let jobs = syntax.prepare(&doc, true);
         assert_eq!(jobs.jobs.len(), 1);
         syntax.finish(&doc, jobs.analyse());
-        for (word, kind) in [("fort", 9), ("italique", 10), ("ici", 4), ("valeur", 2)] {
+        for (word, kind) in [
+            ("fort", Kind::Bold),
+            ("italique", Kind::Italic),
+            ("ici", Kind::Keyword),
+            ("valeur", Kind::String),
+        ] {
             assert!(
                 syntax
                     .source

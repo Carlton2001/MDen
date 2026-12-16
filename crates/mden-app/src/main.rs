@@ -134,6 +134,17 @@ fn launch(
     themes: Themes,
     instance: Instance,
 ) -> Result<(), Box<dyn Error>> {
+    // glibc keeps the pages of released grammars mapped until asked; other allocators need
+    // no call.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    mden_syntax::observe(|event| {
+        if let mden_syntax::Event::Released = event {
+            // SAFETY: malloc_trim only releases free pages and reads no caller memory.
+            unsafe {
+                libc::malloc_trim(0);
+            }
+        }
+    });
     let perf = match instance {
         Instance::Perf(scenario) => Some(scenario),
         Instance::Single { .. } => None,

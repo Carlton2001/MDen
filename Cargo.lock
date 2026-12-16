@@ -3743,8 +3743,10 @@ dependencies = [
  "embed-resource",
  "gpui",
  "gpui_platform",
+ "libc",
  "mden-core",
  "mden-export",
+ "mden-syntax",
  "mden-ui",
  "notify",
  "raw-window-handle",
@@ -3804,6 +3806,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mden-syntax"
+version = "0.1.0"
+dependencies = [
+ "syntect",
+ "two-face 0.5.3+bat-0.27.0",
+]
+
+[[package]]
 name = "mden-ui"
 version = "0.1.0"
 dependencies = [
@@ -3816,21 +3826,19 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
- "libc",
  "libloading",
  "mden-core",
  "mden-export",
  "mden-fonts",
  "mden-math",
+ "mden-syntax",
  "percent-encoding",
  "pulldown-cmark",
  "ropey",
  "serde",
- "syntect",
  "sys-locale",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
- "two-face 0.5.3+bat-0.27.0",
  "unicode-segmentation",
  "unicode-width",
  "whatlang",

@@ -5,6 +5,7 @@ members = [
     "crates/mden-export",
     "crates/mden-fonts",
     "crates/mden-math",
+    "crates/mden-syntax",
     "crates/mden-ui",
 ]
 resolver = "3"
@@ -22,6 +23,7 @@ mden-core = { path = "crates/mden-core" }
 mden-export = { path = "crates/mden-export" }
 mden-fonts = { path = "crates/mden-fonts" }
 mden-math = { path = "crates/mden-math" }
+mden-syntax = { path = "crates/mden-syntax" }
 mden-ui = { path = "crates/mden-ui" }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }
 regex = "1"

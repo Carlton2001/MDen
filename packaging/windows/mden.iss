@@ -28,8 +28,8 @@ Source: "..\..\assets\fonts\jetbrains-mono\OFL.txt"; DestDir: "{app}\licenses"; 
 Source: "..\..\assets\fonts\newcm\GUST-FONT-LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "NewComputerModern-GUST-FONT-LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\assets\math\mitex\LICENSE"; DestDir: "{app}\licenses"; DestName: "MiTeX-LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\assets\icons\lucide\LICENSE"; DestDir: "{app}\licenses"; DestName: "Lucide-LICENSE.txt"; Flags: ignoreversion
-Source: "..\..\assets\syntaxes\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "..\..\assets\syntaxes\*.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\..\crates\mden-syntax\notices\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\..\crates\mden-syntax\notices\two-face-NOTICES.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Mden"; Filename: "{app}\mden.exe"
