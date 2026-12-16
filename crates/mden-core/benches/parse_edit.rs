@@ -25,10 +25,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     samples.sort_unstable();
+    let median = samples[SAMPLES.div_ceil(2) - 1];
     let p95 = samples[(SAMPLES * 95).div_ceil(100) - 1];
     println!(
-        "{} lines, {SAMPLES} edits, parse and reindex p95 {:.3} ms",
+        "{} lines, {SAMPLES} edits, parse and reindex median {:.3} ms, p95 {:.3} ms",
         source.lines().count(),
+        median.as_secs_f64() * 1_000.0,
         p95.as_secs_f64() * 1_000.0
     );
     Ok(())

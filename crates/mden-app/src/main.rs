@@ -10,6 +10,7 @@ use mden_ui::{
 
 mod activation;
 mod ipc;
+mod perf;
 mod watch;
 
 use watch::FileEvent;
@@ -60,6 +61,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             format.write(&load(source)?, &PathBuf::from(destination))?;
             return Ok(());
         }
+        Some(flag) if flag == "--perf" => {
+            let path = args.next().ok_or("expected --perf <file.md>")?;
+            if args.next().is_some() {
+                return Err("expected one Markdown file".into());
+            }
+            return launch(Some(path.into()), Themes::load()?, Instance::Perf);
+        }
         Some(path) => {
             if args.next().is_some() {
                 return Err("expected one Markdown file".into());
@@ -79,7 +87,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     };
     let themes = Themes::load()?;
-    launch(request.path, themes, requests, ipc_lifetime)
+    launch(
+        request.path,
+        themes,
+        Instance::Single {
+            requests,
+            ipc_lifetime,
+        },
+    )
+}
+
+/// How the launched window relates to other MDen processes.
+enum Instance {
+    /// The single instance, which receives the paths opened by later launches and keeps the session.
+    Single {
+        requests: async_channel::Receiver<ipc::Request>,
+        ipc_lifetime: ipc::Lifetime,
+    },
+    /// A measurement run, independent of the running instance and of the session.
+    Perf,
 }
 
 fn load(path: PathBuf) -> std::io::Result<Document> {
@@ -101,10 +127,18 @@ fn print_outline(document: &Document) {
 fn launch(
     open_path: Option<PathBuf>,
     themes: Themes,
-    requests: async_channel::Receiver<ipc::Request>,
-    ipc_lifetime: ipc::Lifetime,
+    instance: Instance,
 ) -> Result<(), Box<dyn Error>> {
-    let session = session_path().map(|path| {
+    let perf = matches!(instance, Instance::Perf);
+    let (requests, ipc_lifetime) = match instance {
+        Instance::Single {
+            requests,
+            ipc_lifetime,
+        } => (requests, Some(ipc_lifetime)),
+        // Dropping the sender closes the channel, so the request loop ends at once.
+        Instance::Perf => (async_channel::unbounded().1, None),
+    };
+    let session = (!perf).then(session_path).flatten().map(|path| {
         let restored = Session::restore(&path);
         (path, restored)
     });
@@ -199,13 +233,16 @@ fn launch(
                 if let Some(error) = watch_error {
                     workspace.watch_failed(error, cx);
                 }
+                if perf {
+                    perf::measure_next_frame(window);
+                }
                 workspace
             })
         }) {
             Ok(window) => {
                 // The session is saved before the last window closes. Exiting here skips the
                 // GPU teardown, which can block for seconds in some Vulkan drivers.
-                let mut ipc_lifetime = Some(ipc_lifetime);
+                let mut ipc_lifetime = ipc_lifetime;
                 cx.on_app_quit(move |_| {
                     ipc_lifetime.take();
                     async { std::process::exit(0) }

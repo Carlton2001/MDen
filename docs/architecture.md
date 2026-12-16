@@ -62,19 +62,25 @@ Validate a GPUI update on Windows 11 and native Wayland before moving the pinned
 
 * **Document.** A `ropey::Rope` with its path, dirty flag, detected line ending (preserved on save) and undo stack. Every mutation goes through `Document::apply_edit(byte_range, replacement)`, which records the inverse in the undo stack (coalescing typing within 400 ms), updates the rope, refreshes the AST and records the change as `Document::last_change`, also updated by undo, redo and retraction, so views shift their marks without comparing texts.
 * **DocumentAst.** Top-level `BlockNode`s with a stable `BlockId`, a `BlockKind` (heading, paragraph, code block, list, table, block quote, callout with its kind, thematic break, page break, HTML block, footnote), exact byte and line ranges and a content hash; plus the outline, front matter, `<details>` disclosures, link reference labels, footnotes and named anchors.
-* **Parsing.** The whole document is reparsed after each transaction. Blocks are matched with the previous revision by content, position and edit range, so repeated identical blocks keep distinct identities. A changed link reference re-renders the distant blocks that use it. `parse_edit` benchmarks the parse and reindex (target: < 1 ms p95 on the standard corpus).
+* **Parsing.** The whole document is reparsed after each transaction. Blocks are matched with the previous revision by content, position and edit range, so repeated identical blocks keep distinct identities. A changed link reference re-renders the distant blocks that use it. `parse_edit` measures the median and p95 of the parse and reindex (see [Performance](#performance)).
 * **Search.** `SearchQuery::compile` builds a `Search` that finds the non-overlapping matches of a literal text or regular expression in the source and expands replacements. `Search::replace_all` returns one edit spanning every match, so that Replace All is undone in one step.
 * **Changes.** `DocumentChanges::compare` diffs two ASTs block by block for the reload marks (see [system.md](system.md)).
 
-## Performance targets
+## Performance
 
-Measured in release mode with default features, one window and one document, on fixtures covering prose, tables, code and local images. Not yet covered by automated benchmarks except parsing.
+The goal is to be as fast and light as possible, without arbitrary absolute targets. `scripts/perf.ps1` measures the release build on Windows and compares each measure with `perf/baseline.toml`, recorded on the development machine. A duration worse than its baseline by more than 10%, or a size by more than 5%, is a regression to fix or justify; the script then exits with an error. `scripts/perf.ps1 -Update` records the current measures as the new baseline, after an improvement or a justified regression.
 
-* Cold start < 50 ms p95 to the first frame showing the document.
-* Peak memory < 40 MB for files under 5,000 lines, < 80 MB for 50,000-line files.
+* **Binary size**, stripped, with default features (`binary_mb`) and with `--no-default-features` (`binary_light_mb`).
+* **Parsing**: median of the parse and reindex after an edit, measured by the `parse_edit` benchmark of `mden-core` (`parse_edit_ms`).
+* **Startup**: median time from process creation to the end of the first frame showing the document (`startup_5000_ms`, `startup_50000_ms`), over 20 launches after a warm-up launch.
+* **Memory**: median peak working set one second after that frame (`memory_5000_mb`, `memory_50000_mb`).
+
+Startup and memory are measured on 5,000-line and 50,000-line files built from `perf/fixture.md` (prose, lists, a table, code blocks and a local image) in `target/perf`. The script launches `mden --perf <file.md>` on a separate desktop through `scripts/headless.ps1`. This mode opens the file in the Reader without the session or the single instance, prints the measures and exits. Durations use the median because the p95 of these runs varies by up to 25% from one run to the next.
+
+Two thresholds are absolute because beyond them the delay is perceptible. They are not measured automatically yet:
+
+* Typing latency under one frame at 120 Hz (8 ms) p95, from input to the first frame showing the edit.
 * An updated frame on at least 95% of refreshes while scrolling at 120 Hz.
-* Typing latency < 8 ms p95 from input to the first frame showing the edit.
-* Stripped lightweight binary (`--no-default-features`) < 25 MB.
 
 ## Code conventions
 
