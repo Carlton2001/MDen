@@ -2,32 +2,32 @@
 
 ## Documentation
 
-- Tenir [docs/](docs/README.md) à jour avec les changements de comportement, d’interface et de réglages, dans le fichier du domaine concerné.
-- Inscrire les fonctionnalités prévues et les lacunes connues dans [ROADMAP.md](ROADMAP.md), et les déplacer dans `docs/` une fois livrées.
-- Consigner ici les conventions permanentes du dépôt à mesure qu’elles sont établies.
+- Keep [docs/](docs/README.md) up to date whenever behavior, the interface, or settings change. Update the file for the relevant area.
+- Track planned features and known gaps in the local `ROADMAP.md` file. Move entries to `docs/` once the work ships.
+- Record permanent repository conventions here as they are established.
 
 ## Interface
 
-- Embarquer Inter pour l’interface et le texte Markdown rendu, et JetBrains Mono pour le code et l’édition de la source. Conserver leurs licences dans les distributions.
-- Utiliser `BAR_HEIGHT` (2,25 rem) pour la barre de titre, la barre d’état, les onglets et leur barre, la barre Markdown et les rangées de la barre de recherche. Utiliser `Icon::bar_button` pour leurs commandes pleine hauteur à icônes de 1 rem.
-- Utiliser les SVG officiels de [Lucide](https://lucide.dev/icons/) pour les icônes de commande. Les stocker dans `assets/icons/lucide/` et les déclarer dans `crates/mden-ui/src/icons.rs`.
-- Utiliser le logo MDen pour la barre de titre et les icônes système de l’application. Afficher le logo de la barre de titre à 1,25 rem. Conserver les déclinaisons dans `assets/icons/mden/`.
-- Donner une infobulle aux commandes affichées uniquement sous forme d’icône et conserver la licence Lucide dans les distributions.
-- Ajouter les libellés de l’interface aux catalogues Fluent `locales/fr.ftl` et `locales/en.ftl`, et les résoudre au moment de l’affichage.
-- Afficher les erreurs de l’espace de travail dans une fenêtre modale avec un titre localisé et le détail de l’erreur.
-- Utiliser le curseur par défaut pour les commandes, le curseur de texte pour l’éditeur et le texte sélectionnable du rendu, et les curseurs de redimensionnement pour les séparateurs.
-- Construire les menus contextuels avec `menu::context_menu` et `MenuItem` (`crates/mden-ui/src/menu.rs`). Adapter leurs commandes à la vue, n’afficher que celles qui peuvent s’exécuter et donner à chacune une icône Lucide. Regrouper une liste de choix de longueur variable, comme les langues du système, dans un sous-menu (`MenuItem::submenu`) plutôt que d’allonger le menu. Un sous-menu peut en contenir d’autres.
-- Afficher les raccourcis existants à droite du libellé de l’infobulle, en texte atténué.
-- Centrer chaque infobulle sous son contrôle parent. La placer au-dessus si elle touche le bord inférieur de la fenêtre. Masquer les infobulles tant qu’un menu contextuel est ouvert.
-- Faire passer les modifications de texte par l’éditeur et les transactions de `Document` afin de conserver l’annulation et les fins de ligne.
+- Bundle Inter for the interface and rendered Markdown text, and JetBrains Mono for code and source editing. Include both licenses in distributions.
+- Use `BAR_HEIGHT` (2.25 rem) for the title bar, status bar, tabs, tab bar, Markdown toolbar, and search bar rows. Use `Icon::bar_button` for full-height controls with 1 rem icons in these bars.
+- Use official [Lucide](https://lucide.dev/icons/) SVGs for command icons. Store them in `assets/icons/lucide/` and declare them in `crates/mden-ui/src/icons.rs`.
+- Use the MDen logo for the title bar and the application's system icons. Display the title bar logo at 1.25 rem. Keep variants in `assets/icons/mden/`.
+- Give icon-only commands a tooltip and include the Lucide license in distributions.
+- Add interface labels to the Fluent catalogs in `locales/fr.ftl` and `locales/en.ftl`. Resolve them at render time.
+- Display workspace errors in a modal dialog with a localized title and error details.
+- Use the default cursor for commands, the text cursor for the editor and selectable rendered text, and resize cursors for splitters.
+- Build context menus with `menu::context_menu` and `MenuItem` in `crates/mden-ui/src/menu.rs`. Tailor commands to the view, show only commands that can run, and give each a Lucide icon. Put variable-length lists of choices, such as system languages, in a submenu (`MenuItem::submenu`) to keep the menu short. Submenus can contain other submenus.
+- Show existing keyboard shortcuts in muted text to the right of the tooltip label.
+- Center each tooltip below its parent control. Place it above the control if it touches the bottom edge of the window. Hide tooltips while a context menu is open.
+- Route text changes through the editor and `Document` transactions to preserve undo history and line endings.
 
-## Vérification
+## Verification
 
-- Exécuter `cargo fmt --all` avant chaque commit.
-- Exécuter `cargo fmt --all -- --check`, `cargo check --workspace`, `cargo test --workspace` et `cargo clippy --workspace -- -D warnings` pour les modifications Rust.
-- Après une modification qui peut toucher la performance (démarrage, analyse, rendu, dépendances), exécuter `powershell -File scripts/perf.ps1` et corriger ou justifier toute régression. N’enregistrer une nouvelle référence avec `-Update` qu’après une amélioration ou une régression justifiée, et la commiter avec la modification.
-- Oxyde compile une copie de `crates/mden-syntax`. Après un commit qui la modifie, exécuter `pwsh -File scripts/sync-mden-syntax.ps1` dans le dépôt Oxyde voisin (`../Oxyde FM`), puis ses tests de coloration (`cargo test --offline --bin oxyde syntax`), et y commiter la copie.
-- Pendant les itérations, exécuter `cargo check` puis seulement les tests de la crate concernée avec un filtre (`cargo test -p <crate> <filtre>`). Réserver `cargo test --workspace` à une seule exécution, avant le commit final.
-- Pour les interactions GPUI, exécuter les tests concernés avec `--ignored` hors du bureau de l’utilisateur : dans un Mutter headless sous Linux (`scripts/headless.sh cargo test -p mden-ui <filtre> -- --ignored`), sur un bureau Win32 séparé sous Windows (`powershell -File scripts/headless.ps1 cargo test -p mden-ui <filtre> -- --ignored`). Y lancer aussi l’application pour les vérifications visuelles.
-- Dans ces tests, comparer les positions avec une tolérance d’un pixel : une échelle d’affichage fractionnaire arrondit la mise en page aux pixels physiques.
-- Dans ces tests, attendre ou dessiner un frame entre deux événements synthétiques qui dépendent de l’affichage : un frame peut être dessiné ou non entre eux selon le compositeur.
+- Run `cargo fmt --all` before each commit.
+- For Rust changes, run `cargo fmt --all -- --check`, `cargo check --workspace`, `cargo test --workspace`, and `cargo clippy --workspace -- -D warnings`.
+- After changes that may affect performance (startup, parsing, rendering, dependencies), run `powershell -File scripts/perf.ps1` and fix or justify any regressions. Record a new baseline with `-Update` only after an improvement or a justified regression. Commit it with the change.
+- Oxyde builds a copy of `crates/mden-syntax`. After a commit that changes this crate, run `pwsh -File scripts/sync-mden-syntax.ps1` in the neighboring Oxyde repository (`../Oxyde FM`), run its syntax highlighting tests (`cargo test --offline --bin oxyde syntax`), and commit the copy there.
+- During development, run `cargo check` followed by filtered tests for the affected crate only (`cargo test -p <crate> <filter>`). Run `cargo test --workspace` just once before the final commit.
+- For GPUI interactions, run the relevant tests with `--ignored` outside the user's desktop session. Use headless Mutter on Linux (`scripts/headless.sh cargo test -p mden-ui <filter> -- --ignored`) or a separate Win32 desktop on Windows (`powershell -File scripts/headless.ps1 cargo test -p mden-ui <filter> -- --ignored`). Launch the application there for visual checks too.
+- In these tests, allow a one-pixel tolerance when comparing positions because fractional display scaling rounds layout coordinates to physical pixels.
+- Wait for or draw a frame between synthetic events that depend on the displayed state. Whether a frame is drawn between events depends on the compositor.

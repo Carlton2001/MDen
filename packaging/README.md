@@ -3,6 +3,36 @@
 Standard packages and `cargo run` include the PDF preview and exporter.
 Use `cargo build -p mden-app --no-default-features` for the smaller HTML-only variant.
 
+## Third-party licenses
+
+Both packaging commands run the same generator and stop if generation fails.
+Install Python 3.9 or later and make `python` (Windows) or `python3` (Linux)
+available on PATH. Install cargo-about once with Cargo.
+
+```sh
+cargo install cargo-about --version 0.9.2 --locked --features cli
+```
+
+From the repository root, refresh the report after changing dependencies.
+Use `python3` on Linux.
+
+```sh
+python scripts/update-third-party-licenses.py
+python scripts/update-third-party-licenses.py --check
+```
+
+Commit the report and SHA-256 index in `licenses/dependencies/` together.
+The check runs without Cargo or network access and detects changes to the report,
+lockfile, workspace manifests, generator, template and license configuration.
+Use `--offline` to regenerate from cached sources during development. Release
+builds use online generation because crate archives can omit upstream notices.
+
+The report covers all targets and includes build and development dependencies.
+It supplements cargo-about with upstream NOTICE, NOTICES, COPYRIGHT and AUTHORS
+files. Review new license expressions in `about.toml` when generation fails.
+Font, icon, MiTeX and grammar notices ship separately. Update those files
+alongside the corresponding assets or grammar packs.
+
 ## Linux and Wayland
 
 From the repository root, build an archive for the host architecture.

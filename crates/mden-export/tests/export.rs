@@ -391,12 +391,14 @@ fn pdf_respects_intrinsic_and_html_image_widths_and_alignment() -> io::Result<()
     Ok(())
 }
 
+const ALERT_MARKDOWN: &str = "> [!NOTE]\n> A\n\n> [!TIP]\n> B\n\n> [!IMPORTANT]\n> C\n\n> [!WARNING]\n> D\n\n> [!CAUTION]\n> E";
+
 #[test]
-fn demo_alerts_have_distinct_colors_and_embedded_icons() -> io::Result<()> {
+fn html_alerts_have_distinct_colors_and_embedded_icons() -> io::Result<()> {
     use mden_export::presentation::ALERTS;
     let temp = tempfile::tempdir()?;
     let output = temp.path().join("demo.html");
-    let document = Document::new(include_str!("../../../DEMO_MARKDOWN.md"), None);
+    let document = Document::new(ALERT_MARKDOWN, None);
     Format::Html.write(&document, &output)?;
     let html = fs::read_to_string(output)?;
     assert_eq!(
@@ -423,8 +425,7 @@ fn demo_alerts_have_distinct_colors_and_embedded_icons() -> io::Result<()> {
 #[cfg(feature = "pdf-export")]
 #[test]
 fn pdf_alerts_use_the_shared_palette() -> io::Result<()> {
-    let source = "> [!NOTE]\n> A\n\n> [!TIP]\n> B\n\n> [!IMPORTANT]\n> C\n\n> [!WARNING]\n> D\n\n> [!CAUTION]\n> E";
-    let pdf = mden_export::Pdf::compile(&Document::new(source, None))?;
+    let pdf = mden_export::Pdf::compile(&Document::new(ALERT_MARKDOWN, None))?;
     let page = pdf.page(0).unwrap();
     for style in mden_export::presentation::ALERTS {
         for color in [style.accent, style.tint] {

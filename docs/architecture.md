@@ -8,7 +8,6 @@ MDen is a native Markdown reader and editor written in Rust with Zed's GPUI, for
 mden/
 ├── Cargo.toml            # Workspace manifest, shared dependencies, release profile
 ├── AGENTS.md             # Repository conventions and verification commands
-├── ROADMAP.md            # Planned work and known gaps
 ├── docs/                 # Behaviour reference (this folder)
 ├── locales/              # Fluent catalogs (fr.ftl, en.ftl)
 ├── packaging/            # Linux and Windows packaging metadata

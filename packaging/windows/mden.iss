@@ -2,6 +2,10 @@
   #error Provide MdenVersion with /DMdenVersion=<version>
 #endif
 
+#if Exec("python.exe", "scripts/update-third-party-licenses.py", SourcePath + "..\..", 1, SW_HIDE) != 0
+  #error Third-party license generation failed. Run python scripts/update-third-party-licenses.py for details.
+#endif
+
 [Setup]
 AppId=Mden.Markdown
 AppName=Mden
@@ -21,6 +25,7 @@ Compression=lzma2
 SolidCompression=yes
 
 [Files]
+Source: "..\..\licenses\dependencies\THIRD-PARTY-NOTICES.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\..\target\release\mden.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\assets\fonts\inter\OFL.txt"; DestDir: "{app}\licenses"; DestName: "Inter-OFL.txt"; Flags: ignoreversion
