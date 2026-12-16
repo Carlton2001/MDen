@@ -134,11 +134,14 @@ fn color(kind: u8, theme: Palette) -> u32 {
 }
 
 pub(crate) struct Analysis {
+    /// Whether the source colours are refreshed, which only the source views display.
+    source: bool,
     markdown: Option<String>,
     jobs: Vec<Job>,
 }
 
 pub(crate) struct Highlights {
+    source: bool,
     markdown: Option<Tokens>,
     blocks: Vec<(CodeId, Tokens)>,
 }
@@ -156,6 +159,7 @@ impl Analysis {
             fresh: true,
         });
         Highlights {
+            source: self.source,
             markdown,
             blocks: self.jobs.into_iter().map(Job::analyse).collect(),
         }
@@ -187,7 +191,9 @@ impl Job {
 impl Syntax {
     // The parser preserves block IDs across unrelated edits, including moves
     // caused by inserting text before a fence.
-    pub fn prepare(&mut self, document: &Document) -> Analysis {
+    /// Prepares the analysis of the code blocks and, with `source`, of the whole Markdown source.
+    /// The Reader only shows code blocks: the source analysis waits for a source view.
+    pub fn prepare(&mut self, document: &Document, source: bool) -> Analysis {
         let ast = document.ast();
         let mut jobs = Vec::new();
         let mut previous = std::mem::take(&mut self.blocks);
@@ -240,6 +246,13 @@ impl Syntax {
                 }
             }
         }
+        if !source {
+            return Analysis {
+                source,
+                markdown: None,
+                jobs,
+            };
+        }
         let markdown = (document.rope().len_bytes() <= engine::MAX_BYTES)
             .then(|| document.rope().to_string())
             .filter(|text| {
@@ -255,7 +268,11 @@ impl Syntax {
             self.fallback(ast);
         }
         self.project(ast);
-        Analysis { markdown, jobs }
+        Analysis {
+            source,
+            markdown,
+            jobs,
+        }
     }
 
     fn fallback(&mut self, ast: &DocumentAst) {
@@ -306,6 +323,9 @@ impl Syntax {
 
     pub fn finish(&mut self, ast: &DocumentAst, results: Highlights) {
         self.blocks.extend(results.blocks);
+        if !results.source {
+            return;
+        }
         self.markdown = results.markdown;
         self.source.clear();
         if let Some(markdown) = &self.markdown {
@@ -466,11 +486,27 @@ impl Syntax {
 mod tests {
     use super::*;
     #[test]
+    fn code_blocks_are_analysed_without_the_source() {
+        let doc = mden_core::Document::new("# Titre\n\n```rust\nfn run() {}\n```", None);
+        let mut syntax = Syntax::default();
+        let analysis = syntax.prepare(&doc, false);
+        assert!(analysis.markdown.is_none());
+        assert_eq!(analysis.jobs.len(), 1);
+        syntax.finish(doc.ast(), analysis.analyse());
+        assert!(syntax.markdown.is_none() && syntax.source.is_empty());
+        assert_eq!(syntax.blocks.len(), 1);
+
+        let analysis = syntax.prepare(&doc, true);
+        assert!(analysis.markdown.is_some());
+        syntax.finish(doc.ast(), analysis.analyse());
+        assert!(syntax.markdown.is_some() && !syntax.source.is_empty());
+    }
+    #[test]
     fn markdown_and_minimap_share_syntect_colors() {
         let text = "# Titre\n\n- Été **fort** et *italique* [lien](url) `code` <br>\n\n```rust\nfn run() {}\n```";
         let doc = mden_core::Document::new(text, None);
         let mut syntax = Syntax::default();
-        let jobs = syntax.prepare(&doc);
+        let jobs = syntax.prepare(&doc, true);
         syntax.finish(doc.ast(), jobs.analyse());
         let themes = crate::Themes::load().unwrap();
         for theme in [themes.dark, themes.light] {
@@ -509,10 +545,10 @@ mod tests {
     fn markdown_keeps_unedited_colors_until_reanalysis() {
         let mut doc = Document::new("été [lien](url)", None);
         let mut syntax = Syntax::default();
-        let initial = syntax.prepare(&doc);
+        let initial = syntax.prepare(&doc, true);
         syntax.finish(doc.ast(), initial.analyse());
         doc.apply_edit(0..0, "新 ").unwrap();
-        let pending = syntax.prepare(&doc);
+        let pending = syntax.prepare(&doc, true);
         let theme = crate::Themes::load().unwrap().dark;
         let url = "新 été [lien](".len();
         assert_eq!(
@@ -531,7 +567,7 @@ mod tests {
         let text = "*Aire* $a_1 * b_2$ et\n\n$$x_{i}$$\n";
         let doc = Document::new(text, None);
         let mut syntax = Syntax::default();
-        let jobs = syntax.prepare(&doc);
+        let jobs = syntax.prepare(&doc, true);
         syntax.finish(doc.ast(), jobs.analyse());
         let spans: Vec<_> = syntax
             .source
@@ -553,7 +589,7 @@ mod tests {
         let text = format!("**fort**\n\n{}", "x".repeat(engine::MAX_LINE_BYTES + 1));
         let doc = Document::new(&text, None);
         let mut syntax = Syntax::default();
-        assert!(syntax.prepare(&doc).is_empty());
+        assert!(syntax.prepare(&doc, true).is_empty());
         assert!(
             syntax
                 .source
@@ -567,7 +603,7 @@ mod tests {
         let text = "> [!TIP]\n> ```sql\n> SELECT 1;\n> ```\n>\n> ```rust\n> fn run() {}\n> ```";
         let doc = mden_core::Document::new(text, None);
         let mut syntax = Syntax::default();
-        let jobs = syntax.prepare(&doc);
+        let jobs = syntax.prepare(&doc, true);
         assert_eq!(jobs.jobs.len(), 2);
         syntax.finish(doc.ast(), jobs.analyse());
         for word in ["SELECT", "fn"] {
@@ -579,7 +615,7 @@ mod tests {
             );
         }
         assert_eq!(syntax.blocks.len(), 2);
-        assert!(syntax.prepare(&doc).jobs.is_empty());
+        assert!(syntax.prepare(&doc, true).jobs.is_empty());
     }
 
     #[test]
@@ -587,7 +623,7 @@ mod tests {
         let text = "Résumé **fort** et *italique* [ici](url) `valeur`\r\n\r\n  ```sql extra\r\n  SELECT 'é';\r\n  ```\r\n";
         let mut doc = mden_core::Document::new(text, None);
         let mut syntax = Syntax::default();
-        let jobs = syntax.prepare(&doc);
+        let jobs = syntax.prepare(&doc, true);
         assert_eq!(jobs.jobs.len(), 1);
         syntax.finish(doc.ast(), jobs.analyse());
         for (word, kind) in [("fort", 9), ("italique", 10), ("ici", 4), ("valeur", 2)] {
@@ -613,7 +649,7 @@ mod tests {
                 .any(|t| &text[t.range.clone()] == "SELECT")
         );
         doc.apply_edit(0..0, "新 ").unwrap();
-        assert!(syntax.prepare(&doc).jobs.is_empty());
+        assert!(syntax.prepare(&doc, true).jobs.is_empty());
         let edited = doc.rope().to_string();
         assert!(
             syntax
@@ -623,7 +659,7 @@ mod tests {
         );
         let end = edited.find("'é';").unwrap() + "'é';".len();
         doc.apply_edit(end..end, " 1").unwrap();
-        let jobs = syntax.prepare(&doc);
+        let jobs = syntax.prepare(&doc, true);
         assert_eq!(jobs.jobs.len(), 1);
         let edited = doc.rope().to_string();
         let shown = |syntax: &Syntax, word: &str| {

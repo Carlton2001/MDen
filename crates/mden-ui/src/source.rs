@@ -60,6 +60,8 @@ pub(crate) struct SourceEditor {
     document: Document,
     pub(crate) syntax: Syntax,
     syntax_revision: Option<u64>,
+    /// Whether the analysis of `syntax_revision` covers the whole source, not only code blocks.
+    syntax_source: bool,
     syntax_task: Option<gpui::Task<()>>,
     theme: Palette,
     focus: FocusHandle,
@@ -128,6 +130,7 @@ impl SourceEditor {
             document,
             syntax: Syntax::default(),
             syntax_revision: None,
+            syntax_source: false,
             syntax_task: None,
             theme,
             focus: cx.focus_handle(),
@@ -1019,14 +1022,16 @@ impl SourceEditor {
             .map(|index| line.offset + index)
     }
 
-    pub fn needs_syntax(&self) -> bool {
-        self.syntax_revision != Some(self.document.revision())
+    /// Whether the code blocks, and with `source` the whole source, need a new analysis.
+    pub fn needs_syntax(&self, source: bool) -> bool {
+        self.syntax_revision != Some(self.document.revision()) || source && !self.syntax_source
     }
-    pub fn prepare_syntax(&mut self, cx: &mut Context<Self>) {
+    pub fn prepare_syntax(&mut self, source: bool, cx: &mut Context<Self>) {
         let revision = self.document.revision();
         self.syntax_revision = Some(revision);
+        self.syntax_source = source;
         self.syntax_task = None;
-        let analysis = self.syntax.prepare(&self.document);
+        let analysis = self.syntax.prepare(&self.document, source);
         if analysis.is_empty() {
             return;
         }
@@ -1067,7 +1072,7 @@ impl SourceEditor {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(offset) = offset.filter(|_| !self.needs_syntax()) {
+        let runs = if let Some(offset) = offset.filter(|_| !self.needs_syntax(true)) {
             self.syntax.runs(offset, value, run, self.theme)
         } else {
             vec![run]
@@ -1124,7 +1129,7 @@ impl SourceEditor {
         let columns = self.wraps.columns().clamp(1, 256);
         let column =
             (bounds.size.width / (columns + 6) as f32).min(rems(0.07).to_pixels(window.rem_size()));
-        let highlighted = !self.needs_syntax();
+        let highlighted = !self.needs_syntax(true);
         for index in 0..samples {
             let row = index * rows / samples;
             let line = self.wraps.line_for_row(row);

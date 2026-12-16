@@ -1551,10 +1551,11 @@ impl Render for Workspace {
         let theme = self.palette();
         let i18n = I18n::get(cx);
         let welcome = self.showing_welcome();
-        if !welcome && self.active().editor.read(cx).needs_syntax() {
+        let source = self.mode != Mode::Reader;
+        if !welcome && self.active().editor.read(cx).needs_syntax(source) {
             self.active()
                 .editor
-                .update(cx, |editor, cx| editor.prepare_syntax(cx));
+                .update(cx, |editor, cx| editor.prepare_syntax(source, cx));
         }
         if !welcome && self.mode != Mode::Reader && self.active().editor.read(cx).needs_spelling() {
             self.active()
