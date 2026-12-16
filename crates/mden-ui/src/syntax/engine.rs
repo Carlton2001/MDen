@@ -4,7 +4,7 @@ use ropey::Rope;
 use std::{
     borrow::Cow,
     ops::Range,
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 use syntect::{
@@ -17,128 +17,276 @@ use syntect::{
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const MAX_LINE_BYTES: usize = 16 * 1024;
 const MAX_SPANS: usize = 1_000_000;
+/// The path that selects the Markdown grammar.
+const MARKDOWN: &str = "document.md";
 /// Lines between two saved states of the Markdown analysis.
 const CHECKPOINT_LINES: usize = 32;
 /// Lines that an edit colours again at most, about 2 ms, before a full analysis takes over.
 const MAX_EDITED_LINES: usize = 160;
-/// Suffixes and Markdown fence names read with another grammar.
+/// Suffixes and code block languages read with another grammar, found by
+/// extension or name.
 const ALIASES: &[(&str, &str)] = &[
     ("xaml", "xml"),
     ("csproj", "xml"),
     ("vcxproj", "xml"),
-    ("jsx", "js"),
-    ("javascript", "js"),
-    ("powershell", "ps1"),
+    // Code block languages that no grammar lists.
+    ("batch", "bat"),
+    ("csharp", "cs"),
+    ("docker", "dockerfile"),
+    ("golang", "go"),
+    ("jsonc", "json"),
+    ("objc", "objective-c"),
     ("pwsh", "ps1"),
-    ("c++", "cpp"),
-    ("c#", "cs"),
     ("shell", "sh"),
-    ("rs", "rust"),
 ];
 /// Syntect reads these as Ruby Haml and Bash; bat has their own grammars.
 const BAT_FIRST: &[&str] = &["sass", "fish"];
-/// Each regex compiles on its first use, up to tens of MiB for a rich grammar.
-/// They stay compiled between files, then are freed once unused this long.
+/// Each regex compiles on its first use, a few MiB for a rich grammar. A
+/// grammar stays compiled between files, then is freed once unused this long.
 const IDLE_RELEASE: Duration = Duration::from_secs(30);
 
-fn canonical(language: &str) -> String {
-    let key = language.trim_start_matches('.').to_ascii_lowercase();
-    ALIASES
-        .iter()
-        .find(|(from, _)| *from == key)
-        .map_or(key, |(_, to)| to.to_string())
+/// The grammar packs, searched in order and never merged: linking them into one
+/// set would load every grammar at once, while a pack loads a grammar on first use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pack {
+    /// Syntect's own, searched first so that its grammars keep their colors where
+    /// bat's pack has one too.
+    Syntect,
+    /// bat's, for the languages Syntect lacks.
+    Bat,
 }
 
-// A linked set owns its lazily compiled regexes. Isolate each language so
-// activity in one grammar cannot keep another grammar alive.
+const PACKS: [Pack; 2] = [Pack::Syntect, Pack::Bat];
+
+impl Pack {
+    fn load(self) -> SyntaxSet {
+        match self {
+            Self::Syntect => SyntaxSet::load_defaults_newlines(),
+            Self::Bat => two_face::syntax::extra_newlines(),
+        }
+    }
+}
+
+/// One copy of each pack, in `PACKS` order, to find grammars.
+type Packs = [Arc<SyntaxSet>; 2];
+
+fn load_packs() -> Packs {
+    PACKS.map(|pack| Arc::new(pack.load()))
+}
+
+/// The grammar `lookup` finds in `pack`, with its index.
+fn locate(
+    packs: &Packs,
+    pack: Pack,
+    lookup: impl Fn(&SyntaxSet) -> Option<&SyntaxReference>,
+) -> Option<(Pack, usize)> {
+    let set = &packs[pack as usize];
+    let syntax = lookup(set)?;
+    let index = set
+        .syntaxes()
+        .iter()
+        .position(|item| std::ptr::eq(item, syntax))?;
+    Some((pack, index))
+}
+
+/// The first pack where `lookup` finds a grammar, with that grammar's index.
+fn search(
+    packs: &Packs,
+    lookup: impl Fn(&SyntaxSet) -> Option<&SyntaxReference>,
+) -> Option<(Pack, usize)> {
+    PACKS
+        .into_iter()
+        .find_map(|pack| locate(packs, pack, &lookup))
+}
+
+fn find(packs: &Packs, path: &str, text: &str) -> Option<(Pack, usize)> {
+    let path = std::path::Path::new(path);
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    BAT_FIRST
+        .iter()
+        .any(|preferred| extension.eq_ignore_ascii_case(preferred))
+        .then(|| {
+            locate(packs, Pack::Bat, |set| {
+                set.find_syntax_by_extension(extension)
+            })
+        })
+        .flatten()
+        .or_else(|| search(packs, |set| set.find_syntax_by_extension(name)))
+        .or_else(|| {
+            ALIASES
+                .iter()
+                .find(|(from, _)| extension.eq_ignore_ascii_case(from))
+                .and_then(|(_, to)| search(packs, |set| set.find_syntax_by_token(to)))
+        })
+        .or_else(|| search(packs, |set| set.find_syntax_by_extension(extension)))
+        .or_else(|| search(packs, |set| set.find_syntax_by_token(extension)))
+        .or_else(|| {
+            text.lines()
+                .next()
+                .filter(|line| line.len() <= MAX_LINE_BYTES)
+                .and_then(|line| search(packs, |set| set.find_syntax_by_first_line(line)))
+        })
+}
+
+/// A grammar and the pack copy holding its compiled regexes.
 struct Grammar {
-    set: SyntaxSet,
+    set: Arc<SyntaxSet>,
     index: usize,
 }
 
 impl Grammar {
-    fn load(key: &str) -> Option<Self> {
-        let loaders: [fn() -> SyntaxSet; 2] = if BAT_FIRST.contains(&key) {
-            [
-                two_face::syntax::extra_newlines,
-                SyntaxSet::load_defaults_newlines,
-            ]
-        } else {
-            [
-                SyntaxSet::load_defaults_newlines,
-                two_face::syntax::extra_newlines,
-            ]
-        };
-        for load in loaders {
-            let set = load();
-            if let Some(syntax) = set.find_syntax_by_token(key) {
-                let index = set
-                    .syntaxes()
-                    .iter()
-                    .position(|item| std::ptr::eq(item, syntax))?;
-                return Some(Self { set, index });
-            }
-        }
-        None
-    }
-
     fn syntax(&self) -> &SyntaxReference {
         &self.set.syntaxes()[self.index]
     }
 }
 
 struct Entry {
-    key: String,
-    grammar: Option<Arc<Grammar>>,
+    pack: Pack,
+    grammar: Arc<Grammar>,
     used: Instant,
 }
 
-const CAPACITY: usize = 2;
-static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
-
-fn expire(entries: &mut Vec<Entry>, now: Instant) {
-    entries.retain(|entry| now.duration_since(entry.used) < IDLE_RELEASE);
+/// Each grammar compiles in a pack copy of its own, so that it is freed alone
+/// once unused, whatever the others do. The search packs serve the first
+/// grammar of each pack: a copy costs at most 1.5 ms and 1.2 MiB.
+struct Cache {
+    /// The search packs and when a grammar was last looked up.
+    packs: Option<(Packs, Instant)>,
+    grammars: Vec<Entry>,
 }
 
-fn grammar(language: &str) -> Option<Arc<Grammar>> {
-    let key = canonical(language);
-    let mut entries = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(index) = entries.iter().position(|entry| entry.key == key) {
-        let mut entry = entries.remove(index);
-        entry.used = Instant::now();
-        let grammar = entry.grammar.clone();
-        entries.push(entry);
-        return grammar;
+static CACHE: Mutex<Cache> = Mutex::new(Cache {
+    packs: None,
+    grammars: Vec::new(),
+});
+
+fn cache() -> MutexGuard<'static, Cache> {
+    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn grammar(path: &str, text: &str) -> Option<Arc<Grammar>> {
+    let mut cache = cache();
+    let now = Instant::now();
+    if cache.packs.is_none() && cache.grammars.is_empty() {
+        release_when_idle();
     }
-    if entries.len() == CAPACITY {
-        entries.remove(0);
+    let packs = match &mut cache.packs {
+        Some((packs, searched)) => {
+            *searched = now;
+            packs.clone()
+        }
+        None => cache.packs.insert((load_packs(), now)).0.clone(),
+    };
+    let (pack, index) = find(&packs, path, text)?;
+    // Colors nothing: no need to keep it.
+    if packs[pack as usize].syntaxes()[index].name == "Plain Text" {
+        return None;
     }
-    let grammar = Grammar::load(&key).map(Arc::new);
-    if entries.is_empty()
-        && std::thread::Builder::new()
-            .name("syntax-release".into())
-            .spawn(|| {
-                loop {
-                    let wait = {
-                        let mut entries = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-                        let now = Instant::now();
-                        expire(&mut entries, now);
-                        let Some(first) = entries.first() else { return };
-                        IDLE_RELEASE.saturating_sub(now.duration_since(first.used))
-                    };
-                    std::thread::sleep(wait);
-                }
-            })
-            .is_err()
-    {
-        return grammar;
-    }
-    entries.push(Entry {
-        key,
-        grammar: grammar.clone(),
-        used: Instant::now(),
+    let position = cache
+        .grammars
+        .iter()
+        .position(|entry| entry.pack == pack && entry.grammar.index == index);
+    let entry = match position {
+        Some(position) => &mut cache.grammars[position],
+        None => {
+            let search = &packs[pack as usize];
+            let set = if cache
+                .grammars
+                .iter()
+                .any(|entry| Arc::ptr_eq(&entry.grammar.set, search))
+            {
+                Arc::new(pack.load())
+            } else {
+                search.clone()
+            };
+            cache.grammars.push(Entry {
+                pack,
+                grammar: Arc::new(Grammar { set, index }),
+                used: now,
+            });
+            cache.grammars.last_mut().expect("grammar just added")
+        }
+    };
+    entry.used = now;
+    Some(entry.grammar.clone())
+}
+
+/// What `expire` took out of the cache, to drop once it is unlocked.
+struct Released {
+    grammars: Vec<Arc<Grammar>>,
+    packs: Option<Packs>,
+}
+
+/// Takes out the grammars that no analysis holds and none asked for during
+/// `IDLE_RELEASE`, then the search packs once unused as long, or at once if a
+/// released grammar compiled in them. Returns how long until the next check,
+/// or `None` once the cache is empty.
+fn expire(cache: &mut Cache, now: Instant) -> (Released, Option<Duration>) {
+    let idle = |used: Instant| now.saturating_duration_since(used) >= IDLE_RELEASE;
+    let mut grammars = Vec::new();
+    cache.grammars.retain(|entry| {
+        let unused = idle(entry.used) && Arc::strong_count(&entry.grammar) == 1;
+        if unused {
+            grammars.push(entry.grammar.clone());
+        }
+        !unused
     });
-    grammar
+    let packs = cache
+        .packs
+        .take_if(|(packs, searched)| {
+            idle(*searched)
+                || grammars
+                    .iter()
+                    .any(|grammar| packs.iter().any(|search| Arc::ptr_eq(search, &grammar.set)))
+        })
+        .map(|(packs, _)| packs);
+    let next = cache
+        .grammars
+        .iter()
+        .map(|entry| entry.used)
+        .chain(cache.packs.as_ref().map(|(_, searched)| *searched))
+        .min()
+        .map(|used| {
+            IDLE_RELEASE
+                .saturating_sub(now.saturating_duration_since(used))
+                .max(Duration::from_secs(1))
+        });
+    (Released { grammars, packs }, next)
+}
+
+/// Frees each grammar `IDLE_RELEASE` after its last use, while the cache holds
+/// any. The next analysis loads it again in a few milliseconds and compiles it
+/// anew. Should the thread not start, compiled grammars stay until exit.
+fn release_when_idle() {
+    let _watcher = std::thread::Builder::new()
+        .name("syntax-release".into())
+        .spawn(|| {
+            loop {
+                let (released, next) = expire(&mut cache(), Instant::now());
+                if !released.grammars.is_empty() || released.packs.is_some() {
+                    drop(released);
+                    return_freed_memory();
+                }
+                let Some(wait) = next else {
+                    return;
+                };
+                std::thread::sleep(wait);
+            }
+        });
+}
+
+/// Hands freed heap pages back to the system: glibc keeps them mapped until
+/// asked, other allocators need no call.
+fn return_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only releases free pages and reads no caller memory.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -263,7 +411,7 @@ pub(super) fn analyse(language: &str, text: &str) -> Vec<Span> {
     if text.len() > MAX_BYTES {
         return spans;
     }
-    let Some(grammar) = grammar(language) else {
+    let Some(grammar) = grammar(&format!("block.{language}"), text) else {
         return spans;
     };
     let mut session = Session::start(grammar);
@@ -305,7 +453,7 @@ impl Markdown {
         if text.len_bytes() > MAX_BYTES {
             return None;
         }
-        let mut session = Session::start(grammar("md")?);
+        let mut session = Session::start(grammar(MARKDOWN, "")?);
         let mut markdown = Self {
             spans: Vec::new(),
             checkpoints: vec![session.checkpoint(0)],
@@ -345,7 +493,7 @@ impl Markdown {
             return (0..0, false);
         };
         let begin = restart.byte;
-        let Some(grammar) = grammar("md") else {
+        let Some(grammar) = grammar(MARKDOWN, "") else {
             return (begin..begin, false);
         };
         let mut session = Session::resume(grammar, restart);
@@ -423,46 +571,69 @@ impl Markdown {
 mod tests {
     use super::*;
 
+    fn grammar_name(language: &str) -> Option<String> {
+        grammar(&format!("block.{language}"), "").map(|grammar| grammar.syntax().name.clone())
+    }
+
     #[test]
-    fn supported_languages_and_lightweight_aliases() {
-        for language in [
-            "rust",
-            "python",
-            "javascript",
-            "typescript",
-            "tsx",
-            "bash",
-            "json",
-            "toml",
-            "yaml",
-            "c",
-            "cpp",
-            "sql",
-            "html",
-            "css",
-            "ps1",
-            "go",
-            "cs",
-            "java",
-            "lua",
-            "ruby",
-            "fish",
-        ] {
-            assert!(grammar(language).is_some(), "{language}");
+    fn each_pack_resolves_its_links() {
+        for pack in PACKS {
+            assert!(pack.load().find_unlinked_contexts().is_empty(), "{pack:?}");
         }
-        assert_eq!(canonical("JSX"), "js");
+        let packs = load_packs();
+        assert_eq!(find(&packs, "block.rust", "").unwrap().0, Pack::Syntect);
+        assert_eq!(find(&packs, "block.toml", "").unwrap().0, Pack::Bat);
+    }
+
+    #[test]
+    fn code_block_languages_resolve_through_names_and_aliases() {
         for (language, name) in [
+            ("rust", "Rust"),
+            ("rs", "Rust"),
+            ("python", "Python"),
+            ("javascript", "JavaScript"),
+            ("jsx", "JavaScript (Babel)"),
             ("TS", "TypeScript"),
             ("mts", "TypeScript"),
             ("cts", "TypeScript"),
             ("typescript", "TypeScript"),
             ("TSX", "TypeScriptReact"),
             ("TypeScriptReact", "TypeScriptReact"),
+            ("bash", "Bourne Again Shell (bash)"),
+            ("shell", "Bourne Again Shell (bash)"),
+            ("json", "JSON"),
+            ("jsonc", "JSON"),
+            ("toml", "TOML"),
+            ("yaml", "YAML"),
+            ("c", "C"),
+            ("cpp", "C++"),
+            ("c++", "C++"),
+            ("cs", "C#"),
+            ("c#", "C#"),
+            ("csharp", "C#"),
+            ("sql", "SQL"),
+            ("html", "HTML"),
+            ("css", "CSS"),
+            ("sass", "Sass"),
+            ("fish", "Fish"),
+            ("ps1", "PowerShell"),
             ("powershell", "PowerShell"),
             ("pwsh", "PowerShell"),
+            ("go", "Go"),
+            ("golang", "Go"),
+            ("java", "Java"),
+            ("lua", "Lua"),
+            ("ruby", "Ruby"),
+            ("docker", "Dockerfile"),
+            ("objc", "Objective-C"),
+            ("batch", "Batch File"),
+            ("xaml", "XML"),
         ] {
-            assert_eq!(grammar(language).unwrap().syntax().name, name, "{language}");
+            assert_eq!(grammar_name(language).as_deref(), Some(name), "{language}");
         }
+        // Plain text colors nothing, so no grammar is kept for it.
+        assert!(grammar_name("txt").is_none());
+        assert!(grammar_name("mden-unknown").is_none());
         let source = "interface User { id: number } // note";
         let kinds: Vec<_> = analyse("ts", source)
             .into_iter()
@@ -471,28 +642,72 @@ mod tests {
         for expected in [("interface", 4), ("User", 5), ("//", 1)] {
             assert!(kinds.contains(&expected), "{expected:?} in {kinds:?}");
         }
-        assert!(grammar("mden-unknown").is_none());
+    }
+
+    fn entry(grammar: &Arc<Grammar>, used: Instant) -> Entry {
+        Entry {
+            pack: Pack::Syntect,
+            grammar: grammar.clone(),
+            used,
+        }
     }
 
     #[test]
-    fn idle_grammars_expire_independently() {
+    fn idle_grammars_are_released_one_by_one() {
         let start = Instant::now();
-        let mut entries = vec![
-            Entry {
-                key: "js".into(),
-                grammar: None,
-                used: start,
-            },
-            Entry {
-                key: "rust".into(),
-                grammar: None,
-                used: start + Duration::from_secs(8),
-            },
-        ];
-        expire(&mut entries, start + IDLE_RELEASE);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].key, "rust");
-        expire(&mut entries, start + IDLE_RELEASE + Duration::from_secs(8));
-        assert!(entries.is_empty());
+        let search = Arc::new(SyntaxSet::new());
+        let packs: Packs = [search.clone(), Arc::new(SyntaxSet::new())];
+        let own = |index| {
+            Arc::new(Grammar {
+                set: Arc::new(SyntaxSet::new()),
+                index,
+            })
+        };
+        let (first, second) = (own(0), own(1));
+        let mut cache = Cache {
+            packs: Some((packs, start + Duration::from_secs(8))),
+            grammars: vec![
+                entry(&first, start),
+                entry(&second, start + Duration::from_secs(8)),
+            ],
+        };
+        drop((first, second));
+        let (released, next) = expire(&mut cache, start + IDLE_RELEASE);
+        assert_eq!(
+            (released.grammars.len(), released.packs.is_some()),
+            (1, false)
+        );
+        assert_eq!(cache.grammars[0].grammar.index, 1);
+        assert_eq!(next, Some(Duration::from_secs(8)));
+        // A grammar an analysis still holds stays, however long unused; the idle
+        // search packs go.
+        let held = cache.grammars[0].grammar.clone();
+        let late = start + IDLE_RELEASE + Duration::from_secs(8);
+        let (released, _) = expire(&mut cache, late);
+        assert_eq!(
+            (released.grammars.len(), released.packs.is_some()),
+            (0, true)
+        );
+        drop(held);
+        let (released, next) = expire(&mut cache, late);
+        assert_eq!(released.grammars.len(), 1);
+        assert_eq!(next, None);
+
+        // A released grammar that compiled in a search pack takes the packs along.
+        let shared = Arc::new(Grammar {
+            set: search.clone(),
+            index: 0,
+        });
+        let mut cache = Cache {
+            packs: Some(([search, Arc::new(SyntaxSet::new())], late)),
+            grammars: vec![entry(&shared, start)],
+        };
+        drop(shared);
+        let (released, next) = expire(&mut cache, late);
+        assert_eq!(
+            (released.grammars.len(), released.packs.is_some()),
+            (1, true)
+        );
+        assert_eq!(next, None);
     }
 }

@@ -3816,6 +3816,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "libc",
  "libloading",
  "mden-core",
  "mden-export",
