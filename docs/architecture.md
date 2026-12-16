@@ -58,6 +58,8 @@ Add a crate when a responsibility is self-contained and shared by several crates
 
 Validate a GPUI update on Windows 11 and native Wayland before moving the pinned revision. `mden-app` boots through `gpui_platform::application()`.
 
+Oniguruma, a C library compiled and linked statically by `onig_sys`, has been archived upstream since April 2025 and receives no more fixes. MDen only runs the bundled grammars' regular expressions with it, on the document text. Compared with `fancy-regex`, it uses 7 to 15 times less memory per language and colours a language's first block about 10 times faster. If a vulnerability affects this use, switch back to `fancy-regex` by replacing the `regex-onig` feature of `syntect` with `regex-fancy` and the `syntect-onig` feature of `two-face` with `syntect-fancy` in `crates/mden-ui/Cargo.toml`: both engines produce the same colours for the bundled grammars. Tree-sitter was measured as an alternative: it uses about as much memory and time, but adds about 0.8 MB to the binary per language.
+
 ## Core model (`mden-core`)
 
 `mden-core` has no dependency on GPUI or windowing APIs, so parsing, editing and undo are tested headlessly with `cargo test -p mden-core`.
