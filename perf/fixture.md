@@ -1,8 +1,8 @@
 ## Measurement section
 
-MDen renders this section many times to build the performance fixtures. The paragraph mixes **strong text**, *emphasis*, `inline code`, ~~strikethrough~~ and [a reference link][docs], so that the reader lays out several styles on each line. A second sentence makes the paragraph wrap at the default window width.
+MDen renders this section many times to build the performance fixtures. The paragraph mixes **strong text**, *emphasis*, `inline code`, ~~strikethrough~~ and [a reference link][docs-{n}], so that the reader lays out several styles on each line. A second sentence makes the paragraph wrap at the default window width.
 
-> A block quote with a [direct link](https://example.com) and a footnote reference.[^note]
+> A block quote with a [direct link](https://example.com) and a footnote reference.[^note-{n}]
 
 - [x] A completed task
 - [ ] A pending task with `code`
@@ -36,6 +36,6 @@ def greet(name: str) -> str:
 
 ---
 
-[docs]: https://example.com/docs
-[^note]: A footnote in each section.
+[docs-{n}]: https://example.com/docs
+[^note-{n}]: A footnote in each section.
 

@@ -1,14 +1,14 @@
 # MDen performance baseline, recorded by scripts/perf.ps1 -Update on the development machine.
-binary_light_mb = 29.2
-binary_mb = 56.8
-parse_edit_ms = 1.007
-startup_5000_ms = 94.2
-memory_5000_mb = 133.2
-startup_50000_ms = 117.6
-memory_50000_mb = 182.4
-typing_5000_ms = 2.96
-typing_5000_p95_ms = 4.34
-typing_50000_ms = 34.54
-typing_50000_p95_ms = 51.64
-scroll_50000_ms = 0.69
-scroll_50000_p95_ms = 1.25
+binary_light_mb = 29.3
+binary_mb = 57.0
+parse_edit_ms = 1.058
+startup_5000_ms = 92.9
+memory_5000_mb = 133.4
+typing_5000_ms = 3.11
+typing_5000_p95_ms = 4.66
+startup_50000_ms = 118.2
+memory_50000_mb = 183.8
+typing_50000_ms = 7.70
+typing_50000_p95_ms = 11.36
+scroll_50000_ms = 0.74
+scroll_50000_p95_ms = 1.55

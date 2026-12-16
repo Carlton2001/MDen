@@ -38,7 +38,7 @@ impl InlineStyle {
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InlineHtml {
     Break,
     Rule,

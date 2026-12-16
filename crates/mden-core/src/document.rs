@@ -327,7 +327,7 @@ impl Document {
             new_end,
             old: byte_range,
         };
-        self.ast.reparse(&self.rope.to_string(), &edit);
+        self.ast.reparse(&self.rope, &edit);
     }
 }
 

@@ -3,41 +3,66 @@
 mod engine;
 
 use crate::theme::Palette;
-use engine::Span;
+use engine::{Markdown, Span};
 use gpui::{HighlightStyle, TextRun, rgb};
-use mden_core::{BlockId, Document, DocumentAst, SpannedEvent};
+use mden_core::{BlockId, BlockKind, BlockNode, Document, SpannedEvent};
 use pulldown_cmark::{CodeBlockKind, Event, Tag};
-use std::{collections::HashMap, ops::Range};
+use ropey::Rope;
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 // An outer Markdown block can contain several fenced code blocks.
 type CodeId = (BlockId, usize);
 
-fn fences(ast: &DocumentAst) -> impl Iterator<Item = (CodeId, &[SpannedEvent])> {
-    ast.blocks.iter().flat_map(|block| {
-        block
-            .events
-            .iter()
-            .enumerate()
-            .filter_map(move |(index, span)| {
-                if !matches!(
-                    span.event,
-                    Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
-                ) {
-                    return None;
-                }
-                let events = &block.events[index..];
-                let end = events.iter().position(|event| {
-                    matches!(event.event, Event::End(pulldown_cmark::TagEnd::CodeBlock))
-                })?;
-                Some(((block.id, index), &events[..=end]))
-            })
-    })
+fn fences(blocks: &[BlockNode]) -> impl Iterator<Item = (CodeId, &[SpannedEvent])> {
+    blocks
+        .iter()
+        .filter(|block| {
+            matches!(
+                block.kind,
+                BlockKind::CodeBlock
+                    | BlockKind::List
+                    | BlockKind::BlockQuote
+                    | BlockKind::Callout(_)
+                    | BlockKind::Footnote
+            )
+        })
+        .flat_map(|block| {
+            block
+                .events
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, span)| {
+                    if !matches!(
+                        span.event,
+                        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+                    ) {
+                        return None;
+                    }
+                    let events = &block.events[index..];
+                    let end = events.iter().position(|event| {
+                        matches!(event.event, Event::End(pulldown_cmark::TagEnd::CodeBlock))
+                    })?;
+                    Some(((block.id, index), &events[..=end]))
+                })
+        })
 }
 
 /// Source ranges of inline and display formulas, in order.
-fn formulas(ast: &DocumentAst) -> Vec<Range<usize>> {
-    ast.blocks
+fn formulas(blocks: &[BlockNode]) -> Vec<Range<usize>> {
+    blocks
         .iter()
+        .filter(|block| {
+            !matches!(
+                block.kind,
+                BlockKind::CodeBlock
+                    | BlockKind::ThematicBreak
+                    | BlockKind::PageBreak
+                    | BlockKind::HtmlBlock
+            )
+        })
         .flat_map(|block| &block.events)
         .filter(|span| matches!(span.event, Event::InlineMath(_) | Event::DisplayMath(_)))
         .map(|span| span.byte_range.clone())
@@ -72,10 +97,112 @@ fn outside(spans: Vec<Span>, ranges: &[Range<usize>]) -> Vec<Span> {
     parts
 }
 
+/// Colours from the document parser: they cover documents beyond syntect's limits and show
+/// until its analysis arrives.
+fn fallback(blocks: &[BlockNode]) -> Vec<Span> {
+    let mut spans = Vec::new();
+    for block in blocks {
+        let mut style = Vec::new();
+        for span in &block.events {
+            let range = span.byte_range.clone();
+            let kind = match &span.event {
+                Event::Start(tag) => {
+                    let parent = style.last().copied().unwrap_or(0);
+                    let (kind, delimiter) = match tag {
+                        Tag::Link { .. } | Tag::Image { .. } => (4, 0),
+                        Tag::Heading { .. } => (8, 0),
+                        Tag::Strong => (9, 2),
+                        Tag::Emphasis => (10, 1),
+                        Tag::Strikethrough => (parent, 2),
+                        _ => (parent, 0),
+                    };
+                    if delimiter > 0 && range.len() >= 2 * delimiter {
+                        spans.push(Span {
+                            range: range.start..range.start + delimiter,
+                            kind: 1,
+                        });
+                        spans.push(Span {
+                            range: range.end - delimiter..range.end,
+                            kind: 1,
+                        });
+                    }
+                    style.push(kind);
+                    continue;
+                }
+                Event::End(_) => {
+                    style.pop();
+                    continue;
+                }
+                Event::Code(_) => 2,
+                Event::Html(_) | Event::InlineHtml(_) => 4,
+                Event::Text(_) => style.last().copied().unwrap_or(0),
+                _ => 0,
+            };
+            if kind != 0 && !range.is_empty() {
+                spans.push(Span { range, kind });
+            }
+        }
+    }
+    spans.sort_by_key(|s| s.range.start);
+    spans
+}
+
+/// `range` extended to whole lines of `text`.
+fn whole_lines(text: &Rope, range: Range<usize>) -> Range<usize> {
+    let start = text.line_to_byte(text.byte_to_line(range.start));
+    let last = text.byte_to_line(range.end);
+    let end = if text.line_to_byte(last) < range.end {
+        text.line_to_byte(last + 1)
+    } else {
+        range.end
+    };
+    start..end
+}
+
+fn union(a: Range<usize>, b: Range<usize>) -> Range<usize> {
+    a.start.min(b.start)..a.end.max(b.end)
+}
+
+/// The blocks that overlap `range`.
+fn overlapping(blocks: &[BlockNode], range: &Range<usize>) -> Range<usize> {
+    let first = blocks.partition_point(|block| block.byte_range.end <= range.start);
+    let last = blocks.partition_point(|block| block.byte_range.start < range.end);
+    first..last.max(first)
+}
+
+/// `region` grown to whole lines and to the whole blocks that it touches.
+fn settle(text: &Rope, blocks: &[BlockNode], mut region: Range<usize>) -> Range<usize> {
+    loop {
+        let touched = overlapping(blocks, &region);
+        let mut grown = region.clone();
+        if !touched.is_empty() {
+            grown = union(
+                grown,
+                blocks[touched.start].byte_range.start..blocks[touched.end - 1].byte_range.end,
+            );
+        }
+        let grown = whole_lines(text, grown);
+        if grown == region {
+            return region;
+        }
+        region = grown;
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Syntax {
+    /// The document revision that the colours follow.
+    revision: Option<u64>,
+    /// The blocks at that revision, which an edit compares with the new ones.
+    layout: Vec<(BlockId, Range<usize>)>,
+    /// Whether `source` holds the colours of the whole source, which only source views show.
+    source_ready: bool,
+    /// Colours of the source: Markdown, with code blocks and formulas over it.
     source: Vec<Span>,
-    markdown: Option<Tokens>,
+    /// Syntect's Markdown colours, or None for colours from the document parser.
+    markdown: Option<Markdown>,
+    /// Whether the Markdown colours need a full analysis.
+    stale_markdown: bool,
     blocks: HashMap<CodeId, Tokens>,
 }
 
@@ -83,6 +210,7 @@ pub(crate) struct Syntax {
 /// spans come from a previous version of the block, shifted around the edit.
 pub(crate) struct Tokens {
     start: usize,
+    language: String,
     content: String,
     spans: Vec<Span>,
     fresh: bool,
@@ -118,6 +246,15 @@ impl Tokens {
             })
             .collect()
     }
+
+    fn job(&self, id: CodeId) -> Job {
+        Job {
+            id,
+            start: self.start,
+            language: self.language.clone(),
+            content: self.content.clone(),
+        }
+    }
 }
 
 fn color(kind: u8, theme: Palette) -> u32 {
@@ -136,13 +273,14 @@ fn color(kind: u8, theme: Palette) -> u32 {
 pub(crate) struct Analysis {
     /// Whether the source colours are refreshed, which only the source views display.
     source: bool,
-    markdown: Option<String>,
+    markdown: Option<Rope>,
     jobs: Vec<Job>,
 }
 
 pub(crate) struct Highlights {
     source: bool,
-    markdown: Option<Tokens>,
+    /// The full Markdown analysis, if one was needed. None inside: beyond syntect's limits.
+    markdown: Option<Option<Markdown>>,
     blocks: Vec<(CodeId, Tokens)>,
 }
 
@@ -152,15 +290,9 @@ impl Analysis {
     }
 
     pub fn analyse(self) -> Highlights {
-        let markdown = self.markdown.map(|content| Tokens {
-            start: 0,
-            spans: engine::analyse("md", &content),
-            content,
-            fresh: true,
-        });
         Highlights {
             source: self.source,
-            markdown,
+            markdown: self.markdown.map(|text| Markdown::analyse(&text)),
             blocks: self.jobs.into_iter().map(Job::analyse).collect(),
         }
     }
@@ -180,6 +312,7 @@ impl Job {
             self.id,
             Tokens {
                 start: self.start,
+                language: self.language,
                 content: self.content,
                 spans,
                 fresh: true,
@@ -189,15 +322,134 @@ impl Job {
 }
 
 impl Syntax {
-    // The parser preserves block IDs across unrelated edits, including moves
-    // caused by inserting text before a fence.
     /// Prepares the analysis of the code blocks and, with `source`, of the whole Markdown source.
-    /// The Reader only shows code blocks: the source analysis waits for a source view.
+    /// The Reader only shows code blocks: the source analysis waits for a source view. After an
+    /// edit, only the blocks and lines around it are coloured again.
     pub fn prepare(&mut self, document: &Document, source: bool) -> Analysis {
-        let ast = document.ast();
-        let mut jobs = Vec::new();
+        let jobs = match self.follow(document, source) {
+            Some(jobs) => jobs,
+            None => self.rebuild(document, source),
+        };
+        self.revision = Some(document.revision());
+        self.layout.clear();
+        self.layout.extend(
+            document
+                .ast()
+                .blocks
+                .iter()
+                .map(|block| (block.id, block.byte_range.clone())),
+        );
+        Analysis {
+            source,
+            markdown: (source && self.stale_markdown).then(|| document.rope().clone()),
+            jobs,
+        }
+    }
+
+    /// Follows the latest edit of the document: moves the colours after it and colours again
+    /// the blocks and lines around it. Returns the code blocks to analyse, or None when the
+    /// colours must be rebuilt.
+    fn follow(&mut self, document: &Document, source: bool) -> Option<Vec<Job>> {
+        if source && !self.source_ready {
+            return None;
+        }
+        // The previous analysis, cancelled, left these blocks waiting.
+        let mut jobs: Vec<Job> = self
+            .blocks
+            .iter()
+            .filter(|(_, tokens)| !tokens.fresh)
+            .map(|(id, tokens)| tokens.job(*id))
+            .collect();
+        if self.revision == Some(document.revision()) {
+            return Some(jobs);
+        }
+        let change = document.last_change().filter(|change| {
+            Some(change.before) == self.revision && change.after == document.revision()
+        })?;
+        if !source {
+            self.drop_source();
+        }
+        let (text, blocks) = (document.rope(), &document.ast().blocks);
+        let delta = change.new_end as isize - change.old.end as isize;
+        let mut region = change.old.start..change.new_end;
+        if let Some(markdown) = self.markdown.as_mut().filter(|_| self.source_ready) {
+            let (coloured, converged) = markdown.edit(text, change.old.clone(), change.new_end);
+            region = union(region, coloured);
+            self.stale_markdown |= !converged;
+        }
+        // Blocks that changed, as well as the text between the unchanged ones around them, which
+        // removed blocks may have covered.
+        let old = &self.layout;
+        let same = |(id, _): &(BlockId, Range<usize>), block: &BlockNode| *id == block.id;
+        let prefix = old
+            .iter()
+            .zip(blocks)
+            .take_while(|(a, b)| same(a, b))
+            .count();
+        let suffix = old[prefix..]
+            .iter()
+            .rev()
+            .zip(blocks[prefix..].iter().rev())
+            .take_while(|(a, b)| same(a, b))
+            .count();
+        if prefix + suffix < old.len().max(blocks.len()) {
+            let start = prefix
+                .checked_sub(1)
+                .map_or(0, |index| blocks[index].byte_range.end);
+            let end = blocks
+                .len()
+                .checked_sub(suffix)
+                .filter(|_| suffix > 0)
+                .map_or(text.len_bytes(), |index| blocks[index].byte_range.start);
+            region = union(region, start..end.max(start));
+        }
+        let region = settle(text, blocks, region);
+        let touched = &blocks[overlapping(blocks, &region)];
+
+        // Code blocks move with their text. Those of the region whose block changed are stale.
+        for tokens in self.blocks.values_mut() {
+            if tokens.start >= change.old.end {
+                tokens.start = tokens.start.wrapping_add_signed(delta);
+            }
+        }
+        let current: HashSet<CodeId> = fences(touched).map(|(id, _)| id).collect();
+        let mut stale: HashMap<usize, Tokens> = self
+            .blocks
+            .extract_if(|id, tokens| region.contains(&tokens.start) && !current.contains(id))
+            .map(|(_, tokens)| (tokens.start, tokens))
+            .collect();
+        for (id, events) in fences(touched) {
+            if !self.blocks.contains_key(&id) {
+                self.track(id, events, &mut stale, &mut jobs);
+            }
+        }
+
+        if self.source_ready {
+            let old_end = region.end.wrapping_add_signed(-delta);
+            let first = self
+                .source
+                .partition_point(|span| span.range.end <= region.start);
+            let last = self
+                .source
+                .partition_point(|span| span.range.start < old_end);
+            let mut moved = self.source.split_off(last);
+            for span in &mut moved {
+                span.range.start = span.range.start.wrapping_add_signed(delta);
+                span.range.end = span.range.end.wrapping_add_signed(delta);
+            }
+            self.source.truncate(first);
+            let mut spans = self.region_spans(touched, region);
+            self.source.append(&mut spans);
+            self.source.append(&mut moved);
+        }
+        Some(jobs)
+    }
+
+    /// Rebuilds all colours, keeping the analysed code blocks that did not change.
+    fn rebuild(&mut self, document: &Document, source: bool) -> Vec<Job> {
+        let (text, blocks) = (document.rope(), &document.ast().blocks);
         let mut previous = std::mem::take(&mut self.blocks);
-        for (id, events) in fences(ast) {
+        for (id, events) in fences(blocks) {
             if let Some(mut tokens) = previous.remove(&id) {
                 tokens.start = events[0].byte_range.start;
                 if tokens.fresh {
@@ -212,138 +464,100 @@ impl Syntax {
             .into_values()
             .map(|tokens| (tokens.start, tokens))
             .collect();
-        for (id, events) in fences(ast) {
-            if !self.blocks.contains_key(&id)
-                && events[0].byte_range.len() <= engine::MAX_BYTES
-                && let Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))) =
-                    events.first().map(|s| &s.event)
-                && let Some(language) = info.split_whitespace().next()
-            {
-                let mut content = String::new();
-                for span in events {
-                    if let Event::Text(value) = &span.event {
-                        content.push_str(value);
-                    }
-                }
-                if let Some(old) = stale.remove(&events[0].byte_range.start) {
-                    self.blocks.insert(
-                        id,
-                        Tokens {
-                            start: events[0].byte_range.start,
-                            spans: old.shifted(&content),
-                            content: content.clone(),
-                            fresh: false,
-                        },
-                    );
-                }
-                if !content.is_empty() {
-                    jobs.push(Job {
-                        id,
-                        start: events[0].byte_range.start,
-                        language: language.to_owned(),
-                        content,
-                    });
-                }
+        let mut jobs = Vec::new();
+        for (id, events) in fences(blocks) {
+            if !self.blocks.contains_key(&id) {
+                self.track(id, events, &mut stale, &mut jobs);
             }
         }
         if !source {
-            return Analysis {
-                source,
-                markdown: None,
-                jobs,
-            };
+            self.drop_source();
+            return jobs;
         }
-        let markdown = (document.rope().len_bytes() <= engine::MAX_BYTES)
-            .then(|| document.rope().to_string())
-            .filter(|text| {
-                !text.is_empty()
-                    && !syntect::util::LinesWithEndings::from(text)
-                        .any(|line| line.len() > engine::MAX_LINE_BYTES)
-            });
-        self.source.clear();
-        if let (Some(previous), Some(text)) = (&self.markdown, &markdown) {
-            self.source = previous.shifted(text);
-        } else {
-            // Provide immediate colours on open and cover documents beyond syntect's limits.
-            self.fallback(ast);
-        }
-        self.project(ast);
-        Analysis {
-            source,
-            markdown,
-            jobs,
-        }
+        self.source_ready = true;
+        self.markdown = None;
+        self.stale_markdown = text.len_bytes() > 0
+            && text.len_bytes() <= engine::MAX_BYTES
+            && text
+                .lines()
+                .all(|line| line.len_bytes() <= engine::MAX_LINE_BYTES);
+        self.source = self.region_spans(blocks, 0..usize::MAX);
+        jobs
     }
 
-    fn fallback(&mut self, ast: &DocumentAst) {
-        for block in &ast.blocks {
-            let mut style = Vec::new();
-            for span in &block.events {
-                let range = span.byte_range.clone();
-                let kind = match &span.event {
-                    Event::Start(tag) => {
-                        let parent = style.last().copied().unwrap_or(0);
-                        let (kind, delimiter) = match tag {
-                            Tag::Link { .. } | Tag::Image { .. } => (4, 0),
-                            Tag::Heading { .. } => (8, 0),
-                            Tag::Strong => (9, 2),
-                            Tag::Emphasis => (10, 1),
-                            Tag::Strikethrough => (parent, 2),
-                            _ => (parent, 0),
-                        };
-                        if delimiter > 0 && range.len() >= 2 * delimiter {
-                            self.source.push(Span {
-                                range: range.start..range.start + delimiter,
-                                kind: 1,
-                            });
-                            self.source.push(Span {
-                                range: range.end - delimiter..range.end,
-                                kind: 1,
-                            });
-                        }
-                        style.push(kind);
-                        continue;
-                    }
-                    Event::End(_) => {
-                        style.pop();
-                        continue;
-                    }
-                    Event::Code(_) => 2,
-                    Event::Html(_) | Event::InlineHtml(_) => 4,
-                    Event::Text(_) => style.last().copied().unwrap_or(0),
-                    _ => 0,
-                };
-                if kind != 0 && !range.is_empty() {
-                    self.source.push(Span { range, kind });
-                }
-            }
-        }
-        self.source.sort_by_key(|s| s.range.start);
-    }
-
-    pub fn finish(&mut self, ast: &DocumentAst, results: Highlights) {
-        self.blocks.extend(results.blocks);
-        if !results.source {
+    /// Follows a code block that has no current tokens: shows its stale tokens, if any, until
+    /// its analysis arrives.
+    fn track(
+        &mut self,
+        id: CodeId,
+        events: &[SpannedEvent],
+        stale: &mut HashMap<usize, Tokens>,
+        jobs: &mut Vec<Job>,
+    ) {
+        let start = events[0].byte_range.start;
+        let Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))) =
+            events.first().map(|span| &span.event)
+        else {
+            return;
+        };
+        let Some(language) = info.split_whitespace().next() else {
+            return;
+        };
+        if events[0].byte_range.len() > engine::MAX_BYTES {
             return;
         }
-        self.markdown = results.markdown;
-        self.source.clear();
-        if let Some(markdown) = &self.markdown {
-            self.source.clone_from(&markdown.spans);
-        } else {
-            self.fallback(ast);
+        let mut content = String::new();
+        for span in events {
+            if let Event::Text(value) = &span.event {
+                content.push_str(value);
+            }
         }
-        self.project(ast);
+        let spans = stale
+            .remove(&start)
+            .map(|old| old.shifted(&content))
+            .unwrap_or_default();
+        let tokens = Tokens {
+            start,
+            language: language.to_owned(),
+            fresh: content.is_empty(),
+            content,
+            spans,
+        };
+        if !tokens.fresh {
+            jobs.push(tokens.job(id));
+        }
+        self.blocks.insert(id, tokens);
     }
 
-    fn project(&mut self, ast: &DocumentAst) {
+    fn drop_source(&mut self) {
+        self.source_ready = false;
+        self.source = Vec::new();
+        self.markdown = None;
+        self.stale_markdown = false;
+    }
+
+    /// The colours of `region`, whole lines that hold `blocks` and nothing of other blocks.
+    fn region_spans(&self, blocks: &[BlockNode], region: Range<usize>) -> Vec<Span> {
+        let mut spans = match &self.markdown {
+            Some(markdown) => {
+                let first = markdown
+                    .spans
+                    .partition_point(|span| span.range.end <= region.start);
+                markdown.spans[first..]
+                    .iter()
+                    .take_while(|span| span.range.start < region.end)
+                    .cloned()
+                    .collect()
+            }
+            None => fallback(blocks),
+        };
         // Embedded languages own their content, including fences nested in lists and quotes.
-        let mut content = fences(ast)
+        let mut content = fences(blocks)
             .flat_map(|(_, events)| events)
             .filter(|span| matches!(span.event, Event::Text(_)))
             .map(|span| &span.byte_range)
             .peekable();
-        self.source.retain(|span| {
+        spans.retain(|span| {
             while content
                 .next_if(|range| range.end <= span.range.start)
                 .is_some()
@@ -352,7 +566,7 @@ impl Syntax {
                 .peek()
                 .is_none_or(|range| range.start >= span.range.end)
         });
-        for (id, events) in fences(ast) {
+        for (id, events) in fences(blocks) {
             let Some(tokens) = self.blocks.get(&id).map(|tokens| &tokens.spans) else {
                 continue;
             };
@@ -373,7 +587,7 @@ impl Syntax {
                     let end = (source.start + token.range.end.min(local.end) - local.start)
                         .min(source.end);
                     if start < end {
-                        self.source.push(Span {
+                        spans.push(Span {
                             range: start..end,
                             kind: token.kind,
                         });
@@ -381,17 +595,52 @@ impl Syntax {
                 }
             }
         }
-        let formulas = formulas(ast);
+        let formulas = formulas(blocks);
         if !formulas.is_empty() {
             // Formulas own their content: Markdown marks such as `_` do not apply inside them.
-            let spans = std::mem::take(&mut self.source);
-            self.source = outside(spans, &formulas);
-            self.source
-                .extend(formulas.into_iter().map(|range| Span { range, kind: 3 }));
-            self.source.sort_by_key(|s| s.range.start);
-        } else if !self.blocks.is_empty() {
-            self.source.sort_by_key(|s| s.range.start);
+            spans = outside(spans, &formulas);
+            spans.extend(formulas.into_iter().map(|range| Span { range, kind: 3 }));
         }
+        spans.sort_by_key(|s| s.range.start);
+        spans
+    }
+
+    /// Replaces the colours of `region` without moving the others.
+    fn recolour(&mut self, blocks: &[BlockNode], region: Range<usize>) {
+        let first = self
+            .source
+            .partition_point(|span| span.range.end <= region.start);
+        let last = self
+            .source
+            .partition_point(|span| span.range.start < region.end);
+        let spans = self.region_spans(&blocks[overlapping(blocks, &region)], region);
+        self.source.splice(first..last, spans);
+    }
+
+    pub fn finish(&mut self, document: &Document, results: Highlights) {
+        let finished: Vec<usize> = results
+            .blocks
+            .iter()
+            .map(|(_, tokens)| tokens.start)
+            .collect();
+        self.blocks.extend(results.blocks);
+        if !results.source || !self.source_ready {
+            return;
+        }
+        let (text, blocks) = (document.rope(), &document.ast().blocks);
+        if let Some(markdown) = results.markdown {
+            self.markdown = markdown;
+            self.stale_markdown = false;
+        } else if finished.len() <= 16 {
+            for start in finished {
+                let block = &blocks[overlapping(blocks, &(start..start + 1))];
+                if let Some(block) = block.first() {
+                    self.recolour(blocks, settle(text, blocks, block.byte_range.clone()));
+                }
+            }
+            return;
+        }
+        self.source = self.region_spans(blocks, 0..usize::MAX);
     }
 
     pub fn highlight(
@@ -492,13 +741,13 @@ mod tests {
         let analysis = syntax.prepare(&doc, false);
         assert!(analysis.markdown.is_none());
         assert_eq!(analysis.jobs.len(), 1);
-        syntax.finish(doc.ast(), analysis.analyse());
+        syntax.finish(&doc, analysis.analyse());
         assert!(syntax.markdown.is_none() && syntax.source.is_empty());
         assert_eq!(syntax.blocks.len(), 1);
 
         let analysis = syntax.prepare(&doc, true);
         assert!(analysis.markdown.is_some());
-        syntax.finish(doc.ast(), analysis.analyse());
+        syntax.finish(&doc, analysis.analyse());
         assert!(syntax.markdown.is_some() && !syntax.source.is_empty());
     }
     #[test]
@@ -507,7 +756,7 @@ mod tests {
         let doc = mden_core::Document::new(text, None);
         let mut syntax = Syntax::default();
         let jobs = syntax.prepare(&doc, true);
-        syntax.finish(doc.ast(), jobs.analyse());
+        syntax.finish(&doc, jobs.analyse());
         let themes = crate::Themes::load().unwrap();
         for theme in [themes.dark, themes.light] {
             let mut paint = syntax.minimap_colors(0, theme.foreground, theme);
@@ -546,7 +795,7 @@ mod tests {
         let mut doc = Document::new("été [lien](url)", None);
         let mut syntax = Syntax::default();
         let initial = syntax.prepare(&doc, true);
-        syntax.finish(doc.ast(), initial.analyse());
+        syntax.finish(&doc, initial.analyse());
         doc.apply_edit(0..0, "新 ").unwrap();
         let pending = syntax.prepare(&doc, true);
         let theme = crate::Themes::load().unwrap().dark;
@@ -555,7 +804,7 @@ mod tests {
             syntax.minimap_colors(url, theme.foreground, theme)(url),
             theme.keyword
         );
-        syntax.finish(doc.ast(), pending.analyse());
+        syntax.finish(&doc, pending.analyse());
         assert_eq!(
             syntax.minimap_colors(url, theme.foreground, theme)(url),
             theme.keyword
@@ -568,7 +817,7 @@ mod tests {
         let doc = Document::new(text, None);
         let mut syntax = Syntax::default();
         let jobs = syntax.prepare(&doc, true);
-        syntax.finish(doc.ast(), jobs.analyse());
+        syntax.finish(&doc, jobs.analyse());
         let spans: Vec<_> = syntax
             .source
             .iter()
@@ -599,13 +848,115 @@ mod tests {
     }
 
     #[test]
+    fn edits_colour_the_same_as_a_full_analysis() {
+        const SNIPPETS: &[&str] = &[
+            "# Title\n\n",
+            "A paragraph with *emphasis*, **strong**, `code` and [a link](url).\n\n",
+            "- item with $x_1$\n- ```rust\n  fn run() {}\n  ```\n\n",
+            "```rust\nlet x = \"string\";\n// comment\n```\n\n",
+            "~~~sql\nSELECT 1;\n~~~\n\n",
+            "> quote\n> ```python\n> print(1)\n> ```\n\n",
+            "$$\nx^2 + y_1\n$$\n\n",
+            "<div>\nhtml\n</div>\n\n",
+            "| a | b |\n| - | - |\n| *1* | 2 |\n\n",
+            "Setext\n===\n\n",
+            "Text\r\nwith CRLF\r\n\r\n",
+        ];
+        const INSERTIONS: &[&str] = &[
+            "a",
+            " ",
+            "\n",
+            "\n\n",
+            "*",
+            "**",
+            "`",
+            "```",
+            "```rust\n",
+            "~~~",
+            "$",
+            "$$",
+            "#",
+            "- ",
+            "> ",
+            "[",
+            "](u)",
+            "<b>",
+            "é",
+            "\"",
+            "//",
+        ];
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut below = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        let (mut edits, mut converged) = (0, 0);
+        for _ in 0..12 {
+            let text: String = (0..12).map(|_| SNIPPETS[below(SNIPPETS.len())]).collect();
+            let mut doc = Document::new(&text, None);
+            let mut syntax = Syntax::default();
+            let analysis = syntax.prepare(&doc, true);
+            syntax.finish(&doc, analysis.analyse());
+            for _ in 0..40 {
+                let len = doc.rope().len_bytes();
+                let text = doc.rope().to_string();
+                let boundary = |mut byte: usize| {
+                    while !text.is_char_boundary(byte) {
+                        byte -= 1;
+                    }
+                    byte
+                };
+                let start = boundary(below(len + 1));
+                let end = boundary((start + below(12)).min(len)).max(start);
+                let inserted = if below(3) == 0 {
+                    ""
+                } else {
+                    INSERTIONS[below(INSERTIONS.len())]
+                };
+                if !doc.apply_edit(start..end, inserted).unwrap() {
+                    continue;
+                }
+                edits += 1;
+                let analysis = syntax.prepare(&doc, true);
+                let mut fresh = Syntax::default();
+                let full = fresh.prepare(&doc, true);
+                fresh.finish(&doc, full.analyse());
+                if analysis.markdown.is_none() {
+                    converged += 1;
+                    assert_eq!(
+                        syntax.markdown.as_ref().map(|markdown| &markdown.spans),
+                        fresh.markdown.as_ref().map(|markdown| &markdown.spans),
+                        "replacing {start}..{end} with {inserted:?} in {text:?}"
+                    );
+                }
+                syntax.finish(&doc, analysis.analyse());
+                assert_eq!(
+                    syntax.markdown.as_ref().map(|markdown| &markdown.spans),
+                    fresh.markdown.as_ref().map(|markdown| &markdown.spans),
+                    "after finish: replacing {start}..{end} with {inserted:?} in {text:?}"
+                );
+                assert_eq!(
+                    syntax.source, fresh.source,
+                    "replacing {start}..{end} with {inserted:?} in {text:?}"
+                );
+            }
+        }
+        assert!(
+            converged * 2 > edits,
+            "{converged} of {edits} edits converged"
+        );
+    }
+
+    #[test]
     fn nested_fences_keep_independent_tokens() {
         let text = "> [!TIP]\n> ```sql\n> SELECT 1;\n> ```\n>\n> ```rust\n> fn run() {}\n> ```";
         let doc = mden_core::Document::new(text, None);
         let mut syntax = Syntax::default();
         let jobs = syntax.prepare(&doc, true);
         assert_eq!(jobs.jobs.len(), 2);
-        syntax.finish(doc.ast(), jobs.analyse());
+        syntax.finish(&doc, jobs.analyse());
         for word in ["SELECT", "fn"] {
             assert!(
                 syntax
@@ -625,7 +976,7 @@ mod tests {
         let mut syntax = Syntax::default();
         let jobs = syntax.prepare(&doc, true);
         assert_eq!(jobs.jobs.len(), 1);
-        syntax.finish(doc.ast(), jobs.analyse());
+        syntax.finish(&doc, jobs.analyse());
         for (word, kind) in [("fort", 9), ("italique", 10), ("ici", 4), ("valeur", 2)] {
             assert!(
                 syntax
@@ -669,7 +1020,7 @@ mod tests {
                 .any(|t| edited.get(t.range.clone()) == Some(word))
         };
         assert!(shown(&syntax, "SELECT") && shown(&syntax, "é"));
-        syntax.finish(doc.ast(), jobs.analyse());
+        syntax.finish(&doc, jobs.analyse());
         assert!(shown(&syntax, "SELECT") && shown(&syntax, "1"));
     }
 }

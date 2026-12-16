@@ -101,7 +101,8 @@ try {
     $section = [IO.File]::ReadAllText((Join-Path $root 'perf\fixture.md'))
     $sectionLines = ($section -split "`n").Count - 1
     foreach ($lines in $fixtures) {
-        $text = $section * [Math]::Ceiling($lines / $sectionLines)
+        # Each section numbers its link and footnote labels, which a document defines once.
+        $text = -join (1..[Math]::Ceiling($lines / $sectionLines) | ForEach-Object { $section.Replace('{n}', "$_") })
         [IO.File]::WriteAllText((Join-Path $work "$lines.md"), "# Performance fixture`n`n$text")
     }
 

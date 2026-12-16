@@ -3,9 +3,9 @@ use std::{collections::VecDeque, ops::Range, sync::LazyLock};
 use pulldown_cmark::{Event, Tag, TagEnd};
 use regex::Regex;
 
-use crate::{BlockKind, BlockNode};
+use crate::BlockNode;
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Disclosure {
     pub start: usize,
     pub end: usize,
@@ -25,7 +25,7 @@ impl Disclosure {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Disclosures {
     sections: Vec<Disclosure>,
     innermost: Vec<Option<usize>>,
@@ -39,25 +39,22 @@ impl Disclosures {
             .map(|index| &self.sections[index])
     }
 
-    pub(crate) fn index(source: &str, blocks: &[BlockNode]) -> Self {
+    pub(crate) fn index(blocks: &[BlockNode]) -> Self {
         let mut pending = Vec::<Disclosure>::new();
         let mut sections = Vec::new();
         for (index, block) in blocks.iter().enumerate() {
-            if block.kind != BlockKind::HtmlBlock {
-                continue;
-            }
-            match marker(&source[block.byte_range.clone()]) {
+            match &block.index.marker {
                 Some(Marker::Open(open)) => pending.push(Disclosure {
                     start: index,
                     end: index,
                     summary: None,
-                    open,
+                    open: *open,
                     parent: None,
                 }),
                 Some(Marker::Summary(label)) => {
                     if let Some(section) = pending.last_mut().filter(|item| item.start + 1 == index)
                     {
-                        section.summary = Some((index, label.to_owned()));
+                        section.summary = Some((index, label.clone()));
                     }
                 }
                 Some(Marker::Close) => {
@@ -94,13 +91,15 @@ impl Disclosures {
     }
 }
 
-enum Marker<'a> {
+/// An HTML block that opens, labels or closes a disclosure section.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Marker {
     Open(bool),
-    Summary(&'a str),
+    Summary(String),
     Close,
 }
 
-fn marker(line: &str) -> Option<Marker<'_>> {
+pub(crate) fn marker(line: &str) -> Option<Marker> {
     static OPEN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)^<details(?:[\t ]+(open)(?:[\t ]*=[\t ]*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'=<>`]+))?)?[\t ]*>$"#)
             .expect("valid details opening tag pattern")
@@ -123,7 +122,7 @@ fn marker(line: &str) -> Option<Marker<'_>> {
         return Some(Marker::Open(open.get(1).is_some()));
     }
     let label = SUMMARY.captures(line)?.get(1)?.as_str();
-    Some(Marker::Summary(label.trim()))
+    Some(Marker::Summary(label.trim().to_owned()))
 }
 
 /// CommonMark groups consecutive HTML lines, even when they belong to different sections.

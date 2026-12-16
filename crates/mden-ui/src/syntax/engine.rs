@@ -1,18 +1,26 @@
-//! Bounded syntax analysis, performed in the background, never during render.
+//! Bounded syntax analysis. Whole texts are analysed in the background; an edit of the Markdown
+//! source colours a bounded number of lines again during render.
+use ropey::Rope;
 use std::{
+    borrow::Cow,
     ops::Range,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 use syntect::{
-    easy::HighlightLines,
-    highlighting::{Color, StyleModifier, Theme, ThemeItem},
-    parsing::{SyntaxReference, SyntaxSet},
+    highlighting::{
+        Color, HighlightIterator, HighlightState, Highlighter, StyleModifier, Theme, ThemeItem,
+    },
+    parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet},
 };
 
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const MAX_LINE_BYTES: usize = 16 * 1024;
 const MAX_SPANS: usize = 1_000_000;
+/// Lines between two saved states of the Markdown analysis.
+const CHECKPOINT_LINES: usize = 32;
+/// Lines that an edit colours again at most, about 2 ms, before a full analysis takes over.
+const MAX_EDITED_LINES: usize = 160;
 /// Suffixes and Markdown fence names read with another grammar.
 const ALIASES: &[(&str, &str)] = &[
     ("xaml", "xml"),
@@ -133,21 +141,15 @@ fn grammar(language: &str) -> Option<Arc<Grammar>> {
     grammar
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Span {
     pub(super) range: Range<usize>,
     pub(super) kind: u8,
 }
 
-pub(super) fn analyse(language: &str, text: &str) -> Vec<Span> {
-    if text.len() > MAX_BYTES {
-        return Vec::new();
-    }
-    let Some(grammar) = grammar(language) else {
-        return Vec::new();
-    };
-    // RGB values encode categories only; render resolves the current MDen
-    // theme on every frame, so switching themes never requires another parse.
+/// RGB values encode categories only; render resolves the current MDen theme on every frame, so
+/// switching themes never requires another parse.
+static THEME: LazyLock<Theme> = LazyLock::new(|| {
     let mut theme = Theme::default();
     for (scope, kind) in [
         ("comment", 1),
@@ -187,37 +189,234 @@ pub(super) fn analyse(language: &str, text: &str) -> Vec<Span> {
             },
         });
     }
-    let mut highlighter = HighlightLines::new(grammar.syntax(), &theme);
+    theme
+});
+static HIGHLIGHTER: LazyLock<Highlighter<'static>> = LazyLock::new(|| Highlighter::new(&THEME));
 
-    let mut spans = Vec::new();
-    let mut offset = 0;
-    for line in syntect::util::LinesWithEndings::from(text) {
-        // Stop at a whole logical line: a partial parse cannot preserve context.
-        if line.len() > MAX_LINE_BYTES {
-            break;
+/// Colours the lines of a text one after another.
+struct Session {
+    grammar: Arc<Grammar>,
+    parse: ParseState,
+    highlight: HighlightState,
+}
+
+impl Session {
+    fn start(grammar: Arc<Grammar>) -> Self {
+        Self {
+            parse: ParseState::new(grammar.syntax()),
+            highlight: HighlightState::new(&HIGHLIGHTER, ScopeStack::new()),
+            grammar,
         }
-        let Ok(parts) = highlighter.highlight_line(line, &grammar.set) else {
-            break;
+    }
+
+    fn resume(grammar: Arc<Grammar>, checkpoint: &Checkpoint) -> Self {
+        Self {
+            grammar,
+            parse: checkpoint.parse.clone(),
+            highlight: checkpoint.highlight.clone(),
+        }
+    }
+
+    fn checkpoint(&self, byte: usize) -> Checkpoint {
+        Checkpoint {
+            byte,
+            parse: self.parse.clone(),
+            highlight: self.highlight.clone(),
+        }
+    }
+
+    fn matches(&self, checkpoint: &Checkpoint) -> bool {
+        self.parse == checkpoint.parse && self.highlight == checkpoint.highlight
+    }
+
+    /// Colours `line`, found at byte `offset`. Returns false for a line beyond the limits, or
+    /// when the grammar fails.
+    fn line(&mut self, line: &str, offset: usize, spans: &mut Vec<Span>) -> bool {
+        if line.len() > MAX_LINE_BYTES || spans.len() >= MAX_SPANS {
+            return false;
+        }
+        let Ok(operations) = self.parse.parse_line(line, &self.grammar.set) else {
+            return false;
         };
-        for (style, part) in parts {
-            let end = offset + part.len();
+        let mut start = offset;
+        for (style, part) in
+            HighlightIterator::new(&mut self.highlight, &operations, line, &HIGHLIGHTER)
+        {
+            let end = start + part.len();
             if style.foreground.g == 0
                 && style.foreground.b == 0
                 && (1..=10).contains(&style.foreground.r)
             {
-                if spans.len() == MAX_SPANS {
-                    return spans;
-                }
-
                 spans.push(Span {
-                    range: offset..end,
+                    range: start..end,
                     kind: style.foreground.r,
                 });
             }
-            offset = end;
+            start = end;
         }
+        true
+    }
+}
+
+pub(super) fn analyse(language: &str, text: &str) -> Vec<Span> {
+    let mut spans = Vec::new();
+    if text.len() > MAX_BYTES {
+        return spans;
+    }
+    let Some(grammar) = grammar(language) else {
+        return spans;
+    };
+    let mut session = Session::start(grammar);
+    let mut offset = 0;
+    for line in syntect::util::LinesWithEndings::from(text) {
+        // Stop at a whole logical line: a partial parse cannot preserve context.
+        if !session.line(line, offset, &mut spans) {
+            break;
+        }
+        offset += line.len();
     }
     spans
+}
+
+/// Syntect's state at the start of a line.
+#[derive(Clone)]
+struct Checkpoint {
+    byte: usize,
+    parse: ParseState,
+    highlight: HighlightState,
+}
+
+// SAFETY: with Oniguruma, a parse state can keep the captures of a match in an `onig::Region`,
+// which owns its buffers and frees them when dropped. Nothing ties them to the creating thread,
+// so a full analysis can hand its checkpoints over to the thread that renders.
+unsafe impl Send for Checkpoint {}
+
+/// Colours of a Markdown source, which an edit updates from the line before it to the first
+/// line where syntect is in the same state as before.
+pub(super) struct Markdown {
+    pub(super) spans: Vec<Span>,
+    /// The state every `CHECKPOINT_LINES` lines or so, starting at the first line.
+    checkpoints: Vec<Checkpoint>,
+}
+
+impl Markdown {
+    /// Colours `text`, or returns None when it is beyond the limits of the analysis.
+    pub(super) fn analyse(text: &Rope) -> Option<Self> {
+        if text.len_bytes() > MAX_BYTES {
+            return None;
+        }
+        let mut session = Session::start(grammar("md")?);
+        let mut markdown = Self {
+            spans: Vec::new(),
+            checkpoints: vec![session.checkpoint(0)],
+        };
+        let mut byte = 0;
+        for (index, line) in text.lines().enumerate() {
+            if line.len_bytes() == 0 {
+                break;
+            }
+            if index > 0 && index % CHECKPOINT_LINES == 0 {
+                markdown.checkpoints.push(session.checkpoint(byte));
+            }
+            let line = Cow::from(line);
+            if !session.line(&line, byte, &mut markdown.spans) {
+                return None;
+            }
+            byte += line.len();
+        }
+        Some(markdown)
+    }
+
+    /// Updates the colours after `old` became the text ending at `new_end` in `text`. Returns
+    /// the range coloured again, and whether the colours after it still hold. When they do
+    /// not, the colours from that range on keep their place but may be wrong.
+    pub(super) fn edit(
+        &mut self,
+        text: &Rope,
+        old: Range<usize>,
+        new_end: usize,
+    ) -> (Range<usize>, bool) {
+        let delta = new_end as isize - old.end as isize;
+        // States before the edit still hold, such as the first one, at the start of the text.
+        let valid = self
+            .checkpoints
+            .partition_point(|checkpoint| checkpoint.byte <= old.start);
+        let Some(restart) = valid.checked_sub(1).map(|index| &self.checkpoints[index]) else {
+            return (0..0, false);
+        };
+        let begin = restart.byte;
+        let Some(grammar) = grammar("md") else {
+            return (begin..begin, false);
+        };
+        let mut session = Session::resume(grammar, restart);
+        // Checkpoints whose line break follows the edit, where the colouring can stop.
+        let mut next = self
+            .checkpoints
+            .partition_point(|checkpoint| checkpoint.byte <= old.end);
+        let mut spans = Vec::new();
+        let mut checkpoints = Vec::new();
+        let mut byte = begin;
+        let mut index = text.byte_to_line(begin);
+        let mut lines = 0;
+        let (end, converged) = loop {
+            while self
+                .checkpoints
+                .get(next)
+                .is_some_and(|checkpoint| checkpoint.byte.wrapping_add_signed(delta) < byte)
+            {
+                next += 1;
+            }
+            if let Some(checkpoint) = self.checkpoints.get(next)
+                && checkpoint.byte.wrapping_add_signed(delta) == byte
+                && session.matches(checkpoint)
+            {
+                break (byte, true);
+            }
+            if byte >= text.len_bytes() {
+                next = self.checkpoints.len();
+                break (byte, true);
+            }
+            if lines == MAX_EDITED_LINES {
+                break (byte, false);
+            }
+            if lines > 0 && lines % CHECKPOINT_LINES == 0 {
+                checkpoints.push(session.checkpoint(byte));
+            }
+            let line = Cow::from(text.line(index));
+            if !session.line(&line, byte, &mut spans) {
+                break (byte, false);
+            }
+            byte += line.len();
+            index += 1;
+            lines += 1;
+        };
+
+        // Colours after the edit move with their text.
+        let after = if converged { end } else { end.max(new_end) }.wrapping_add_signed(-delta);
+        let first = self.spans.partition_point(|span| span.range.start < begin);
+        let last = self.spans.partition_point(|span| span.range.start < after);
+        let mut moved = self.spans.split_off(last);
+        for span in &mut moved {
+            span.range.start = span.range.start.wrapping_add_signed(delta);
+            span.range.end = span.range.end.wrapping_add_signed(delta);
+        }
+        self.spans.truncate(first);
+        self.spans.append(&mut spans);
+        self.spans.append(&mut moved);
+
+        let mut kept = if converged {
+            self.checkpoints.split_off(next)
+        } else {
+            Vec::new()
+        };
+        for checkpoint in &mut kept {
+            checkpoint.byte = checkpoint.byte.wrapping_add_signed(delta);
+        }
+        self.checkpoints.truncate(valid);
+        self.checkpoints.append(&mut checkpoints);
+        self.checkpoints.append(&mut kept);
+        (begin..end, converged)
+    }
 }
 
 #[cfg(test)]

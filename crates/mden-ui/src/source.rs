@@ -1042,7 +1042,7 @@ impl SourceEditor {
             let syntax = cx.background_spawn(async move { analysis.analyse() }).await;
             let _ = editor.update(cx, |editor, cx| {
                 if editor.document.revision() == revision {
-                    editor.syntax.finish(editor.document.ast(), syntax);
+                    editor.syntax.finish(&editor.document, syntax);
                     cx.notify();
                 }
             });

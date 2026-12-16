@@ -20,6 +20,7 @@ mden-fonts.workspace = true
 mden-math.workspace = true
 percent-encoding = "2"
 pulldown-cmark.workspace = true
+ropey.workspace = true
 serde.workspace = true
 sys-locale = "0.3"
 tempfile = "3"

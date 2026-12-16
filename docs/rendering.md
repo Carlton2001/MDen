@@ -21,7 +21,7 @@ How MDen parses Markdown and draws it in Reader, Split and Visual Editing. Editi
 
 ### Front matter
 
-* Detect leading `---` (YAML) or `+++` (TOML) blocks. Reader and the rendered pane in Split show a localized Metadata panel, initially collapsed. Expanding it reveals the original contents in monospace. Visual Editing keeps the contents visible for editing.
+* Detect `---` (YAML) or `+++` (TOML) blocks at the start of the document only; elsewhere, `---` remains a thematic break. Reader and the rendered pane in Split show a localized Metadata panel, initially collapsed. Expanding it reveals the original contents in monospace. Visual Editing keeps the contents visible for editing.
 
 ### Alerts
 
@@ -33,7 +33,7 @@ How MDen parses Markdown and draws it in Reader, Split and Visual Editing. Editi
 
 ## Syntax highlighting
 
-* Run the syntect Markdown grammar on the full source in the background after 75 ms without edits, only while a view shows the source: Reader highlights its code blocks alone, and the full analysis starts on switching to another mode. Source and its minimap share the resulting colors. Preserve unchanged spans while editing. Use the document parser for immediate highlighting on open and as a fallback for documents over 2 MiB or with lines over 16 KiB. The document parser still determines the boundaries of embedded languages.
+* Run the syntect Markdown grammar on the full source in the background after 75 ms without edits, only while a view shows the source: Reader highlights its code blocks alone, and the full analysis starts on switching to another mode. Source and its minimap share the resulting colors. While editing, resume the analysis from the checkpoint kept every 32 lines before the edit and stop as soon as the grammar's state matches the previous analysis again; past 160 lines without converging, keep the previous colours after them and rerun the full analysis in the background. Preserve unchanged spans while editing. Use the document parser for immediate highlighting on open and as a fallback for documents over 2 MiB or with lines over 16 KiB. The document parser still determines the boundaries of embedded languages.
 * Highlight the code with syntect in the background, never while rendering. Source, the Code pane in Split, Reader and Visual Editing share the same spans, resolved against the active theme's token palette at render time so that switching themes needs no new analysis.
 * Select the grammar from the first word of the fence's info string, case-insensitively. Read JSX with the JavaScript grammar, and XAML and MSBuild projects with XML. Leave unknown languages, blocks over 2 MiB and the rest of a block after a line over 16 KiB uncoloured.
 * Load each grammar on first use and keep at most two in memory. Release a grammar after 30 seconds without analysis, independently of the others.
