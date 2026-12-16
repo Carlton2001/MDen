@@ -3,7 +3,7 @@ use std::{ops::Range, sync::LazyLock};
 use pulldown_cmark::{Event, LinkType, Tag, TagEnd};
 use regex::Regex;
 
-use crate::SpannedEvent;
+use crate::ast::StoredEvent;
 
 static CANDIDATES: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -15,14 +15,14 @@ static CANDIDATES: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
 
 #[derive(Default)]
 pub(crate) struct SpannedEvents {
-    events: Vec<SpannedEvent>,
+    events: Vec<StoredEvent>,
     literal_depth: usize,
     written: usize,
     pending_text: Option<Range<usize>>,
 }
 
 impl SpannedEvents {
-    pub fn reuse(events: Vec<SpannedEvent>, keep_all: bool) -> Self {
+    pub fn reuse(events: Vec<StoredEvent>, keep_all: bool) -> Self {
         let written = if keep_all { events.len() } else { 0 };
         Self {
             events,
@@ -64,7 +64,7 @@ impl SpannedEvents {
         self.store(event, range);
     }
 
-    pub fn finish(mut self, source: &str) -> Vec<SpannedEvent> {
+    pub fn finish(mut self, source: &str) -> Vec<StoredEvent> {
         self.flush_text(source);
         self.events.truncate(self.written);
         self.events
@@ -91,7 +91,7 @@ impl SpannedEvents {
             slot.byte_range = byte_range;
             slot.html = None;
         } else {
-            self.events.push(SpannedEvent {
+            self.events.push(StoredEvent {
                 event: event.into_static(),
                 byte_range,
                 html: None,

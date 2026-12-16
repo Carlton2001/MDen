@@ -34,7 +34,7 @@ pub(super) fn continue_list(document: &Document, caret: usize) -> Option<(Range<
         .ast()
         .block_at_byte(line_start + line.len() - content.len())?;
     let (index, item) = block
-        .events
+        .events()
         .iter()
         .enumerate()
         .filter(|(_, span)| {
@@ -53,13 +53,17 @@ pub(super) fn continue_list(document: &Document, caret: usize) -> Option<(Range<
     let marker_end = marker_and_text
         .find([' ', '\t'])
         .unwrap_or(marker_and_text.len());
-    let task = block.events[index + 1..]
+    let task = block
+        .events()
+        .slice(index + 1..)
         .iter()
         .find(|span| !matches!(span.event, Event::Start(Tag::Paragraph)))
         .filter(|span| matches!(span.event, Event::TaskListMarker(_)));
-    let body_start = task.map_or(line_start + marker_start + marker_end, |span| {
-        span.byte_range.end
-    });
+    let body_start = task
+        .as_ref()
+        .map_or(line_start + marker_start + marker_end, |span| {
+            span.byte_range.end
+        });
     if caret < body_start {
         return None;
     }
@@ -648,12 +652,12 @@ mod tests {
                 .iter()
                 .find(|block| block.kind == BlockKind::Table)
                 .ok_or("inserted text did not parse as a GFM table")?;
-            assert!(table.events.iter().any(|span| {
+            assert!(table.events().iter().any(|span| {
                 matches!(&span.event, Event::Start(Tag::Table(alignments)) if alignments.len() == columns)
             }));
             assert_eq!(
                 table
-                    .events
+                    .events()
                     .iter()
                     .filter(|span| matches!(span.event, Event::End(TagEnd::TableRow)))
                     .count(),

@@ -23,11 +23,11 @@ fn parses_markdown_extensions_with_source_ranges() {
     assert_eq!(ast.blocks[0].line_range, 4..5);
     assert!(source[ast.blocks[0].byte_range.clone()].starts_with("# **Été**"));
 
-    let events: Vec<_> = ast.blocks.iter().flat_map(|block| &block.events).collect();
+    let events: Vec<_> = ast.blocks.iter().flat_map(|block| block.events()).collect();
     let markers: Vec<_> = events
         .iter()
         .filter_map(|span| match span.event {
-            Event::TaskListMarker(checked) => Some((checked, &source[span.byte_range.clone()])),
+            Event::TaskListMarker(checked) => Some((*checked, &source[span.byte_range.clone()])),
             _ => None,
         })
         .collect();
@@ -122,7 +122,7 @@ fn referenced_destination_changes_without_changing_the_source_block() -> Result<
     assert_eq!(old.id, new.id);
     assert_eq!(old.content_hash, new.content_hash);
     assert!(!old.same_rendered_content(new));
-    assert!(new.events.iter().any(|span| matches!(&span.event, Event::Start(Tag::Link { dest_url, .. }) if dest_url.as_ref() == "/new")));
+    assert!(new.events().iter().any(|span| matches!(&span.event, Event::Start(Tag::Link { dest_url, .. }) if dest_url.as_ref() == "/new")));
     Ok(())
 }
 
@@ -133,7 +133,7 @@ fn extended_autolinks_preserve_ranges_and_skip_code_and_link_text() {
     let links: Vec<_> = ast
         .blocks
         .iter()
-        .flat_map(|block| &block.events)
+        .flat_map(|block| block.events())
         .filter_map(|span| match &span.event {
             Event::Start(Tag::Link { dest_url, .. }) => {
                 Some((&source[span.byte_range.clone()], dest_url.as_ref()))
@@ -158,7 +158,7 @@ fn extended_autolinks_handle_protocols_and_reject_invalid_domains() {
         "www.short mailto:hello@example.org xmpp:hello@example.org/work. bad@example.org- ftp://files.example.org. www.invalidhost.example._bad",
     );
     let links: Vec<_> = ast.blocks[0]
-        .events
+        .events()
         .iter()
         .filter_map(|span| match &span.event {
             Event::Start(Tag::Link { dest_url, .. }) => Some(dest_url.as_ref()),
@@ -184,9 +184,9 @@ fn raw_html_annotations_keep_the_source_and_index_named_anchors() {
     assert_eq!(ast.anchor_line("heading"), Some(0));
     assert_eq!(ast.outline.len(), 1);
     let rendered: Vec<_> = ast.blocks[1]
-        .events
+        .events()
         .iter()
-        .filter_map(|span| Some((span.html.as_ref()?, &source[span.byte_range.clone()])))
+        .filter_map(|span| Some((span.html?, &source[span.byte_range.clone()])))
         .collect();
     assert_eq!(
         rendered,
@@ -267,7 +267,7 @@ fn parses_inline_and_display_math_but_leaves_prices_as_text() {
     let math: Vec<_> = ast
         .blocks
         .iter()
-        .flat_map(|block| &block.events)
+        .flat_map(|block| block.events())
         .filter_map(|span| match &span.event {
             Event::InlineMath(text) => {
                 Some((false, text.to_string(), &source[span.byte_range.clone()]))

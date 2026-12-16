@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     hash::{DefaultHasher, Hash, Hasher},
-    ops::Range,
+    ops::{Range, RangeBounds},
 };
 
 use pulldown_cmark::{
@@ -54,13 +54,117 @@ pub struct Frontmatter {
     pub contents: String,
 }
 
+/// An event of a block, with its byte range from the start of the block, so that moving the
+/// block leaves its events untouched.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SpannedEvent {
+pub(crate) struct StoredEvent {
     /// HTML events carry literal source text for display or escaping by consumers.
-    pub event: Event<'static>,
-    pub byte_range: Range<usize>,
-    pub html: Option<InlineHtml>,
+    pub(crate) event: Event<'static>,
+    pub(crate) byte_range: Range<usize>,
+    pub(crate) html: Option<InlineHtml>,
 }
+
+/// An event of a block, with its byte range in the document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpannedEvent<'a> {
+    /// HTML events carry literal source text for display or escaping by consumers.
+    pub event: &'a Event<'static>,
+    pub byte_range: Range<usize>,
+    pub html: Option<&'a InlineHtml>,
+}
+
+impl<'a> SpannedEvent<'a> {
+    fn new(event: &'a StoredEvent, base: usize) -> Self {
+        Self {
+            event: &event.event,
+            byte_range: event.byte_range.start + base..event.byte_range.end + base,
+            html: event.html.as_ref(),
+        }
+    }
+}
+
+/// The events of a block, or a run of them.
+#[derive(Clone, Copy, Debug)]
+pub struct Events<'a> {
+    events: &'a [StoredEvent],
+    base: usize,
+}
+
+impl<'a> Events<'a> {
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub fn get(&self, index: usize) -> Option<SpannedEvent<'a>> {
+        self.events
+            .get(index)
+            .map(|event| SpannedEvent::new(event, self.base))
+    }
+
+    pub fn first(&self) -> Option<SpannedEvent<'a>> {
+        self.get(0)
+    }
+
+    pub fn last(&self) -> Option<SpannedEvent<'a>> {
+        self.len().checked_sub(1).and_then(|index| self.get(index))
+    }
+
+    /// The events in `range`, which must lie within these events.
+    pub fn slice(&self, range: impl RangeBounds<usize>) -> Self {
+        Self {
+            events: &self.events[(range.start_bound().cloned(), range.end_bound().cloned())],
+            base: self.base,
+        }
+    }
+
+    pub fn iter(&self) -> EventsIter<'a> {
+        EventsIter {
+            events: self.events.iter(),
+            base: self.base,
+        }
+    }
+}
+
+impl<'a> IntoIterator for Events<'a> {
+    type Item = SpannedEvent<'a>;
+    type IntoIter = EventsIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EventsIter<'a> {
+    events: std::slice::Iter<'a, StoredEvent>,
+    base: usize,
+}
+
+impl<'a> Iterator for EventsIter<'a> {
+    type Item = SpannedEvent<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let event = self.events.next()?;
+        Some(SpannedEvent::new(event, self.base))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.events.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for EventsIter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        let event = self.events.next_back()?;
+        Some(SpannedEvent::new(event, self.base))
+    }
+}
+
+impl ExactSizeIterator for EventsIter<'_> {}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockNode {
@@ -69,11 +173,18 @@ pub struct BlockNode {
     pub byte_range: Range<usize>,
     pub line_range: Range<usize>,
     pub content_hash: u64,
-    pub events: Vec<SpannedEvent>,
+    pub(crate) events: Vec<StoredEvent>,
     pub(crate) index: BlockIndex,
 }
 
 impl BlockNode {
+    pub fn events(&self) -> Events<'_> {
+        Events {
+            events: &self.events,
+            base: self.byte_range.start,
+        }
+    }
+
     /// Compare parsed content independently of where it occurs in the document.
     pub fn same_rendered_content(&self, other: &Self) -> bool {
         self.kind == other.kind
@@ -87,9 +198,6 @@ impl BlockNode {
     fn shift(&mut self, bytes: isize, lines: isize) {
         shift(&mut self.byte_range, bytes);
         shift(&mut self.line_range, lines);
-        for event in &mut self.events {
-            shift(&mut event.byte_range, bytes);
-        }
         for heading in &mut self.index.headings {
             shift(&mut heading.byte_range, bytes);
             heading.line = heading.line.wrapping_add_signed(lines);
@@ -113,6 +221,30 @@ pub(crate) struct BlockIndex {
     pub(crate) marker: Option<Marker>,
     /// Bytes copied from reference definitions into links.
     expansion: usize,
+}
+
+impl BlockIndex {
+    /// Whether the document indexes read the same entries from both blocks, wherever they are.
+    fn same_entries(&self, other: &Self) -> bool {
+        self.headings.len() == other.headings.len()
+            && self
+                .headings
+                .iter()
+                .zip(&other.headings)
+                .all(|(heading, other)| {
+                    heading.level == other.level
+                        && heading.title == other.title
+                        && heading.anchor == other.anchor
+                })
+            && self
+                .anchors
+                .iter()
+                .map(|(name, _)| name)
+                .eq(other.anchors.iter().map(|(name, _)| name))
+            && self.footnotes == other.footnotes
+            && self.marker == other.marker
+            && self.expansion == other.expansion
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -419,6 +551,12 @@ impl DocumentAst {
             return false;
         }
 
+        // Typing in a paragraph leaves the indexes with the same entries, only moved.
+        let same_entries = blocks.len() == end - start
+            && blocks
+                .iter()
+                .zip(&self.blocks[start..end])
+                .all(|(block, old)| block.index.same_entries(&old.index));
         let shifted = start + blocks.len();
         self.blocks.splice(start..end, blocks);
         if delta != 0 || lines != 0 {
@@ -438,8 +576,28 @@ impl DocumentAst {
         }
         self.definitions.extend(parsed.definitions);
         self.next_id = next_id;
-        self.index();
+        if same_entries {
+            self.reposition();
+        } else {
+            self.index();
+        }
         true
+    }
+
+    /// Update the positions in the indexes after an edit that kept their entries and the number
+    /// of blocks: footnote definitions and disclosures, which refer to blocks by position, stay.
+    fn reposition(&mut self) {
+        let headings = self.blocks.iter().flat_map(|block| &block.index.headings);
+        for (item, heading) in self.outline.iter_mut().zip(headings) {
+            item.byte_range = heading.byte_range.clone();
+            item.line = heading.line;
+        }
+        if !self.named_anchors.is_empty() {
+            self.named_anchors.clear();
+            for (name, line) in self.blocks.iter().flat_map(|block| &block.index.anchors) {
+                self.named_anchors.entry(name.clone()).or_insert(*line);
+            }
+        }
     }
 
     /// Rebuild the indexes of the whole document from those of its blocks.
@@ -739,16 +897,26 @@ fn parse_blocks(
             }
         }
         let mut events = events.finish(text);
-        if !keep_events && base != 0 {
+        if !keep_events {
             for span in &mut events {
-                shift(&mut span.byte_range, base as isize);
+                shift(&mut span.byte_range, -(range.start as isize));
             }
         }
 
         if !keep_events {
             crate::html::annotate_inline(&mut events);
         }
-        let index = index.unwrap_or_else(|| index_block(&events, kind, content, &line_at));
+        let index = index.unwrap_or_else(|| {
+            index_block(
+                Events {
+                    events: &events,
+                    base: byte_range.start,
+                },
+                kind,
+                content,
+                &line_at,
+            )
+        });
         next_ids.push(id_before);
         blocks.push(BlockNode {
             id,
@@ -805,7 +973,7 @@ fn known(event: Event<'_>) -> Event<'_> {
 }
 
 fn index_block(
-    events: &[SpannedEvent],
+    events: Events<'_>,
     kind: BlockKind,
     content: &str,
     line_at: &impl Fn(usize) -> usize,
@@ -932,7 +1100,7 @@ fn line_end(text: &Rope, byte: usize) -> usize {
 
 /// Add the headings of a block, with their anchor before deduplication.
 fn append_outline(
-    events: &[SpannedEvent],
+    events: Events<'_>,
     line_at: &impl Fn(usize) -> usize,
     outline: &mut Vec<OutlineItem>,
 ) {
@@ -1109,7 +1277,7 @@ mod tests {
     }
 
     /// What a parse describes, apart from the identity of blocks.
-    fn content(ast: &DocumentAst) -> Vec<(BlockKind, &Range<usize>, &[SpannedEvent], &BlockIndex)> {
+    fn content(ast: &DocumentAst) -> Vec<(BlockKind, &Range<usize>, &[StoredEvent], &BlockIndex)> {
         ast.blocks
             .iter()
             .map(|block| {

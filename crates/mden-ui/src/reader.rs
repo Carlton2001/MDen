@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use mden_core::{
-    BlockKind, BlockNode, Disclosure, Document, SpannedEvent,
+    BlockKind, BlockNode, Disclosure, Document, Events, SpannedEvent,
     html::{ColorScheme, InlineHtml, InlineStyle},
 };
 use mden_export::presentation;
@@ -773,9 +773,9 @@ fn render_block(
     if block.kind == BlockKind::ThematicBreak
         || block.kind == BlockKind::HtmlBlock
             && block
-                .events
+                .events()
                 .iter()
-                .any(|span| span.html == Some(InlineHtml::Rule))
+                .any(|span| span.html == Some(&InlineHtml::Rule))
     {
         return div()
             .w_full()
@@ -801,7 +801,7 @@ fn render_block(
 fn render_code(
     block: &BlockNode,
     index: usize,
-    events: &[SpannedEvent],
+    events: Events<'_>,
     theme: Palette,
     syntax: &Syntax,
     interaction: &Interaction,
@@ -810,7 +810,7 @@ fn render_code(
     let mut source = String::new();
     let mut spans = Vec::new();
     for span in events {
-        match &span.event {
+        match span.event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
                 language = info.split_whitespace().next()
             }
@@ -926,9 +926,9 @@ fn render_flow(
     let mut containers = Vec::new();
     let mut lists = Vec::new();
     let mut markers = Vec::new();
-    let mut events = block.events.iter().enumerate();
+    let mut events = block.events().iter().enumerate();
     while let Some((index, span)) = events.next() {
-        match &span.event {
+        match span.event {
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 if let Some(note) = document.ast().footnotes.get(label.as_ref()) {
                     body = body
@@ -956,9 +956,9 @@ fn render_flow(
                 body = inline.append_to(body, ("before-panel", index), interaction);
                 let close = tag.to_end();
                 let (end, _) = events
-                    .find(|(_, event)| matches!(event.event,Event::End(end) if end == close))
+                    .find(|(_, event)| matches!(event.event,Event::End(end) if *end == close))
                     .expect("matched panel");
-                let panel = &block.events[index..=end];
+                let panel = block.events().slice(index..=end);
                 body = if matches!(tag, Tag::Table(_)) {
                     body.child(render_table(index, panel, document, theme, interaction))
                 } else {
@@ -989,7 +989,9 @@ fn render_flow(
             Event::Start(Tag::Item) => {
                 containers.push(inline.append_to(body, ("before-item", index), interaction));
                 body = div().flex_1().min_w_0();
-                let task = block.events[index + 1..]
+                let task = block
+                    .events()
+                    .slice(index + 1..)
                     .iter()
                     .find(|span| !matches!(span.event, Event::Start(Tag::Paragraph)))
                     .is_some_and(|span| matches!(span.event, Event::TaskListMarker(_)));
@@ -1034,7 +1036,7 @@ fn render_flow(
                 let mut alt = String::new();
                 let mut depth = 1;
                 for (_, span) in events.by_ref() {
-                    match &span.event {
+                    match span.event {
                         Event::Start(Tag::Image { .. }) => depth += 1,
                         Event::End(TagEnd::Image) => {
                             depth -= 1;
@@ -1072,7 +1074,7 @@ fn render_flow(
                         interaction,
                     ));
             }
-            _ => inline.mapped_event(span, interaction.live, document),
+            _ => inline.mapped_event(&span, interaction.live, document),
         }
     }
     inline.append_to(body, "block-text", interaction)
@@ -1151,7 +1153,7 @@ fn local_image(path: Option<&Path>, destination: &str) -> Option<PathBuf> {
 
 fn render_table(
     index: usize,
-    events: &[SpannedEvent],
+    events: Events<'_>,
     document: &Document,
     theme: Palette,
     interaction: &Interaction,
@@ -1173,7 +1175,7 @@ fn render_table(
     let mut column = 0;
     let mut row_number: usize = 0;
     for span in events {
-        match &span.event {
+        match span.event {
             Event::Start(Tag::Table(alignments)) => align = alignments,
             Event::Start(Tag::TableHead | Tag::TableRow) => {
                 row = div().flex().w_full();
@@ -1230,7 +1232,7 @@ fn render_table(
                 );
                 column += 1;
             }
-            _ => cell.mapped_event(span, interaction.live, document),
+            _ => cell.mapped_event(&span, interaction.live, document),
         }
     }
     table
@@ -1509,9 +1511,9 @@ impl Inline {
         }
     }
 
-    fn mapped_event(&mut self, span: &SpannedEvent, live: bool, document: &Document) {
+    fn mapped_event(&mut self, span: &SpannedEvent<'_>, live: bool, document: &Document) {
         let start = self.text.len();
-        match &span.event {
+        match span.event {
             Event::Start(Tag::Link { .. }) => {
                 self.open_links.push((start, span.byte_range.clone()))
             }
@@ -1555,7 +1557,7 @@ impl Inline {
             Some(InlineHtml::Start(style)) => self.html_style(*style, true),
             Some(InlineHtml::End(style)) => self.html_style(*style, false),
             Some(InlineHtml::Anchor(_) | InlineHtml::Omit) => {}
-            None => self.event(&span.event),
+            None => self.event(span.event),
         }
         if start == self.text.len() {
             return;

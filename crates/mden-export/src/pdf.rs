@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fmt::Write, io, sync::LazyLock};
 
 use mden_core::{
-    BlockKind, Document, SpannedEvent,
+    BlockKind, Document, EventsIter, SpannedEvent,
     html::{ColorScheme, HtmlImage, ImageWidth, InlineHtml, InlineStyle},
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
@@ -245,7 +245,7 @@ impl PdfSource {
                             conversion.text(&picture.alt);
                         }
                     } else {
-                        conversion.events(&mut block.events.iter(), None, false);
+                        conversion.events(&mut block.events().iter(), None, false);
                     }
                     if conversion.output.len() == content {
                         conversion.output.truncate(start);
@@ -370,7 +370,7 @@ impl World for PdfWorld<'_> {
     }
 }
 
-type Events<'a> = std::slice::Iter<'a, SpannedEvent>;
+type Events<'a> = EventsIter<'a>;
 
 struct Conversion<'a> {
     document: &'a Document,
@@ -383,11 +383,11 @@ struct Conversion<'a> {
 impl<'a> Conversion<'a> {
     fn events(&mut self, events: &mut Events<'a>, until: Option<TagEnd>, in_note: bool) {
         while let Some(span) = events.next() {
-            if let Some(html) = &span.html {
+            if let Some(html) = span.html {
                 self.inline_html(html);
                 continue;
             }
-            match &span.event {
+            match span.event {
                 Event::End(end) if Some(*end) == until => return,
                 Event::Start(tag) => {
                     self.tag(tag, events, in_note);
@@ -407,7 +407,7 @@ impl<'a> Conversion<'a> {
                         event: Event::Html(line),
                         html: None,
                         ..
-                    }) = events.as_slice().first()
+                    }) = events.clone().next()
                     {
                         raw.push_str(line);
                         events.next();
@@ -505,7 +505,7 @@ impl<'a> Conversion<'a> {
             Tag::CodeBlock(kind) => {
                 let mut code = String::new();
                 for span in events.by_ref() {
-                    match &span.event {
+                    match span.event {
                         Event::End(TagEnd::CodeBlock) => break,
                         Event::Text(text) => code.push_str(text),
                         _ => {}
@@ -542,7 +542,7 @@ impl<'a> Conversion<'a> {
                 }
                 while let Some(span) = events.next() {
                     match span.event {
-                        Event::End(end) if end == close => break,
+                        Event::End(end) if *end == close => break,
                         Event::Start(Tag::Item) => {
                             self.output.push('[');
                             self.events(events, Some(TagEnd::Item), in_note);
@@ -601,7 +601,7 @@ impl<'a> Conversion<'a> {
         let mut alt = String::new();
         let mut depth = 1;
         for span in events.by_ref() {
-            match &span.event {
+            match span.event {
                 Event::Start(Tag::Image { .. }) => depth += 1,
                 Event::End(TagEnd::Image) => {
                     depth -= 1;
@@ -687,7 +687,7 @@ impl<'a> Conversion<'a> {
             let number = self.notes.len() + 1;
             self.notes.insert(label, number);
             self.output.push_str("#footnote[");
-            let mut events = block.events.iter();
+            let mut events = block.events().iter();
             events.next();
             self.events(&mut events, Some(TagEnd::FootnoteDefinition), true);
             write!(self.output, "]<mden-note-{number}>").ok();

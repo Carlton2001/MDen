@@ -9,8 +9,8 @@ pub mod html;
 mod search;
 
 pub use ast::{
-    BlockId, BlockKind, BlockNode, DocumentAst, Footnote, Frontmatter, FrontmatterKind,
-    OutlineItem, SpannedEvent,
+    BlockId, BlockKind, BlockNode, DocumentAst, Events, EventsIter, Footnote, Frontmatter,
+    FrontmatterKind, OutlineItem, SpannedEvent,
 };
 pub use changes::{BlockChange, DocumentChanges};
 pub use disclosure::{Disclosure, Disclosures};

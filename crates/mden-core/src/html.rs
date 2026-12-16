@@ -7,7 +7,7 @@ use quick_xml::{
     events::{BytesStart, Event as Token},
 };
 
-use crate::{BlockNode, SpannedEvent};
+use crate::{BlockNode, ast::StoredEvent};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InlineStyle {
@@ -124,7 +124,7 @@ fn inline_token(raw: &str) -> Option<InlineToken> {
     }))
 }
 
-pub(crate) fn annotate_inline(events: &mut [SpannedEvent]) {
+pub(crate) fn annotate_inline(events: &mut [StoredEvent]) {
     let mut open = Vec::new();
     let mut depth = 0;
     let mut anchor = None;

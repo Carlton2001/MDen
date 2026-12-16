@@ -5,7 +5,7 @@ mod engine;
 use crate::theme::Palette;
 use engine::{Markdown, Span};
 use gpui::{HighlightStyle, TextRun, rgb};
-use mden_core::{BlockId, BlockKind, BlockNode, Document, SpannedEvent};
+use mden_core::{BlockId, BlockKind, BlockNode, Document, Events};
 use pulldown_cmark::{CodeBlockKind, Event, Tag};
 use ropey::Rope;
 use std::{
@@ -16,7 +16,7 @@ use std::{
 // An outer Markdown block can contain several fenced code blocks.
 type CodeId = (BlockId, usize);
 
-fn fences(blocks: &[BlockNode]) -> impl Iterator<Item = (CodeId, &[SpannedEvent])> {
+fn fences(blocks: &[BlockNode]) -> impl Iterator<Item = (CodeId, Events<'_>)> {
     blocks
         .iter()
         .filter(|block| {
@@ -31,7 +31,7 @@ fn fences(blocks: &[BlockNode]) -> impl Iterator<Item = (CodeId, &[SpannedEvent]
         })
         .flat_map(|block| {
             block
-                .events
+                .events()
                 .iter()
                 .enumerate()
                 .filter_map(move |(index, span)| {
@@ -41,11 +41,11 @@ fn fences(blocks: &[BlockNode]) -> impl Iterator<Item = (CodeId, &[SpannedEvent]
                     ) {
                         return None;
                     }
-                    let events = &block.events[index..];
+                    let events = block.events().slice(index..);
                     let end = events.iter().position(|event| {
                         matches!(event.event, Event::End(pulldown_cmark::TagEnd::CodeBlock))
                     })?;
-                    Some(((block.id, index), &events[..=end]))
+                    Some(((block.id, index), events.slice(..=end)))
                 })
         })
 }
@@ -63,7 +63,7 @@ fn formulas(blocks: &[BlockNode]) -> Vec<Range<usize>> {
                     | BlockKind::HtmlBlock
             )
         })
-        .flat_map(|block| &block.events)
+        .flat_map(|block| block.events())
         .filter(|span| matches!(span.event, Event::InlineMath(_) | Event::DisplayMath(_)))
         .map(|span| span.byte_range.clone())
         .collect()
@@ -103,9 +103,9 @@ fn fallback(blocks: &[BlockNode]) -> Vec<Span> {
     let mut spans = Vec::new();
     for block in blocks {
         let mut style = Vec::new();
-        for span in &block.events {
+        for span in block.events() {
             let range = span.byte_range.clone();
-            let kind = match &span.event {
+            let kind = match span.event {
                 Event::Start(tag) => {
                     let parent = style.last().copied().unwrap_or(0);
                     let (kind, delimiter) = match tag {
@@ -451,7 +451,9 @@ impl Syntax {
         let mut previous = std::mem::take(&mut self.blocks);
         for (id, events) in fences(blocks) {
             if let Some(mut tokens) = previous.remove(&id) {
-                tokens.start = events[0].byte_range.start;
+                tokens.start = events
+                    .first()
+                    .map_or(tokens.start, |span| span.byte_range.start);
                 if tokens.fresh {
                     self.blocks.insert(id, tokens);
                 } else {
@@ -490,20 +492,21 @@ impl Syntax {
     fn track(
         &mut self,
         id: CodeId,
-        events: &[SpannedEvent],
+        events: Events<'_>,
         stale: &mut HashMap<usize, Tokens>,
         jobs: &mut Vec<Job>,
     ) {
-        let start = events[0].byte_range.start;
-        let Some(Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))) =
-            events.first().map(|span| &span.event)
-        else {
+        let Some(first) = events.first() else {
+            return;
+        };
+        let start = first.byte_range.start;
+        let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = first.event else {
             return;
         };
         let Some(language) = info.split_whitespace().next() else {
             return;
         };
-        if events[0].byte_range.len() > engine::MAX_BYTES {
+        if first.byte_range.len() > engine::MAX_BYTES {
             return;
         }
         let mut content = String::new();
@@ -555,7 +558,7 @@ impl Syntax {
         let mut content = fences(blocks)
             .flat_map(|(_, events)| events)
             .filter(|span| matches!(span.event, Event::Text(_)))
-            .map(|span| &span.byte_range)
+            .map(|span| span.byte_range)
             .peekable();
         spans.retain(|span| {
             while content

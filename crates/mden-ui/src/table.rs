@@ -57,7 +57,7 @@ pub fn tab(document: &Document, caret: usize, backwards: bool) -> Option<TableEd
             .checked_sub(1)
             .and_then(|byte| document.ast().block_at_byte(byte))
     })?;
-    let mut events = block.events.iter();
+    let mut events = block.events().iter();
     let (alignments, starts) = loop {
         let table = events.find(|span| matches!(span.event, Event::Start(Tag::Table(_))))?;
         let Event::Start(Tag::Table(alignments)) = &table.event else {

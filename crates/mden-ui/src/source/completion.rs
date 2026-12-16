@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, Bounds, Context, Pixels, Task, Window, anchored, deferred, div, prelude::*, rems,
     rgb,
 };
-use mden_core::{Document, SpannedEvent};
+use mden_core::{Document, Events};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 
@@ -148,7 +148,7 @@ fn markdown_at(document: &Document, byte: usize) -> bool {
         && !ast
             .block_at_byte(if eof { byte - 1 } else { byte })
             .is_some_and(|block| {
-                block.events.iter().enumerate().any(|(index, span)| {
+                block.events().iter().enumerate().any(|(index, span)| {
                     if span.byte_range.contains(&byte) {
                         return matches!(
                             span.event,
@@ -163,7 +163,7 @@ fn markdown_at(document: &Document, byte: usize) -> bool {
                     let same_line = rope.byte_to_line(byte - 1) == rope.byte_to_line(byte);
                     match span.event {
                         Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => {
-                            same_line || !ends_with_fence(document, &block.events[index..])
+                            same_line || !ends_with_fence(document, block.events().slice(index..))
                         }
                         Event::Start(Tag::CodeBlock(CodeBlockKind::Indented) | Tag::HtmlBlock) => {
                             same_line
@@ -174,12 +174,15 @@ fn markdown_at(document: &Document, byte: usize) -> bool {
             })
 }
 
-fn ends_with_fence(document: &Document, events: &[SpannedEvent]) -> bool {
+fn ends_with_fence(document: &Document, events: Events<'_>) -> bool {
     let rope = document.rope();
-    let fence = &events[0].byte_range;
+    let Some(fence) = events.first().map(|span| span.byte_range) else {
+        return false;
+    };
     let opener_end = rope.line_to_byte(rope.byte_to_line(fence.start) + 1);
     // Code text spans include any fence-like lines that the parser treated as literal.
-    let body_end = events[1..]
+    let body_end = events
+        .slice(1..)
         .iter()
         .take_while(|span| !matches!(span.event, Event::End(TagEnd::CodeBlock)))
         .last()
@@ -209,7 +212,7 @@ fn block_template(document: &Document, caret: usize) -> Option<BlockTemplate> {
     let block = document.ast().block_at_byte(caret - content.len())?;
     if table
         && markdown_at(document, line_start)
-        && !block.events.iter().any(|span| {
+        && !block.events().iter().any(|span| {
             matches!(span.event, Event::Start(Tag::Table(_)))
                 && span.byte_range.contains(&line_start)
         })
@@ -217,16 +220,16 @@ fn block_template(document: &Document, caret: usize) -> Option<BlockTemplate> {
         return Some(BlockTemplate::Table(line_start..caret));
     }
 
-    let index = block.events.iter().position(|span| {
+    let index = block.events().iter().position(|span| {
         matches!(
             span.event,
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
         ) && (line_start..caret).contains(&span.byte_range.start)
     })?;
-    if ends_with_fence(document, &block.events[index..]) {
+    if ends_with_fence(document, block.events().slice(index..)) {
         return None;
     }
-    let fence = &block.events[index];
+    let fence = block.events().get(index)?;
     let opening = line
         .get(fence.byte_range.start - line_start..)?
         .trim_start_matches([' ', '\t']);
@@ -402,8 +405,8 @@ fn document_suggestions(document: &Document, request: &Request) -> Vec<Suggestio
         Kind::Footnote => ast
             .blocks
             .iter()
-            .flat_map(|block| &block.events)
-            .filter_map(|span| match &span.event {
+            .flat_map(|block| block.events())
+            .filter_map(|span| match span.event {
                 Event::Start(Tag::FootnoteDefinition(label)) => {
                     Some(Suggestion::text(label, label.to_string()))
                 }

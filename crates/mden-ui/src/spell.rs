@@ -527,8 +527,8 @@ impl Prose {
                 let mut current: Option<Segment> = None;
                 // Whether only formatting marks separate the next text from `current`.
                 let mut joined = false;
-                for span in &block.events {
-                    match &span.event {
+                for span in block.events() {
+                    match span.event {
                         Event::Start(tag) if skipped > 0 || unchecked(tag) => {
                             skipped += 1;
                             joined = false;

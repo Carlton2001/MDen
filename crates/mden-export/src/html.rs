@@ -2,7 +2,7 @@ use std::{borrow::Cow, fmt::Write as _, sync::LazyLock};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mden_core::{
-    BlockKind, BlockNode, Document, SpannedEvent,
+    BlockKind, BlockNode, Document,
     html::{HtmlImage, ImageWidth, InlineHtml, tagfilter},
 };
 use pulldown_cmark::{Event, Tag, TagEnd, html::push_html};
@@ -97,26 +97,15 @@ static SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
 });
 
 fn standalone_image(block: &BlockNode) -> bool {
+    let events: Vec<_> = block.events().iter().map(|span| span.event).collect();
     matches!(
-        block.events.as_slice(),
+        events.as_slice(),
         [
-            SpannedEvent {
-                event: Event::Start(Tag::Paragraph),
-                ..
-            },
-            SpannedEvent {
-                event: Event::Start(Tag::Image { .. }),
-                ..
-            },
+            Event::Start(Tag::Paragraph),
+            Event::Start(Tag::Image { .. }),
             ..,
-            SpannedEvent {
-                event: Event::End(TagEnd::Image),
-                ..
-            },
-            SpannedEvent {
-                event: Event::End(TagEnd::Paragraph),
-                ..
-            },
+            Event::End(TagEnd::Image),
+            Event::End(TagEnd::Paragraph),
         ]
     )
 }
@@ -208,14 +197,14 @@ tbody tr:nth-child(even) {{ background: #{SURFACE:06x}; }}"#).unwrap();
             .chain(disclosure.into_iter().flatten())
             .chain(
                 block
-                    .events
+                    .events()
                     .iter()
                     .filter(move |_| !replace)
                     .filter_map(|span| {
-                        if let Some(html) = &span.html {
+                        if let Some(html) = span.html {
                             inline_html(html)
                         } else {
-                            Some(match &span.event {
+                            Some(match span.event {
                                 Event::Html(raw) | Event::InlineHtml(raw) => {
                                     Event::Html(tagfilter(raw).into_owned().into())
                                 }
