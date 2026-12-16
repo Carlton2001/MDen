@@ -13,13 +13,13 @@ use syntect::{
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const MAX_LINE_BYTES: usize = 16 * 1024;
 const MAX_SPANS: usize = 1_000_000;
-/// PowerShell compiled by Oxyde’s scripts/syntax-dump
-/// so that no YAML parser ships; two-face leaves it out with the Rust regex backend.
+/// PowerShell compiled by Oxyde’s scripts/syntax-dump so that no YAML parser ships.
+/// It is looked up before two-face's own PowerShell grammar.
 const EXTRA_SYNTAXES: &[u8] = include_bytes!("../../../../assets/syntaxes/extra-syntaxes.packdump");
 /// Name, BLAKE3 of the source grammar and its compiled definition.
 type ExtraSyntaxes = Vec<(String, String, SyntaxDefinition)>;
 /// Suffixes and Markdown fence names read with another grammar. bat's TypeScript
-/// compiles to about 70 MiB of automata with the Rust regex backend; JavaScript
+/// compiled to about 70 MiB of automata with the Rust regex backend; JavaScript
 /// covers its comments, strings, numbers and shared keywords.
 const ALIASES: &[(&str, &str)] = &[
     ("xaml", "xml"),

@@ -27,8 +27,8 @@ toml.workspace = true
 unicode-segmentation.workspace = true
 unicode-width = "0.2"
 whatlang = "0.18"
-syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
-two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "regex-onig"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-onig"] }
 
 [dev-dependencies]
 gpui_platform.workspace = true

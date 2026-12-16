@@ -17,7 +17,7 @@ mden/
 │   ├── fonts/            # Inter, JetBrains Mono, New Computer Modern Math and their licences
 │   ├── icons/            # lucide/ command icons, mden/ logo variants
 │   ├── math/             # MiTeX Typst definitions and their licence
-│   ├── syntaxes/         # Precompiled extra grammars and their licences
+│   ├── syntaxes/         # Precompiled extra grammars, their licences and the Oniguruma licence
 │   └── themes/           # dark.toml, light.toml
 └── crates/
     ├── mden-core/        # Rope document, undo, Markdown block index, outline, change comparison, search
@@ -49,7 +49,7 @@ Add a crate when a responsibility is self-contained and shared by several crates
 | UI, text shaping, windowing, file dialogs | `gpui`, `gpui_platform` (Git, pinned to Zed `v1.31.0`, `default-features = false`, `wayland` on Linux) |
 | Text buffer | `ropey` |
 | Markdown | `pulldown-cmark` with exact source offsets |
-| Highlighting | `syntect`, `two-face`, plus a precompiled PowerShell grammar |
+| Highlighting | `syntect` with the Oniguruma regex engine, `two-face`, plus a precompiled PowerShell grammar |
 | Spell checking | Enchant 2 loaded at run time (`libloading`), Windows spell checking API (`windows`), `whatlang` |
 | File watching | `notify` |
 | Single instance | Unix socket and Wayland protocols on Linux, named pipe through `windows-sys` on Windows |
