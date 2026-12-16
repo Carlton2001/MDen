@@ -9,6 +9,7 @@ publish.workspace = true
 typeset = ["dep:mitex", "dep:mitex-spec-gen", "dep:typst", "dep:typst-svg"]
 
 [dependencies]
+mden-fonts.workspace = true
 mitex = { version = "0.2.4", optional = true }
 # Use the specification shipped with MiTeX rather than generating it with a local Typst.
 mitex-spec-gen = { version = "0.2.4", features = ["prebuilt"], optional = true }

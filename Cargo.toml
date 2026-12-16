@@ -3,6 +3,7 @@ members = [
     "crates/mden-app",
     "crates/mden-core",
     "crates/mden-export",
+    "crates/mden-fonts",
     "crates/mden-math",
     "crates/mden-ui",
 ]
@@ -18,6 +19,7 @@ gpui = { git = "https://github.com/zed-industries/zed.git", rev = "d62d34e7670e8
 gpui_platform = { git = "https://github.com/zed-industries/zed.git", rev = "d62d34e7670e83f6972ce583a54530bab66e8d9e", default-features = false }
 mden-core = { path = "crates/mden-core" }
 mden-export = { path = "crates/mden-export" }
+mden-fonts = { path = "crates/mden-fonts" }
 mden-math = { path = "crates/mden-math" }
 mden-ui = { path = "crates/mden-ui" }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["simd"] }

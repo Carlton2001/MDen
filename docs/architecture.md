@@ -21,6 +21,7 @@ mden/
 │   └── themes/           # dark.toml, light.toml
 └── crates/
     ├── mden-core/        # Rope document, undo, Markdown block index, outline, change comparison, search
+    ├── mden-fonts/       # Bundled fonts, embedded once for the interface, the exporters and formulas
     ├── mden-math/        # LaTeX formulas: MiTeX conversion, optional Typst typesetting to SVG
     ├── mden-export/      # Standalone HTML exporter and optional Typst PDF generator
     ├── mden-ui/          # GPUI views, editors, workspace, spell checking, desktop accent
@@ -29,9 +30,10 @@ mden/
 
 Dependencies form a strict DAG:
 
-* `mden-core`, `mden-math`: no workspace dependency.
-* `mden-export` → `mden-core`, `mden-math`
-* `mden-ui` → `mden-core`, `mden-export`, `mden-math`
+* `mden-core`, `mden-fonts`: no workspace dependency.
+* `mden-math` → `mden-fonts`
+* `mden-export` → `mden-core`, `mden-fonts`, `mden-math`
+* `mden-ui` → `mden-core`, `mden-export`, `mden-fonts`, `mden-math`
 * `mden-app` → `mden-ui`, `mden-core`, `mden-export`
 
 Add a crate when a responsibility is self-contained and shared by several crates, as `mden-math` is by the reader and the exporters, and update this page. Platform integration lives in target-gated modules of `mden-app`, with dependencies under `[target.'cfg(...)'.dependencies]`; the desktop accent and the spell checker stay in target-gated modules of `mden-ui`, which uses them directly.

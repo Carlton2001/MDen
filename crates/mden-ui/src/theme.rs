@@ -65,15 +65,15 @@ pub(crate) fn load_fonts(cx: &mut gpui::App) -> gpui::Result<()> {
 
     if !cx.has_global::<FontsLoaded>() {
         let faces: &[&[u8]] = &[
-            include_bytes!("../../../assets/fonts/inter/Inter-Regular.ttf"),
-            include_bytes!("../../../assets/fonts/inter/Inter-Italic.ttf"),
+            mden_fonts::INTER_REGULAR,
+            mden_fonts::INTER_ITALIC,
             // GPUI's Linux text system only uses the default instance of each variable font.
             #[cfg(target_os = "linux")]
-            include_bytes!("../../../assets/fonts/inter/Inter-Medium.ttf"),
+            mden_fonts::INTER_MEDIUM,
             #[cfg(target_os = "linux")]
-            include_bytes!("../../../assets/fonts/inter/Inter-SemiBold.ttf"),
-            include_bytes!("../../../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"),
-            include_bytes!("../../../assets/fonts/jetbrains-mono/JetBrainsMono-Italic.ttf"),
+            mden_fonts::INTER_SEMIBOLD,
+            mden_fonts::JETBRAINS_MONO_REGULAR,
+            mden_fonts::JETBRAINS_MONO_ITALIC,
         ];
         cx.text_system()
             .add_fonts(faces.iter().copied().map(Cow::Borrowed).collect())?;

@@ -20,6 +20,7 @@ base64 = "0.22"
 fontdb = { version = "0.24", optional = true }
 image = { version = "0.25", default-features = false }
 mden-core.workspace = true
+mden-fonts.workspace = true
 mden-math.workspace = true
 percent-encoding = "2"
 pulldown-cmark = { workspace = true, features = ["html"] }

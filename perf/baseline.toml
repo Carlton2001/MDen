@@ -1,6 +1,6 @@
 # MDen performance baseline, recorded by scripts/perf.ps1 -Update on the development machine.
 binary_light_mb = 29.0
-binary_mb = 59.8
+binary_mb = 56.5
 parse_edit_ms = 1.007
 startup_5000_ms = 94.2
 memory_5000_mb = 147.9

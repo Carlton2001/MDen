@@ -16,7 +16,7 @@ use typst::{
 };
 
 /// The font of formulas, with its license in `assets/fonts/newcm`.
-pub const FONT: &[u8] = include_bytes!("../../../assets/fonts/newcm/NewCMMath-Regular.otf");
+pub use mden_fonts::NEW_CM_MATH as FONT;
 pub const FONT_FAMILY: &str = "New Computer Modern Math";
 
 /// Typst files defining the functions that converted formulas call, by absolute virtual path.

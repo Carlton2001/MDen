@@ -58,12 +58,12 @@ fn metadata(data: &[u8], index: u32) -> Option<FontInfo> {
 impl Catalog {
     fn new(system: Database) -> Self {
         let bundled: &[&[u8]] = &[
-            include_bytes!("../../../../assets/fonts/inter/Inter-Regular.ttf"),
-            include_bytes!("../../../../assets/fonts/inter/Inter-Italic.ttf"),
-            include_bytes!("../../../../assets/fonts/inter/Inter-SemiBold.ttf"),
-            include_bytes!("../../../../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"),
-            include_bytes!("../../../../assets/fonts/jetbrains-mono/JetBrainsMono-Italic.ttf"),
-            mden_math::FONT,
+            mden_fonts::INTER_REGULAR,
+            mden_fonts::INTER_ITALIC,
+            mden_fonts::INTER_SEMIBOLD,
+            mden_fonts::JETBRAINS_MONO_REGULAR,
+            mden_fonts::JETBRAINS_MONO_ITALIC,
+            mden_fonts::NEW_CM_MATH,
         ];
         let mut book = FontBook::new();
         let mut slots = Vec::new();
@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn system_font_embedding_restrictions_are_respected() -> Result<(), ttf_parser::FaceParsingError>
     {
-        let mut bytes = include_bytes!("../../../../assets/fonts/inter/Inter-Regular.ttf").to_vec();
+        let mut bytes = mden_fonts::INTER_REGULAR.to_vec();
         let face = Face::parse(&bytes, 0)?;
         assert!(embeddable(&face));
         let offset = face
