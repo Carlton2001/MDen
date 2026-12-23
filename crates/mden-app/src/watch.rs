@@ -1,11 +1,12 @@
 use std::{
     collections::HashSet,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use mden_ui::WatchRequest;
 use notify::{
-    Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+    Config, ErrorKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
     event::{AccessKind, AccessMode},
 };
 
@@ -71,7 +72,7 @@ impl FileWatch {
                 }
                 true
             });
-            match watcher.watch(folder, RecursiveMode::Recursive) {
+            match watch_tree(watcher, folder) {
                 Ok(()) => {
                     self.folder = Some(folder.clone());
                     added = true;
@@ -121,16 +122,44 @@ impl FileWatch {
     }
 }
 
+/// Watches `folder` and its subfolders, except those the user cannot read.
+fn watch_tree(watcher: &mut RecommendedWatcher, folder: &Path) -> notify::Result<()> {
+    match watcher.watch(folder, RecursiveMode::Recursive) {
+        Ok(()) => return Ok(()),
+        Err(error) if !is_inaccessible(&error) || error.paths.iter().any(|path| path == folder) => {
+            return Err(error);
+        }
+        // inotify needs a watch per subfolder, and `notify` stops at the first one refused.
+        // `folder` is watched by then: add each of its subfolders separately.
+        Err(_) => {}
+    }
+    for entry in fs::read_dir(folder)?.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && let Err(error) = watch_tree(watcher, &entry.path())
+            && !is_inaccessible(&error)
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a folder is refused to the user, or was removed while its parent was being read.
+fn is_inaccessible(error: &notify::Error) -> bool {
+    match &error.kind {
+        ErrorKind::Io(error) => error.kind() == io::ErrorKind::PermissionDenied,
+        ErrorKind::PathNotFound => true,
+        _ => false,
+    }
+}
+
 fn is_change(kind: EventKind) -> bool {
     !kind.is_access() || kind == EventKind::Access(AccessKind::Close(AccessMode::Write))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        time::{Duration, Instant},
-    };
+    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -188,6 +217,58 @@ mod tests {
         let replacement = nested.join("replacement.md");
         fs::write(&replacement, "created in the replacement folder")?;
         assert!(wait_for_file(&events, &replacement, Instant::now()));
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn watches_the_rest_of_a_folder_with_refused_subfolders()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().join("notes");
+        // Whatever the order of the entries, some folders come after a refused one.
+        let mut readable = vec![root.clone()];
+        let mut refused = Vec::new();
+        for parent in ["", "a", "b"].map(|name| root.join(name)) {
+            for index in 0..4 {
+                readable.push(parent.join(format!("readable-{index}")));
+                refused.push(parent.join(format!("refused-{index}")));
+            }
+        }
+        for path in readable.iter().chain(&refused) {
+            fs::create_dir_all(path)?;
+        }
+        let set_mode = |mode| {
+            refused
+                .iter()
+                .try_for_each(|path| fs::set_permissions(path, fs::Permissions::from_mode(mode)))
+        };
+        set_mode(0o000)?;
+        if fs::read_dir(&refused[0]).is_ok() {
+            return Ok(()); // Nothing is refused to root.
+        }
+
+        let (sender, events) = async_channel::unbounded();
+        let mut watcher = FileWatch::new(sender)?;
+        let added = watcher.set_paths(WatchRequest {
+            folder: Some(root.clone()),
+            files: vec![],
+            changed_ancestors: vec![],
+        });
+        let mut missed = Vec::new();
+        for folder in &readable {
+            let path = folder.join("note.md");
+            fs::write(&path, "created externally")?;
+            if !wait_for_file(&events, &path, Instant::now()) {
+                missed.push(path);
+            }
+        }
+        // Lets the temporary folder be removed.
+        set_mode(0o700)?;
+        assert_eq!(added, Ok(true));
+        assert!(missed.is_empty(), "no event for {missed:?}");
         Ok(())
     }
 

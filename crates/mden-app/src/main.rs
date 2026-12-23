@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::{cell::RefCell, env, error::Error, fs, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{AppContext, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions};
@@ -9,6 +11,8 @@ use mden_ui::{
 };
 
 mod activation;
+#[cfg(windows)]
+mod console;
 mod ipc;
 mod perf;
 mod watch;
@@ -16,6 +20,23 @@ mod watch;
 use watch::FileEvent;
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // A window attached to a terminal would close with it: only commands and errors use it.
+    #[cfg(windows)]
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument.as_encoded_bytes().starts_with(b"-"))
+    {
+        console::attach();
+    }
+    let result = run();
+    #[cfg(windows)]
+    if result.is_err() {
+        console::attach();
+    }
+    result
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let path = match args.next() {
         None => None,

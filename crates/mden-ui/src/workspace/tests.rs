@@ -5969,8 +5969,9 @@ fn the_find_bar_searches_the_source_and_replaces_matches() -> Result<(), Box<dyn
                 })?;
                 // The status bar's third command, after the folder and outline toggles.
                 let toggle = |window: &mut Window| {
+                    let frame = WindowFrame::new(window).content_bounds(window);
                     let bar = BAR_HEIGHT.to_pixels(window.rem_size());
-                    point(bar * 2.5, window.viewport_size().height - bar / 2.)
+                    point(frame.left() + bar * 2.5, frame.bottom() - bar / 2.)
                 };
                 step!(cx, |root, window, cx| {
                     click_at(toggle(window), MouseButton::Left, window, cx);

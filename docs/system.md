@@ -10,9 +10,15 @@ Run one primary instance per user and graphical session. A later launch with a f
 * **Linux / Wayland.** Use a Unix socket at `$XDG_RUNTIME_DIR/mden-<session>.sock` with a stable key derived from the Wayland display socket. When an `XDG_ACTIVATION_TOKEN` is available, forward it with the open request. Use the existing surface to request `xdg-activation` through GPUI or a Wayland adapter in `mden-app` where supported. The file opens regardless of whether focus is available. See the [Wayland activation protocol](https://github.com/wayland-mirror/wayland-protocols/blob/main/staging/xdg-activation/xdg-activation-v1.xml).
 * **Concurrent launch and recovery.** Claim primary ownership atomically within the session. If the primary is still starting, the secondary retries the connection with a timeout. Recover from a stale socket only after confirming ownership is available. Acknowledge accepted requests before the secondary exits.
 
+## Terminal output on Windows
+
+Release builds open no console (`windows_subsystem = "windows"`). Commands such as `--version` or `--export-html`, and startup errors, write to the terminal that started MDen, or to the redirected stream. A window opened from a terminal stays detached from it and survives its closing.
+
+Interactive shells do not wait for such a program. In PowerShell, pipe the command to wait for its output: `mden --version | Out-String`.
+
 ## External file watcher
 
-* Watch the current folder recursively with `notify`, including when the folder is inferred from the first file opened. Keep watching the parent directories of open files outside that tree so an atomic replacement of a file preserves its subscription.
+* Watch the current folder recursively with `notify`, including when the folder is inferred from the first file opened. Keep watching the parent directories of open files outside that tree so an atomic replacement of a file preserves its subscription. Skip subfolders the user cannot read and watch the rest of the tree.
 * Group events in `300 ms` batches and rebuild the folder index in the background when its contents may have changed. Recheck the index and open files when the window regains focus to catch missed events.
 * **Clean buffer (`!dirty`):** Reload automatically from disk while preserving viewport scroll anchor.
 * **Changes since the last reload.** Compare the reloaded document with the previously displayed text, block by block. In Reader, Split's Reader pane and Visual Editing, mark added blocks with a bar in the string color and rewritten blocks with a bar in the theme’s blue `modified` color in the left margin, and removed blocks with a short horizontal rule in the danger color where they disappeared, including when a run of blocks was replaced by fewer blocks. In Source and Split's Source pane, draw the same marks between the line numbers and the text, across every line of the changed blocks, and the removal rule above the line where blocks disappeared. Frontmatter changes mark the metadata block. Further reloads add to the marks, comparing with the text displayed before the first marked reload. Editing the document or **Acknowledge** clears the marks; the reloaded text is unchanged and the marks cannot be shown again.

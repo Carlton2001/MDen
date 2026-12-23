@@ -61,12 +61,13 @@ Inno Setup 6.3 or later.
 
 ```powershell
 cargo build --locked --release -p mden-app
-$mdenVersion = & .\target\release\mden.exe --version
+$mdenVersion = (Get-Item .\target\release\mden.exe).VersionInfo.ProductVersion
 ISCC "/DMdenVersion=$mdenVersion" packaging\windows\mden.iss
 ```
 
 The installer in `target\dist` adds a Start menu entry and offers Mden in
-Explorer's **Open with** menu for `.md` and `.markdown` files.
+Explorer's **Open with** menu for `.md` and `.markdown` files. `.cargo/config.toml`
+links the C runtime statically, so the program needs no Visual C++ redistributable.
 
 ## Application icons
 
