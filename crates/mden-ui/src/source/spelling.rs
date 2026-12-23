@@ -50,11 +50,9 @@ pub(super) struct Paragraph {
 
 /// The misspelt word under the pointer when the context menu opened.
 pub(super) struct Correction {
-    /// The revision `range` belongs to.
+    /// The revision `misspelling` belongs to.
     revision: u64,
-    range: Range<usize>,
-    word: String,
-    dictionary: usize,
+    misspelling: Misspelling,
     /// Filled in when the checker answers, which can wait for a check in progress.
     suggestions: Option<Vec<String>>,
     _lookup: gpui::Task<()>,
@@ -267,9 +265,8 @@ impl SourceEditor {
         let Some(speller) = Speller::system() else {
             return;
         };
-        let word = misspelling.word;
         let dictionary = misspelling.dictionary;
-        let lookup = word.clone();
+        let lookup = misspelling.word.clone();
         let task = cx.spawn(async move |editor, cx| {
             let suggestions = cx
                 .background_spawn(async move { speller.suggestions(dictionary, &lookup) })
@@ -283,9 +280,7 @@ impl SourceEditor {
         });
         self.spelling.correction = Some(Correction {
             revision: self.document.revision(),
-            range: misspelling.range,
-            word,
-            dictionary,
+            misspelling,
             suggestions: None,
             _lookup: task,
         });
@@ -305,15 +300,28 @@ impl SourceEditor {
         let i18n = I18n::get(cx);
         let owner = cx.weak_entity();
         let revision = correction.revision;
+        let misspelling = &correction.misspelling;
+        // An abbreviation such as `etc.` uses the period already there.
+        let period = self
+            .document
+            .rope()
+            .get_byte(misspelling.range.end)
+            .is_some_and(|byte| byte == b'.');
         let mut items: Vec<MenuItem> = correction
             .suggestions
             .iter()
             .flatten()
+            .filter_map(|suggestion| {
+                let replacement = suggestion
+                    .strip_suffix('.')
+                    .filter(|_| period)
+                    .unwrap_or(suggestion);
+                Some((suggestion, misspelling.corrected(replacement)?))
+            })
             .enumerate()
-            .map(|(index, suggestion)| {
+            .map(|(index, (suggestion, replacement))| {
                 let owner = owner.clone();
-                let range = correction.range.clone();
-                let replacement = suggestion.clone();
+                let range = misspelling.range.clone();
                 MenuItem::new(
                     ("spelling-suggestion", index),
                     Icon::Replace,
@@ -339,8 +347,8 @@ impl SourceEditor {
             ("spelling-ignore", Icon::EyeOff, Message::IgnoreWord, true),
         ] {
             let owner = owner.clone();
-            let word = correction.word.clone();
-            let dictionary = correction.dictionary;
+            let word = misspelling.word.clone();
+            let dictionary = misspelling.dictionary;
             let item = MenuItem::new(id, icon, i18n.text(label), move |_, cx| {
                 let _ = owner.update(cx, |editor, cx| {
                     editor.accept_word(dictionary, &word, ignore, cx)
@@ -616,6 +624,7 @@ mod tests {
                     range,
                     word: String::new(),
                     dictionary: 0,
+                    marks: Vec::new(),
                 })
                 .collect(),
             blocks: vec![(0, 0), (9, 1), (10, 1)],
@@ -667,6 +676,7 @@ mod tests {
                     range,
                     word: String::new(),
                     dictionary: 0,
+                    marks: Vec::new(),
                 })
                 .collect(),
             ..Spelling::default()

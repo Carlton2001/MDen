@@ -5548,7 +5548,8 @@ fn the_outline_follows_the_visible_caret_and_otherwise_the_view()
 #[ignore = "requires a native display server, Enchant or Windows and a French dictionary"]
 fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::error::Error>> {
     const MARKDOWN: &str = "Le chat dort sur le canapé du salon pendant que la pluie tombe \
-                            doucement sur le jardin, et il rêve d’une sourris.\n\n`sourris`\n";
+                            doucement sur le jardin, et il rêve d’une sour**ris**.\n\n`sourris`\n";
+    const WORD: &str = "sour**ris";
 
     let themes = Themes::load()?;
     let outcome = Rc::new(RefCell::new(Err(
@@ -5566,7 +5567,7 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
             window.on_next_frame(move |window, cx| {
                 let _ = press("ctrl-1", window, cx);
                 let editor = root.read(cx).active().editor.clone();
-                let word = MARKDOWN.find("sourris").unwrap_or_default();
+                let word = MARKDOWN.find(WORD).unwrap_or_default();
                 cx.spawn(async move |cx| {
                     let mut result = Err("the document was not checked".to_owned());
                     for _ in 0..100 {
@@ -5574,7 +5575,7 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                             .timer(std::time::Duration::from_millis(50))
                             .await;
                         match editor.read_with(cx, |editor, _| editor.misspelt_ranges()) {
-                            Some(ranges) if ranges == [word..word + "sourris".len()] => {
+                            Some(ranges) if ranges == [word..word + WORD.len()] => {
                                 result = Ok(());
                                 break;
                             }
@@ -5590,7 +5591,7 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                             .update_window(handle.into(), |_, window, cx| {
                                 let after = editor
                                     .read(cx)
-                                    .point_for_byte(word + "sourris".len())
+                                    .point_for_byte(word + WORD.len())
                                     .ok_or("the source did not paint")?;
                                 click_at(after, MouseButton::Right, window, cx);
                                 if editor.read(cx).has_correction() {
@@ -5737,6 +5738,58 @@ fn source_underlines_and_corrects_misspelt_words() -> Result<(), Box<dyn std::er
                                 break;
                             }
                         }
+                    }
+                    // Choosing a suggestion keeps the formatting marks inside the word.
+                    if result.is_ok() {
+                        result = cx
+                            .update_window(handle.into(), |_, window, cx| {
+                                let target = editor
+                                    .read(cx)
+                                    .point_for_byte(word + 2)
+                                    .ok_or("the source did not paint")?;
+                                window.draw(cx).clear(cx);
+                                crate::menu::probe::forget();
+                                click_at(target, MouseButton::Right, window, cx);
+                                Ok(())
+                            })
+                            .unwrap_or_else(|error| Err(error.to_string()));
+                    }
+                    if result.is_ok() {
+                        let mut item = None;
+                        for _ in 0..100 {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(20))
+                                .await;
+                            item = editor
+                                .read_with(cx, |editor, _| {
+                                    editor
+                                        .correction_suggestions()?
+                                        .iter()
+                                        .position(|word| word == "souris")
+                                })
+                                .and_then(|index| {
+                                    crate::menu::probe::bounds(&format!(
+                                        "spelling-suggestion-{index}"
+                                    ))
+                                });
+                            if item.is_some() {
+                                break;
+                            }
+                        }
+                        result = item
+                            .ok_or_else(|| "the menu did not suggest the word".to_owned())
+                            .and_then(|item| {
+                                cx.update_window(handle.into(), |_, window, cx| {
+                                    click_at(item.center(), MouseButton::Left, window, cx);
+                                    let text = editor.read(cx).document().rope().to_string();
+                                    if text == MARKDOWN.replace(WORD, "sour**is") {
+                                        Ok(())
+                                    } else {
+                                        Err(format!("the correction wrote {text:?}"))
+                                    }
+                                })
+                                .unwrap_or_else(|error| Err(error.to_string()))
+                            });
                     }
                     *finished.borrow_mut() = result;
                     cx.update(|cx| cx.quit());

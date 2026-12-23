@@ -1,7 +1,7 @@
 //! The spell checking API of Windows, with the languages installed in the system settings and
 //! the personal dictionary shared with the other applications.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use windows::{
     Win32::{
@@ -68,6 +68,27 @@ fn strings(list: &IEnumString) -> Vec<String> {
     strings
 }
 
+/// The bytes of `word` that `len` UTF-16 units from the unit `start` cover, or the whole word
+/// when they do not fall on characters.
+fn bytes(word: &str, start: u32, len: u32) -> Range<usize> {
+    let offset = |target: usize| {
+        let mut units = 0;
+        word.char_indices()
+            .map(|(byte, c)| (byte, c.len_utf16()))
+            .chain([(word.len(), 0)])
+            .find_map(|(byte, len)| {
+                let found = units == target;
+                units += len;
+                found.then_some(byte)
+            })
+    };
+    let (start, len) = (start as usize, len as usize);
+    match (offset(start), offset(start + len)) {
+        (Some(start), Some(end)) if start < end => start..end,
+        _ => 0..word.len(),
+    }
+}
+
 impl super::Backend for SpellChecking {
     fn dictionaries(&mut self) -> Vec<String> {
         // SAFETY: the factory is live.
@@ -76,23 +97,25 @@ impl super::Backend for SpellChecking {
             .unwrap_or_default()
     }
 
-    fn check(&mut self, dictionary: &str, word: &str) -> bool {
-        let Some(checker) = self.checker(dictionary) else {
-            return true;
-        };
+    fn check(&mut self, dictionary: &str, word: &str) -> Option<Range<usize>> {
+        let checker = self.checker(dictionary)?;
         // SAFETY: the checker is live and the word is a valid string.
         unsafe {
-            let Ok(errors) = checker.Check(&HSTRING::from(word)) else {
-                return true;
-            };
+            let errors = checker.Check(&HSTRING::from(word)).ok()?;
             let mut error: Option<ISpellingError> = None;
             if errors.Next(&mut error) != S_OK {
-                return true;
+                return None;
             }
-            error.is_none_or(|error| {
-                error
-                    .CorrectiveAction()
-                    .is_ok_and(|action| action == CORRECTIVE_ACTION_NONE)
+            let error = error?;
+            if error
+                .CorrectiveAction()
+                .is_ok_and(|action| action == CORRECTIVE_ACTION_NONE)
+            {
+                return None;
+            }
+            Some(match (error.StartIndex(), error.Length()) {
+                (Ok(start), Ok(len)) => bytes(word, start, len),
+                _ => 0..word.len(),
             })
         }
     }
@@ -126,14 +149,37 @@ impl super::Backend for SpellChecking {
 mod tests {
     use super::{super::Backend, *};
 
+    #[test]
+    fn locates_utf16_units_in_bytes() {
+        assert_eq!(bytes("l’étté", 2, 4), 4..10);
+        assert_eq!(bytes("étté", 0, 4), 0..6);
+        // Inside a surrogate pair, past the end, or empty: the whole word.
+        assert_eq!(bytes("😀a", 1, 2), 0..5);
+        assert_eq!(bytes("mot", 1, 9), 0..3);
+        assert_eq!(bytes("mot", 1, 0), 0..3);
+    }
+
+    #[test]
+    #[ignore = "needs the French (France) language pack"]
+    fn leaves_the_elided_article_out_of_the_misspelt_part() {
+        let mut checking = SpellChecking::open().expect("spell checker");
+        assert_eq!(checking.check("fr-FR", "l'aperçu"), None);
+        for word in ["l'aperc", "l’aperc", "qu'aperc"] {
+            let part = checking.check("fr-FR", word).expect("misspelt");
+            assert_eq!(&word[part], "aperc");
+        }
+        assert_eq!(checking.check("fr-FR", "aujourd'huit"), Some(0..12));
+        assert_eq!(checking.suggest("fr-FR", "aperc")[0], "aperçu");
+    }
+
     /// Runs against the checker of the system, with English (United States) installed.
     #[test]
     #[ignore = "needs the English (United States) language pack"]
     fn checks_with_the_system_languages() {
         let mut checking = SpellChecking::open().expect("spell checker");
         assert!(checking.dictionaries().iter().any(|tag| tag == "en-US"));
-        assert!(checking.check("en-US", "garden"));
-        assert!(!checking.check("en-US", "gardden"));
+        assert_eq!(checking.check("en-US", "garden"), None);
+        assert_eq!(checking.check("en-US", "gardden"), Some(0..7));
         assert!(
             checking
                 .suggest("en-US", "gardden")

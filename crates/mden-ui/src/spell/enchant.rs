@@ -6,6 +6,7 @@
 use std::{
     collections::HashMap,
     ffi::{CStr, CString, c_char, c_int, c_void},
+    ops::Range,
     ptr,
 };
 
@@ -122,12 +123,12 @@ impl super::Backend for Enchant {
         tags
     }
 
-    fn check(&mut self, dictionary: &str, word: &str) -> bool {
-        let Some(dict) = self.dict(dictionary) else {
-            return true;
-        };
+    fn check(&mut self, dictionary: &str, word: &str) -> Option<Range<usize>> {
+        let dict = self.dict(dictionary)?;
         // SAFETY: the dictionary is live and the word is passed with its length.
-        unsafe { (self.api.check)(dict, word.as_ptr().cast(), word.len() as isize) <= 0 }
+        let result = unsafe { (self.api.check)(dict, word.as_ptr().cast(), word.len() as isize) };
+        // Enchant checks and corrects the word as a whole, with any elided article.
+        (result > 0).then_some(0..word.len())
     }
 
     fn suggest(&mut self, dictionary: &str, word: &str) -> Vec<String> {
@@ -195,9 +196,9 @@ mod tests {
             .find(|tag| tag.starts_with("fr"))
             .expect("French dictionary")
             .clone();
-        assert!(enchant.check(&french, "été"));
-        assert!(enchant.check(&french, "l'école"));
-        assert!(!enchant.check(&french, "sourris"));
+        assert_eq!(enchant.check(&french, "été"), None);
+        assert_eq!(enchant.check(&french, "l'école"), None);
+        assert_eq!(enchant.check(&french, "sourris"), Some(0..7));
         assert!(
             enchant
                 .suggest(&french, "sourris")

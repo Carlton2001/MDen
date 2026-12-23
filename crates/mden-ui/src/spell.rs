@@ -36,6 +36,8 @@ const CACHED_WORDS: usize = 100_000;
 /// Languages remembered per block content.
 const CACHED_BLOCKS: usize = 20_000;
 const SUGGESTIONS: usize = 6;
+/// Compounds longer than this on either side of a word are not looked up as a whole.
+const COMPOUND_REACH: usize = 64;
 /// Words checked per request, so that suggestions need not wait for a whole document.
 const CHECK_BATCH: usize = 256;
 
@@ -43,8 +45,10 @@ const CHECK_BATCH: usize = 256;
 pub(crate) trait Backend {
     /// The tags of the installed dictionaries, such as `fr_FR` or `en-US`.
     fn dictionaries(&mut self) -> Vec<String>;
-    /// Whether `word` is spelt correctly, or cannot be checked.
-    fn check(&mut self, dictionary: &str, word: &str) -> bool;
+    /// The misspelt part of `word`, which can leave out an elided article as in `l'aperc`, or
+    /// `None` when the word is spelt correctly or cannot be checked.
+    fn check(&mut self, dictionary: &str, word: &str) -> Option<Range<usize>>;
+    /// Replacements for a misspelt part found by [`Self::check`].
     fn suggest(&mut self, dictionary: &str, word: &str) -> Vec<String>;
     /// Adds `word` to the personal dictionary of the user.
     fn add(&mut self, dictionary: &str, word: &str);
@@ -60,6 +64,9 @@ fn open_system() -> Option<Box<dyn Backend>> {
     #[allow(unreachable_code)]
     None
 }
+
+/// The misspelt part of a word, or `None` when the word is correct.
+type Verdict = Option<Range<usize>>;
 
 type Request = Box<dyn FnOnce(&mut dyn Backend) + Send>;
 
@@ -89,7 +96,7 @@ pub(crate) struct Speller {
     dictionaries: Vec<String>,
     languages: HashMap<Lang, usize>,
     fallback: usize,
-    words: Mutex<Vec<HashMap<String, bool>>>,
+    words: Mutex<Vec<HashMap<String, Verdict>>>,
     /// Words remembered per dictionary before the cache is cleared.
     capacity: usize,
     blocks: Mutex<HashMap<u64, Detected>>,
@@ -103,7 +110,7 @@ pub(crate) struct Checked {
     pub blocks: Vec<(usize, usize)>,
 }
 
-/// A misspelt word of the document, with the dictionary it was checked against.
+/// A misspelt word of the document, or its misspelt part, with the dictionary it was checked against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Misspelling {
     /// The source of the word, including any formatting marks inside it.
@@ -111,6 +118,73 @@ pub(crate) struct Misspelling {
     /// The word as displayed, without formatting marks.
     pub word: String,
     pub dictionary: usize,
+    /// The formatting marks inside `range`, in order.
+    pub marks: Vec<Mark>,
+}
+
+/// Formatting marks inside a displayed word, such as the first `**` of `sour**ris**`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Mark {
+    /// The offset in the word of the letter that follows the marks.
+    at: usize,
+    source: String,
+    /// Whether they open or close Markdown formatting, which must then touch a letter.
+    opens: bool,
+    closes: bool,
+}
+
+impl Misspelling {
+    /// The source that displays `replacement` instead of the word and keeps the marks around the
+    /// letters they format, or `None` when the replacement leaves them no letter.
+    pub(crate) fn corrected(&self, replacement: &str) -> Option<String> {
+        let old: Vec<char> = self.word.chars().collect();
+        let new: Vec<char> = replacement.chars().collect();
+        let same = |(old, new): &(&char, &char)| old == new;
+        let prefix = old.iter().zip(&new).take_while(same).count();
+        let suffix = old[prefix..]
+            .iter()
+            .rev()
+            .zip(new[prefix..].iter().rev())
+            .take_while(same)
+            .count();
+        // Marks beside a space or punctuation can stop being formatting.
+        let letter =
+            |c: char| !c.is_whitespace() && !c.is_ascii_punctuation() && !"’‘‐‑–".contains(c);
+        let mut corrected = String::with_capacity(replacement.len());
+        let mut copied = 0;
+        for (index, mark) in self.marks.iter().enumerate() {
+            let at = self.word[..mark.at].chars().count();
+            // At least one letter stays between marks and at both ends.
+            let first = copied + 1;
+            let last = new.len().checked_sub(self.marks.len() - index)?;
+            if first > last {
+                return None;
+            }
+            let near = if at <= prefix {
+                at
+            } else if at >= old.len() - suffix {
+                at + new.len() - old.len()
+            } else {
+                at.min(new.len() - suffix)
+            }
+            .clamp(first, last);
+            let fits = |&at: &usize| {
+                (!mark.opens || letter(new[at])) && (!mark.closes || letter(new[at - 1]))
+            };
+            let after = (near..=last).find(fits);
+            let before = (first..=near).rev().find(fits);
+            let at = if mark.opens {
+                after.or(before)
+            } else {
+                before.or(after)
+            }?;
+            corrected.extend(&new[copied..at]);
+            corrected.push_str(&mark.source);
+            copied = at;
+        }
+        corrected.extend(&new[copied..]);
+        Some(corrected)
+    }
 }
 
 impl Speller {
@@ -294,16 +368,16 @@ impl Speller {
                 });
             }
         }
-        let query: Vec<(usize, &str)> = plans
+        let query: Vec<(usize, &str, Range<usize>)> = plans
             .iter()
             .flat_map(|plan| {
                 plan.words
                     .iter()
-                    .map(|(segment, range)| (plan.dictionary, &segment.text[range.clone()]))
+                    .map(|(segment, range)| (plan.dictionary, segment.text.as_str(), range.clone()))
             })
             .collect();
-        let mut verdicts: Vec<Vec<bool>> = Vec::with_capacity(plans.len());
-        let mut answers = self.correct(&query).into_iter();
+        let mut verdicts: Vec<Vec<Verdict>> = Vec::with_capacity(plans.len());
+        let mut answers = self.judge(&query).into_iter();
         for plan in &plans {
             verdicts.push(answers.by_ref().take(plan.words.len()).collect());
         }
@@ -315,17 +389,18 @@ impl Speller {
                 continue;
             }
             checked.push((plan.start, plan.dictionary));
-            misspellings.extend(
-                plan.words
-                    .iter()
-                    .zip(verdicts)
-                    .filter(|(_, correct)| !**correct)
-                    .map(|((segment, range), _)| Misspelling {
+            misspellings.extend(plan.words.iter().zip(verdicts).filter_map(
+                |((segment, range), verdict)| {
+                    let part = verdict.as_ref()?;
+                    let range = range.start + part.start..range.start + part.end;
+                    Some(Misspelling {
                         range: segment.source(range.start, false)..segment.source(range.end, true),
                         word: segment.text[range.clone()].to_owned(),
                         dictionary: plan.dictionary,
-                    }),
-            );
+                        marks: segment.marks(&range),
+                    })
+                },
+            ));
         }
         Checked {
             misspellings,
@@ -335,7 +410,7 @@ impl Speller {
 
     /// Checks the blocks of which most words are unknown with the other installed dictionaries,
     /// keeping the one that knows most of them, or leaves them out when none does.
-    fn reconsider(&self, plans: &mut [Planned], verdicts: &mut [Vec<bool>]) {
+    fn reconsider(&self, plans: &mut [Planned], verdicts: &mut [Vec<Verdict>]) {
         let suspicious: Vec<usize> = plans
             .iter()
             .zip(verdicts.iter())
@@ -354,23 +429,21 @@ impl Speller {
             let plan = &plans[index];
             for &dictionary in &alternatives {
                 if dictionary != plan.dictionary {
-                    query.extend(
-                        plan.words
-                            .iter()
-                            .map(|(segment, range)| (dictionary, &segment.text[range.clone()])),
-                    );
+                    query.extend(plan.words.iter().map(|(segment, range)| {
+                        (dictionary, segment.text.as_str(), range.clone())
+                    }));
                 }
             }
         }
-        let mut answers = self.correct(&query).into_iter();
+        let mut answers = self.judge(&query).into_iter();
         for &index in &suspicious {
             let plan = &mut plans[index];
-            let mut best: Option<(usize, Vec<bool>)> = None;
+            let mut best: Option<(usize, Vec<Verdict>)> = None;
             for &dictionary in &alternatives {
                 if dictionary == plan.dictionary {
                     continue;
                 }
-                let found: Vec<bool> = answers.by_ref().take(plan.words.len()).collect();
+                let found: Vec<Verdict> = answers.by_ref().take(plan.words.len()).collect();
                 let (unknown, _) = unknown_words(plan, &found);
                 if !foreign(plan, &found)
                     && best
@@ -391,8 +464,39 @@ impl Speller {
         }
     }
 
-    /// Whether each word is correct in its dictionary, asking the checker for those not cached.
-    fn correct(&self, words: &[(usize, &str)]) -> Vec<bool> {
+    /// The verdict on the word at each range of a text in its dictionary. A word unknown on its
+    /// own is correct when the dictionary knows the compound it is a part of, as in `week-end`,
+    /// or the abbreviation it makes with the period that follows, as in `etc.`.
+    fn judge(&self, words: &[(usize, &str, Range<usize>)]) -> Vec<Verdict> {
+        let query: Vec<(usize, &str)> = words
+            .iter()
+            .map(|(dictionary, text, range)| (*dictionary, &text[range.clone()]))
+            .collect();
+        let mut verdicts = self.verdicts(&query);
+        let mut indices = Vec::new();
+        let mut query = Vec::new();
+        for (index, (dictionary, text, range)) in words.iter().enumerate() {
+            if verdicts[index].is_none() {
+                continue;
+            }
+            let abbreviation = text[range.end..]
+                .starts_with('.')
+                .then(|| range.start..range.end + 1);
+            for form in compound(text, range).into_iter().chain(abbreviation) {
+                indices.push(index);
+                query.push((*dictionary, &text[form]));
+            }
+        }
+        for (index, verdict) in indices.into_iter().zip(self.verdicts(&query)) {
+            if verdict.is_none() {
+                verdicts[index] = None;
+            }
+        }
+        verdicts
+    }
+
+    /// The verdict on each word in its dictionary, asking the checker for those not cached.
+    fn verdicts(&self, words: &[(usize, &str)]) -> Vec<Verdict> {
         // Verdicts are read once, so that clearing the cache during the check loses none.
         let mut verdicts = Vec::with_capacity(words.len());
         let mut unknown: Vec<(usize, String)> = Vec::new();
@@ -400,14 +504,15 @@ impl Speller {
             let cache = self.words.lock().unwrap_or_else(|error| error.into_inner());
             let mut seen = HashSet::new();
             for &(dictionary, word) in words {
-                let verdict = cache[dictionary].get(word).copied();
+                let verdict = cache[dictionary].get(word).cloned();
                 if verdict.is_none() && seen.insert((dictionary, word)) {
                     unknown.push((dictionary, word.to_owned()));
                 }
                 verdicts.push(verdict);
             }
         }
-        let mut checked: Vec<HashMap<String, bool>> = vec![HashMap::new(); self.dictionaries.len()];
+        let mut checked: Vec<HashMap<String, Verdict>> =
+            vec![HashMap::new(); self.dictionaries.len()];
         for batch in unknown.chunks(CHECK_BATCH) {
             let tags = self.dictionaries.clone();
             let batch = batch.to_vec();
@@ -416,20 +521,23 @@ impl Speller {
                     batch
                         .into_iter()
                         .map(|(dictionary, word)| {
-                            let correct = backend.check(&tags[dictionary], &word);
-                            (dictionary, word, correct)
+                            let verdict = backend.check(&tags[dictionary], &word);
+                            (dictionary, word, verdict)
                         })
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
             let mut cache = self.words.lock().unwrap_or_else(|error| error.into_inner());
-            for (dictionary, word, correct) in results {
+            for (dictionary, word, verdict) in results {
                 if cache[dictionary].len() >= self.capacity {
                     cache[dictionary].clear();
                 }
                 // A word accepted meanwhile keeps its verdict.
-                let correct = *cache[dictionary].entry(word.clone()).or_insert(correct);
-                checked[dictionary].insert(word, correct);
+                let verdict = cache[dictionary]
+                    .entry(word.clone())
+                    .or_insert(verdict)
+                    .clone();
+                checked[dictionary].insert(word, verdict);
             }
         }
         let cache = self.words.lock().unwrap_or_else(|error| error.into_inner());
@@ -439,11 +547,11 @@ impl Speller {
             .map(|(&(dictionary, word), verdict)| {
                 cache[dictionary]
                     .get(word)
-                    .copied()
+                    .cloned()
                     .or(verdict)
-                    .or_else(|| checked[dictionary].get(word).copied())
+                    .or_else(|| checked[dictionary].get(word).cloned())
                     // A word the checker could not answer for stays unmarked.
-                    .unwrap_or(true)
+                    .flatten()
             })
             .collect()
     }
@@ -451,10 +559,11 @@ impl Speller {
     /// Replacements for `word`, best first.
     pub(crate) fn suggestions(&self, dictionary: usize, word: &str) -> Vec<String> {
         let tag = self.dictionaries[dictionary].clone();
-        let word = word.to_owned();
-        let mut suggestions = self
-            .run(move |backend| backend.suggest(&tag, &word))
+        let asked = word.to_owned();
+        let suggestions = self
+            .run(move |backend| backend.suggest(&tag, &asked))
             .unwrap_or_default();
+        let mut suggestions = with_apostrophes_of(word, suggestions);
         suggestions.truncate(SUGGESTIONS);
         suggestions
     }
@@ -463,7 +572,16 @@ impl Speller {
     pub(crate) fn accept(&self, dictionary: usize, word: &str, ignore: bool) {
         {
             let mut cache = self.words.lock().unwrap_or_else(|error| error.into_inner());
-            cache[dictionary].insert(word.to_owned(), true);
+            // The words it is the misspelt part of are now correct too.
+            for (known, verdict) in &mut cache[dictionary] {
+                if verdict
+                    .as_ref()
+                    .is_some_and(|part| known[part.clone()] == *word)
+                {
+                    *verdict = None;
+                }
+            }
+            cache[dictionary].insert(word.to_owned(), None);
         }
         let tag = self.dictionaries[dictionary].clone();
         let word = word.to_owned();
@@ -495,6 +613,8 @@ struct Segment {
     text: String,
     /// Where each piece of `text` starts, in `text` and in the document.
     pieces: Vec<(usize, usize)>,
+    /// The marks before each piece but the first, located in `text`.
+    marks: Vec<Mark>,
 }
 
 impl Segment {
@@ -507,6 +627,19 @@ impl Segment {
         );
         let (start, source) = self.pieces[index.saturating_sub(1)];
         source + offset - start
+    }
+
+    /// The marks inside `range`, located in the word it covers.
+    fn marks(&self, range: &Range<usize>) -> Vec<Mark> {
+        let first = self.marks.partition_point(|mark| mark.at <= range.start);
+        self.marks[first..]
+            .iter()
+            .take_while(|mark| mark.at < range.end)
+            .map(|mark| Mark {
+                at: mark.at - range.start,
+                ..mark.clone()
+            })
+            .collect()
     }
 }
 
@@ -527,6 +660,9 @@ impl Prose {
                 let mut current: Option<Segment> = None;
                 // Whether only formatting marks separate the next text from `current`.
                 let mut joined = false;
+                // Whether those marks open or close Markdown formatting.
+                let mut opens = false;
+                let mut closes = false;
                 for span in block.events() {
                     match span.event {
                         Event::Start(tag) if skipped > 0 || unchecked(tag) => {
@@ -537,8 +673,14 @@ impl Prose {
                             skipped -= 1;
                             joined = false;
                         }
-                        Event::Start(tag) => joined &= formatting(tag),
-                        Event::End(tag) => joined &= formatting_end(*tag),
+                        Event::Start(tag) => {
+                            joined &= formatting(tag);
+                            opens = true;
+                        }
+                        Event::End(tag) => {
+                            joined &= formatting_end(*tag);
+                            closes = true;
+                        }
                         Event::InlineHtml(_) => match &span.html {
                             Some(InlineHtml::Start(InlineStyle::Code)) => {
                                 code += 1;
@@ -562,7 +704,18 @@ impl Prose {
                             let start = span.byte_range.start;
                             match &mut current {
                                 Some(segment) if joined => {
-                                    segment.pieces.push((segment.text.len(), start));
+                                    let at = segment.text.len();
+                                    let end = segment.source(at, true);
+                                    // The parser can split a text without marks.
+                                    if end < start {
+                                        segment.pieces.push((at, start));
+                                        segment.marks.push(Mark {
+                                            at,
+                                            source: rope.byte_slice(end..start).to_string(),
+                                            opens,
+                                            closes,
+                                        });
+                                    }
                                     segment.text.push_str(text);
                                 }
                                 _ => {
@@ -570,10 +723,13 @@ impl Prose {
                                     current = Some(Segment {
                                         text: text.to_string(),
                                         pieces: vec![(0, start)],
+                                        marks: Vec::new(),
                                     });
                                 }
                             }
                             joined = true;
+                            opens = false;
+                            closes = false;
                         }
                         _ => joined = false,
                     }
@@ -671,11 +827,72 @@ fn checkable(word: &str) -> bool {
     letters >= 2
 }
 
+/// The compound that the word at `range` of `text` is a part of, such as `week-end` or
+/// `c'est-à-dire`. Parts with digits or inner capitals make no compound, since checkers accept
+/// them without knowing them.
+fn compound(text: &str, range: &Range<usize>) -> Option<Range<usize>> {
+    let hyphen = |c: char| matches!(c, '-' | '‐' | '‑');
+    // Accents can be written as combining marks.
+    let accent = |c: char| matches!(c, '\u{300}'..='\u{36f}');
+    let inside =
+        |c: char| c.is_alphanumeric() || hyphen(c) || accent(c) || matches!(c, '\'' | '’' | '_');
+    let before = &text[..range.start];
+    let after = &text[range.end..];
+    if !before.ends_with(hyphen) && !after.starts_with(hyphen) {
+        return None;
+    }
+    let mut start = range.start;
+    for c in before.chars().rev().take_while(|&c| inside(c)) {
+        start -= c.len_utf8();
+        if range.start - start > COMPOUND_REACH {
+            return None;
+        }
+    }
+    let mut end = range.end;
+    for c in after.chars().take_while(|&c| inside(c)) {
+        end += c.len_utf8();
+        if end - range.end > COMPOUND_REACH {
+            return None;
+        }
+    }
+    // Quotes and dangling hyphens around the compound are not part of it.
+    let edge = |c: char| !c.is_alphanumeric();
+    let found = text[start..end].trim_start_matches(edge);
+    let start = end - found.len();
+    let found = found.trim_end_matches(|c| edge(c) && !accent(c));
+    let end = start + found.len();
+    let mut previous = None;
+    for c in found.chars() {
+        let inner = previous.is_some_and(char::is_alphanumeric);
+        if c.is_numeric() || c == '_' || inner && c.is_uppercase() {
+            return None;
+        }
+        previous = Some(c);
+    }
+    (start < range.start || end > range.end).then_some(start..end)
+}
+
+/// `suggestions` for `word`, written with its kind of apostrophe, straight or typographic, as
+/// checkers use their own.
+fn with_apostrophes_of(word: &str, suggestions: Vec<String>) -> Vec<String> {
+    let (other, own) = match (word.contains('\''), word.contains('’')) {
+        (true, false) => ("’", "'"),
+        (false, true) => ("'", "’"),
+        _ => return suggestions,
+    };
+    let mut seen = HashSet::from([word.to_owned()]);
+    suggestions
+        .into_iter()
+        .map(|suggestion| suggestion.replace(other, own))
+        .filter(|suggestion| seen.insert(suggestion.clone()))
+        .collect()
+}
+
 /// The distinct words of `plan` unknown to its dictionary, and all its distinct words.
-fn unknown_words(plan: &Planned, verdicts: &[bool]) -> (usize, usize) {
+fn unknown_words(plan: &Planned, verdicts: &[Verdict]) -> (usize, usize) {
     let mut words: HashMap<&str, bool> = HashMap::new();
-    for ((segment, range), &correct) in plan.words.iter().zip(verdicts) {
-        words.insert(&segment.text[range.clone()], correct);
+    for ((segment, range), verdict) in plan.words.iter().zip(verdicts) {
+        words.insert(&segment.text[range.clone()], verdict.is_none());
     }
     let unknown = words.values().filter(|correct| !**correct).count();
     (unknown, words.len())
@@ -683,7 +900,7 @@ fn unknown_words(plan: &Planned, verdicts: &[bool]) -> (usize, usize) {
 
 /// Whether the dictionary of `plan` knows too few of its words for the block to be written in
 /// its language: half of the distinct words or more, from [`LANGUAGE_WORDS`] words.
-fn foreign(plan: &Planned, verdicts: &[bool]) -> bool {
+fn foreign(plan: &Planned, verdicts: &[Verdict]) -> bool {
     let (unknown, words) = unknown_words(plan, verdicts);
     words >= LANGUAGE_WORDS && unknown * 2 >= words
 }
@@ -825,7 +1042,8 @@ fn lang(code: &str) -> Option<Lang> {
 mod tests {
     use super::*;
 
-    /// Knows a few French and English words, and suggests by swapping the first two letters.
+    /// Knows a few French and English words, checks what follows `l'` on its own like Windows,
+    /// and suggests by swapping the first two letters.
     struct Fake {
         added: std::sync::Arc<Mutex<Vec<String>>>,
     }
@@ -861,6 +1079,9 @@ mod tests {
         "voir",
         "lien",
         "ou",
+        "week-end",
+        "tohu-bohu",
+        "etc.",
     ];
     const ENGLISH: &[&str] = &[
         "the", "cat", "sleeps", "on", "sofa", "in", "living", "room", "while", "rain", "falls",
@@ -874,14 +1095,17 @@ mod tests {
                 .to_vec()
         }
 
-        fn check(&mut self, dictionary: &str, word: &str) -> bool {
+        fn check(&mut self, dictionary: &str, word: &str) -> Verdict {
+            let start = if word.starts_with("l'") { 2 } else { 0 };
+            let part = &word[start..];
             let words = if dictionary.starts_with("fr") {
                 FRENCH
             } else {
                 ENGLISH
             };
-            words.contains(&word.to_lowercase().as_str())
-                || self.added.lock().unwrap().iter().any(|added| added == word)
+            let correct = words.contains(&part.to_lowercase().as_str())
+                || self.added.lock().unwrap().iter().any(|added| added == part);
+            (!correct).then_some(start..word.len())
         }
 
         fn suggest(&mut self, _: &str, word: &str) -> Vec<String> {
@@ -970,6 +1194,101 @@ mod tests {
         assert!(misspelt(&speller, "Un chatt").is_empty());
         speller.run(|_| ()).unwrap();
         assert_eq!(*added.lock().unwrap(), ["chatt"]);
+    }
+
+    #[test]
+    fn corrects_only_the_misspelt_part_of_an_elided_word() {
+        let (speller, _) = speller("fr-FR");
+        let text = "Voir l'étté et *l'ét*té, ou l'été.\n";
+        let document = Document::new(text, None);
+        let found = speller.misspellings(&Prose::new(&document), &[]);
+        let parts: Vec<(&str, &str)> = found
+            .iter()
+            .map(|misspelling| (misspelling.word.as_str(), &text[misspelling.range.clone()]))
+            .collect();
+        assert_eq!(parts, [("étté", "étté"), ("étté", "ét*té")]);
+        speller.accept(3, "étté", true);
+        assert!(misspelt(&speller, text).is_empty());
+    }
+
+    #[test]
+    fn corrections_keep_the_formatting_marks() {
+        let (speller, _) = speller("fr-FR");
+        for (text, replacement, corrected) in [
+            ("sour**ris**", "souris", "sour**is**"),
+            ("**sourr**is", "souris", "**sour**is"),
+            ("[sour](a.md)ris", "souris", "[sour](a.md)is"),
+            ("sour<b>ris</b>", "souris", "sour<b>is</b>"),
+            ("*so*u*rris*", "souris", "*so*u*ris*"),
+            ("sour~~ris~~", "chat", "cha~~t~~"),
+            // Marks beside an apostrophe or a hyphen would show as text.
+            ("aujourd**hui**", "aujourd'hui", "aujourd'**hui**"),
+            ("**aujourd**hui", "aujourd'hui", "**aujourd**'hui"),
+            ("dela**ba**", "de-la", "de-l**a**"),
+            // Each formatted part keeps a letter.
+            ("abc**d**", "ab", "a**b**"),
+            ("ab*c*d", "xy", ""),
+            ("sourris", "souris", "souris"),
+        ] {
+            let document = Document::new(text, None);
+            let found = speller.misspellings(&Prose::new(&document), &[]);
+            assert_eq!(found.len(), 1, "{text}");
+            let Some(source) = found[0].corrected(replacement) else {
+                assert_eq!(corrected, "", "{text}");
+                continue;
+            };
+            let mut edited = text.to_owned();
+            edited.replace_range(found[0].range.clone(), &source);
+            assert_eq!(edited, corrected);
+            let displayed: Vec<String> = Prose::new(&Document::new(&edited, None))
+                .blocks
+                .iter()
+                .flat_map(|block| &block.segments)
+                .map(|segment| segment.text.clone())
+                .collect();
+            assert_eq!(displayed, [replacement], "{edited}");
+        }
+    }
+
+    #[test]
+    fn knows_compounds_and_abbreviations_as_a_whole() {
+        let (speller, _) = speller("fr-FR");
+        let text = "Un week-end, « tohu-**bohu** », le chat etc. etc... mais etc sourris. \
+                    week-ennd week-end-2 aWeek-end";
+        let document = Document::new(text, None);
+        let french = speller.languages[&Lang::Fra];
+        let found: Vec<String> = speller
+            .misspellings(&Prose::new(&document), &[(0..text.len(), french)])
+            .into_iter()
+            .map(|misspelling| misspelling.word)
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "mais", "etc", "sourris", "week", "ennd", "week", "end", "end"
+            ]
+        );
+        let part = |text: &str, word: &str| {
+            let start = text.find(word).unwrap();
+            compound(text, &(start..start + word.len())).map(|range| text[range].to_owned())
+        };
+        assert_eq!(part("'c’est-à-dire-'", "dire").unwrap(), "c’est-à-dire");
+        assert_eq!(part("un mot", "mot"), None);
+        assert_eq!(part("- mot -", "mot"), None);
+        assert_eq!(part(&"mot-".repeat(100), "mot"), None);
+    }
+
+    #[test]
+    fn suggestions_keep_the_apostrophe_of_the_word() {
+        let suggest = |word: &str, suggestions: &[&str]| {
+            with_apostrophes_of(word, suggestions.iter().map(|s| s.to_string()).collect())
+        };
+        assert_eq!(suggest("aujourd’huit", &["aujourd'hui"]), ["aujourd’hui"]);
+        assert_eq!(
+            suggest("l'aperc", &["l’aperçu", "l'aperçu", "l’aperc", "percer"]),
+            ["l'aperçu", "percer"]
+        );
+        assert_eq!(suggest("lété", &["l’été"]), ["l’été"]);
     }
 
     #[test]
@@ -1084,6 +1403,24 @@ mod tests {
                 .collect();
             assert_eq!(found, ["sourris"], "{italian}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires the French dictionary of the system"]
+    fn the_system_checker_knows_compounds_and_abbreviations() {
+        let speller = Speller::system().expect("the system has no spell checker");
+        let french = speller.languages[&Lang::Fra];
+        let text = "Un week-end, un tohu-bohu, pêle-mêle, méli-mélo, socio-économique, etc. \
+                    Une chauve-sourris, peut-ètre, une sourris.";
+        let document = Document::new(text, None);
+        let found: Vec<String> = speller
+            .misspellings(&Prose::new(&document), &[(0..text.len(), french)])
+            .into_iter()
+            .map(|misspelling| misspelling.word)
+            .collect();
+        assert_eq!(found, ["sourris", "ètre", "sourris"]);
+        let suggestions = speller.suggestions(french, "aujourd’huit");
+        assert_eq!(suggestions[0], "aujourd’hui");
     }
 
     #[test]
