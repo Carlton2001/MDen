@@ -2,14 +2,14 @@
   "Cargo.lock": "7c629aee156140e2c92575911844525a429ddba9afec34e356a86da8efbb66c0",
   "Cargo.toml": "ab45e8a313075b6f785a41cdad84f7fd4c7c6a5ace386b69343ee8c21207dfcc",
   "about.toml": "7ace61590aa5b2d0634cc3615c1f5ef9e8b600fa055333f3f1631c471243d445",
-  "crates/mden-app/Cargo.toml": "0027784243c90774535bb5ae2b4df98dff37592b19e516a8c5e5f739e4e017d2",
+  "crates/mden-app/Cargo.toml": "969af5a9696432b7ce36e365e1629d29d76624726dd0aaeeb14adafe2500896d",
   "crates/mden-core/Cargo.toml": "134ed8a70f201324fd2fb53264c5e77f37bd1c0d33cf2a77e51135b7686f4fb8",
-  "crates/mden-export/Cargo.toml": "4e58ace3bc2be7bf284d6be0c6ea2a2d376380bf265ff73d8413e5a652761400",
+  "crates/mden-export/Cargo.toml": "c3561c0689c5afdfe8f692a780daaf54ae83a58caa158e61923ab6a16176236d",
   "crates/mden-fonts/Cargo.toml": "c9728e665fddf265e96283f9d801234bccf2ac89d8665e6ef041549185f7997d",
   "crates/mden-math/Cargo.toml": "91f633648acc421f132d17b744f1900b20b67f4b90f51f191c024481ebacbcee",
   "crates/mden-syntax/Cargo.toml": "b54142317e222712dbf1072d915239aea04b1641572d446c7b97c3707b2f6a0f",
-  "crates/mden-ui/Cargo.toml": "ab5715c5100c5ee35f21688361a8f1ed14759051afa6426795a3df6f8a65356c",
-  "licenses/dependencies/THIRD-PARTY-NOTICES.md": "c012ef9e8a93f3f6dcc16b7bfbb380a688e68426a05e0680091b1c10fd0dfa63",
+  "crates/mden-ui/Cargo.toml": "4e9d2c1ac84cb509fcee0942086bcdd4868f1266a5c302e3db2641c1b60df8b5",
+  "licenses/dependencies/THIRD-PARTY-NOTICES.md": "bffe14ab1bda1d5014d1c9b9e334efdb3a7ea669aadd57b66ab9b35bc8b3031d",
   "scripts/third-party-notices.hbs": "c818459bc0c294fcc7d21a46f67ca94b33d9bc07aca89e911a30f913c61a6dcd",
-  "scripts/update-third-party-licenses.py": "5479cf8a8af31ae6fe3d5e93b891423ff1979a9bcf10faaf8ad23cb2ee3abb80"
+  "scripts/update-third-party-licenses.py": "172c57d7d35ac90699deedcd2a9bda6b6f07a17c87fa3ff85ed53c23a5553a8c"
 }

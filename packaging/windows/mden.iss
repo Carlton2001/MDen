@@ -8,7 +8,7 @@
 
 [Setup]
 AppId=Mden.Markdown
-AppName=Mden
+AppName=MDen
 AppVersion={#MdenVersion}
 DefaultDirName={localappdata}\Programs\Mden
 DisableProgramGroupPage=yes
@@ -37,7 +37,7 @@ Source: "..\..\crates\mden-syntax\notices\*.txt"; DestDir: "{app}\licenses"; Fla
 Source: "..\..\crates\mden-syntax\notices\two-face-NOTICES.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Mden"; Filename: "{app}\mden.exe"
+Name: "{autoprograms}\MDen"; Filename: "{app}\mden.exe"
 
 [Registry]
 Root: HKA; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "Mden.Markdown"; ValueData: ""; Flags: uninsdeletevalue

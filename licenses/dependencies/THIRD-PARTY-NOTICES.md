@@ -13312,7 +13312,7 @@ the following restrictions:
 
 Original NOTICE, COPYRIGHT and AUTHORS files, identified by package and source path.
 
-## cfg_aliases 0.2.2 â€” NOTICES.md
+## cfg_aliases 0.2.2 — NOTICES.md
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13346,7 +13346,7 @@ The `cfg_aliases!` macro uses a lot of the code from [`tectonic_cfg_support::tar
 
 ~~~
 
-## citationberg 0.5.0 â€” NOTICE
+## citationberg 0.5.0 — NOTICE
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13363,7 +13363,7 @@ https://creativecommons.org/licenses/by-sa/3.0/
 
 ~~~
 
-## core-graphics 0.24.0 â€” COPYRIGHT
+## core-graphics 0.24.0 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13376,7 +13376,7 @@ copied, modified, or distributed except according to those terms.
 
 ~~~
 
-## core-text 21.0.0 â€” COPYRIGHT
+## core-text 21.0.0 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13389,7 +13389,7 @@ copied, modified, or distributed except according to those terms.
 
 ~~~
 
-## euclid 0.22.14 â€” COPYRIGHT
+## euclid 0.22.14 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13402,7 +13402,7 @@ copied, modified, or distributed except according to those terms.
 
 ~~~
 
-## fancy-regex 0.16.2 â€” AUTHORS
+## fancy-regex 0.16.2 — AUTHORS
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13419,7 +13419,7 @@ Keith Hall
 Jon Perry
 ~~~
 
-## hayagriva 0.8.1 â€” NOTICE
+## hayagriva 0.8.1 — NOTICE
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13435,7 +13435,7 @@ https://creativecommons.org/licenses/by-sa/3.0/
 
 ~~~
 
-## linebender_resource_handle 0.1.1 â€” AUTHORS
+## linebender_resource_handle 0.1.1 — AUTHORS
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13451,7 +13451,7 @@ Chad Brokaw
 
 ~~~
 
-## linux-raw-sys 0.12.1 â€” COPYRIGHT
+## linux-raw-sys 0.12.1 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13488,7 +13488,7 @@ at your option.
 
 ~~~
 
-## linux-raw-sys 0.4.15 â€” COPYRIGHT
+## linux-raw-sys 0.4.15 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13525,7 +13525,7 @@ at your option.
 
 ~~~
 
-## onig_sys 69.9.3 â€” oniguruma/AUTHORS
+## onig_sys 69.9.3 — oniguruma/AUTHORS
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13534,7 +13534,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
 
 ~~~
 
-## pixglyph 0.5.1 â€” NOTICE
+## pixglyph 0.5.1 — NOTICE
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13666,7 +13666,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ~~~
 
-## r-efi 5.3.0 â€” AUTHORS
+## r-efi 5.3.0 — AUTHORS
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13748,7 +13748,7 @@ AUTHORS: (ordered alphabetically)
 
 ~~~
 
-## r-efi 6.0.0 â€” AUTHORS
+## r-efi 6.0.0 — AUTHORS
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13831,7 +13831,7 @@ AUTHORS: (ordered alphabetically)
 
 ~~~
 
-## rand 0.10.4 â€” COPYRIGHT
+## rand 0.10.4 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13851,7 +13851,7 @@ published under these same licenses.
 
 ~~~
 
-## rand 0.8.8 â€” COPYRIGHT
+## rand 0.8.8 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13871,7 +13871,7 @@ published under these same licenses.
 
 ~~~
 
-## rand 0.9.5 â€” COPYRIGHT
+## rand 0.9.5 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13891,7 +13891,7 @@ published under these same licenses.
 
 ~~~
 
-## rand_chacha 0.3.1 â€” COPYRIGHT
+## rand_chacha 0.3.1 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13911,7 +13911,7 @@ published under these same licenses.
 
 ~~~
 
-## rand_chacha 0.9.0 â€” COPYRIGHT
+## rand_chacha 0.9.0 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13931,7 +13931,7 @@ published under these same licenses.
 
 ~~~
 
-## rand_core 0.10.1 â€” COPYRIGHT
+## rand_core 0.10.1 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13948,27 +13948,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 
 ~~~
 
-## rand_core 0.6.4 â€” COPYRIGHT
-
-Source: registry+https://github.com/rust-lang/crates.io-index
-
-~~~text
-Copyrights in the Rand project are retained by their contributors. No
-copyright assignment is required to contribute to the Rand project.
-
-For full authorship information, see the version control history.
-
-Except as otherwise noted (below and/or in individual files), Rand is
-licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
-<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
-<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
-
-The Rand project includes code from the Rust project
-published under these same licenses.
-
-~~~
-
-## rand_core 0.9.5 â€” COPYRIGHT
+## rand_core 0.6.4 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -13988,7 +13968,7 @@ published under these same licenses.
 
 ~~~
 
-## rand_pcg 0.10.3 â€” COPYRIGHT
+## rand_core 0.9.5 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -14008,7 +13988,27 @@ published under these same licenses.
 
 ~~~
 
-## rustix 0.38.44 â€” COPYRIGHT
+## rand_pcg 0.10.3 — COPYRIGHT
+
+Source: registry+https://github.com/rust-lang/crates.io-index
+
+~~~text
+Copyrights in the Rand project are retained by their contributors. No
+copyright assignment is required to contribute to the Rand project.
+
+For full authorship information, see the version control history.
+
+Except as otherwise noted (below and/or in individual files), Rand is
+licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
+<http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+
+The Rand project includes code from the Rust project
+published under these same licenses.
+
+~~~
+
+## rustix 0.38.44 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -14045,7 +14045,7 @@ at your option.
 
 ~~~
 
-## rustix 1.1.6 â€” COPYRIGHT
+## rustix 1.1.6 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -14082,7 +14082,7 @@ at your option.
 
 ~~~
 
-## sha1_smol 1.0.1 â€” AUTHORS
+## sha1_smol 1.0.1 — AUTHORS
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -14092,7 +14092,7 @@ Source: registry+https://github.com/rust-lang/crates.io-index
 
 ~~~
 
-## simplecss 0.2.2 â€” AUTHORS
+## simplecss 0.2.2 — AUTHORS
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -14107,7 +14107,7 @@ Yevhenii Reizner
 
 ~~~
 
-## subsetter 0.2.6 â€” NOTICE
+## subsetter 0.2.6 — NOTICE
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -14647,7 +14647,7 @@ SOFTWARE.
 
 ~~~
 
-## svg2pdf 0.12.0 â€” NOTICE
+## svg2pdf 0.12.0 — NOTICE
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16294,7 +16294,7 @@ Attribution-ShareAlike 4.0 International
 ================================================================================
 ~~~
 
-## svgtypes 0.15.3 â€” AUTHORS
+## svgtypes 0.15.3 — AUTHORS
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16309,7 +16309,7 @@ Yevhenii Reizner
 
 ~~~
 
-## svgtypes 0.16.2 â€” AUTHORS
+## svgtypes 0.16.2 — AUTHORS
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16324,7 +16324,7 @@ Yevhenii Reizner
 
 ~~~
 
-## tiff 0.11.3 â€” tests/COPYRIGHT
+## tiff 0.11.3 — tests/COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16340,7 +16340,7 @@ usda/*.tif
 
 ~~~
 
-## typst-assets 0.13.1 â€” NOTICE
+## typst-assets 0.13.1 — NOTICE
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16795,7 +16795,7 @@ http://creativecommons.org/publicdomain/zero/1.0/
 
 ~~~
 
-## unicode-bidi 0.3.18 â€” AUTHORS
+## unicode-bidi 0.3.18 — AUTHORS
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16807,7 +16807,7 @@ Behnam Esfahbod <behnam@zwnj.org>
 
 ~~~
 
-## unicode-bidi 0.3.18 â€” COPYRIGHT
+## unicode-bidi 0.3.18 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16823,7 +16823,7 @@ according to those terms.
 
 ~~~
 
-## unicode-normalization 0.1.26 â€” COPYRIGHT
+## unicode-normalization 0.1.26 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16838,7 +16838,7 @@ according to those terms.
 
 ~~~
 
-## unicode-properties 0.1.3 â€” COPYRIGHT
+## unicode-properties 0.1.3 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16853,7 +16853,7 @@ according to those terms.
 
 ~~~
 
-## unicode-segmentation 1.13.3 â€” COPYRIGHT
+## unicode-segmentation 1.13.3 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16868,7 +16868,7 @@ according to those terms.
 
 ~~~
 
-## unicode-width 0.2.3 â€” COPYRIGHT
+## unicode-width 0.2.3 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16883,7 +16883,7 @@ according to those terms.
 
 ~~~
 
-## utf8_iter 1.1.0 â€” COPYRIGHT
+## utf8_iter 1.1.0 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 
@@ -16933,7 +16933,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 
 ~~~
 
-## utf_types 1.0.0 â€” COPYRIGHT
+## utf_types 1.0.0 — COPYRIGHT
 
 Source: registry+https://github.com/rust-lang/crates.io-index
 

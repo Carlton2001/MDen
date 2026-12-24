@@ -7,11 +7,14 @@ use std::{
 use mden_ui::WatchRequest;
 use notify::{
     Config, ErrorKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher,
-    event::{AccessKind, AccessMode},
+    event::{AccessKind, AccessMode, ModifyKind},
 };
 
 pub enum FileEvent {
     Changed(Vec<PathBuf>),
+    /// Contents changed, on Windows. A folder is also reported here whenever one of its entries
+    /// changes, along with that entry.
+    Modified(Vec<PathBuf>),
     Recheck,
     Error(String),
 }
@@ -28,6 +31,9 @@ impl FileWatch {
             move |event: notify::Result<Event>| {
                 let event = match event {
                     Ok(event) if event.need_rescan() => FileEvent::Recheck,
+                    Ok(event) if event.kind == EventKind::Modify(ModifyKind::Any) => {
+                        FileEvent::Modified(event.paths)
+                    }
                     Ok(event) if is_change(event.kind) => FileEvent::Changed(event.paths),
                     Ok(_) => return,
                     Err(error) => FileEvent::Error(error.to_string()),
@@ -55,7 +61,7 @@ impl FileWatch {
             Some(folder) != request.folder.as_ref() || invalidated(folder) || !folder.is_dir()
         }) && let Some(folder) = self.folder.take()
         {
-            let _ = watcher.unwatch(&folder);
+            let _ = watcher.unwatch(&native(&folder));
         }
 
         let mut failure = None;
@@ -67,18 +73,18 @@ impl FileWatch {
             // Some backends share registrations for overlapping watches.
             self.directories.retain(|directory| {
                 if directory.starts_with(folder) {
-                    let _ = watcher.unwatch(directory);
+                    let _ = watcher.unwatch(&native(directory));
                     return false;
                 }
                 true
             });
-            match watch_tree(watcher, folder) {
+            match watch_tree(watcher, &native(folder)) {
                 Ok(()) => {
                     self.folder = Some(folder.clone());
                     added = true;
                 }
                 Err(error) => {
-                    let _ = watcher.unwatch(folder);
+                    let _ = watcher.unwatch(&native(folder));
                     failure = Some(format!("{}: {error}", folder.display()));
                 }
             }
@@ -100,7 +106,7 @@ impl FileWatch {
             .collect();
         self.directories.retain(|directory| {
             if !desired.contains(directory) || invalidated(directory) || !directory.is_dir() {
-                let _ = watcher.unwatch(directory);
+                let _ = watcher.unwatch(&native(directory));
                 return false;
             }
             true
@@ -110,7 +116,7 @@ impl FileWatch {
             if self.directories.contains(&directory) || !directory.is_dir() {
                 continue;
             }
-            match watcher.watch(&directory, RecursiveMode::NonRecursive) {
+            match watcher.watch(&native(&directory), RecursiveMode::NonRecursive) {
                 Ok(()) => {
                     self.directories.insert(directory);
                     added = true;
@@ -120,6 +126,29 @@ impl FileWatch {
         }
         failure.map_or(Ok(added), Err)
     }
+}
+
+/// The form of `path` that Windows accepts whatever its length. Events use the same form.
+fn native(path: &Path) -> PathBuf {
+    // CreateFileW refuses longer folders without the prefix.
+    #[cfg(windows)]
+    if path.as_os_str().len() >= 248
+        && let Some(text) = path.to_str()
+        && !text.starts_with(r"\\?\")
+    {
+        return match text.strip_prefix(r"\\") {
+            Some(share) => format!(r"\\?\UNC\{share}"),
+            None => format!(r"\\?\{text}"),
+        }
+        .into();
+    }
+    path.to_owned()
+}
+
+/// The paths of a batch of events, without the folders reported only because of an entry.
+pub fn changed_paths(mut changed: Vec<PathBuf>, modified: HashSet<PathBuf>) -> Vec<PathBuf> {
+    changed.extend(modified.into_iter().filter(|path| !path.is_dir()));
+    changed
 }
 
 /// Watches `folder` and its subfolders, except those the user cannot read.
@@ -220,6 +249,66 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn watches_a_folder_with_a_long_path() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory
+            .path()
+            .join(["d"; 6].map(|name| name.repeat(45)).join(r"\"));
+        fs::create_dir_all(&folder)?;
+        let (sender, events) = async_channel::unbounded();
+        let mut watcher = FileWatch::new(sender)?;
+        let request = |folder| WatchRequest {
+            folder,
+            files: vec![],
+            changed_ancestors: vec![],
+        };
+        assert!(watcher.set_paths(request(Some(folder.clone())))?);
+        fs::write(folder.join("note.md"), "created externally")?;
+        let path = native(&folder).join("note.md");
+        assert!(wait_for_file(&events, &path, Instant::now()));
+        assert!(!watcher.set_paths(request(None))?);
+        Ok(())
+    }
+
+    #[test]
+    fn saving_a_file_does_not_report_its_folder() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let root = dunce::canonicalize(directory.path())?.join("notes");
+        let nested = root.join("nested");
+        fs::create_dir_all(&nested)?;
+        let path = nested.join("note.md");
+        fs::write(&path, "old")?;
+        let (sender, events) = async_channel::unbounded();
+        let mut watcher = FileWatch::new(sender)?;
+        watcher.set_paths(WatchRequest {
+            folder: Some(root.clone()),
+            files: vec![],
+            changed_ancestors: vec![],
+        })?;
+
+        let mut next = tempfile::NamedTempFile::new_in(&nested)?;
+        std::io::Write::write_all(&mut next, b"new")?;
+        next.persist(&path)?;
+        std::thread::sleep(Duration::from_millis(500));
+        let (mut changed, mut modified) = (Vec::new(), HashSet::new());
+        while let Ok(event) = events.try_recv() {
+            match event {
+                FileEvent::Changed(paths) => changed.extend(paths),
+                FileEvent::Modified(paths) => modified.extend(paths),
+                _ => {}
+            }
+        }
+        let paths = changed_paths(changed, modified);
+        assert!(paths.contains(&path));
+        assert!(
+            !paths.contains(&nested) && !paths.contains(&root),
+            "{paths:?}"
+        );
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn watches_the_rest_of_a_folder_with_refused_subfolders()
@@ -279,7 +368,9 @@ mod tests {
     ) -> bool {
         while start.elapsed() < Duration::from_secs(5) {
             match events.try_recv() {
-                Ok(FileEvent::Changed(paths)) if paths.iter().any(|event| event == path) => {
+                Ok(FileEvent::Changed(paths) | FileEvent::Modified(paths))
+                    if paths.iter().any(|event| event == path) =>
+                {
                     return true;
                 }
                 Ok(_) => {}

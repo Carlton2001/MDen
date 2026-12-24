@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{cell::RefCell, env, error::Error, fs, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell, collections::HashSet, env, error::Error, fs, path::PathBuf, rc::Rc, sync::Arc,
+    time::Duration,
+};
 
 use gpui::{AppContext, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions};
 use mden_core::Document;
@@ -310,7 +313,8 @@ fn launch(
                         cx.background_executor()
                             .timer(Duration::from_millis(300))
                             .await;
-                        let mut paths = Vec::new();
+                        let mut changed = Vec::new();
+                        let mut modified = HashSet::new();
                         let mut recheck = false;
                         let mut error = None;
                         let queued = events.len();
@@ -318,11 +322,17 @@ fn launch(
                             .chain(std::iter::from_fn(|| events.try_recv().ok()).take(queued))
                         {
                             match event {
-                                FileEvent::Changed(changed) => paths.extend(changed),
+                                FileEvent::Changed(paths) => changed.extend(paths),
+                                FileEvent::Modified(paths) => modified.extend(paths),
                                 FileEvent::Recheck => recheck = true,
                                 FileEvent::Error(message) => error = Some(message),
                             }
                         }
+                        let paths = cx
+                            .background_spawn(
+                                async move { watch::changed_paths(changed, modified) },
+                            )
+                            .await;
                         if window
                             .update(cx, |workspace, _, cx| {
                                 if !paths.is_empty() {

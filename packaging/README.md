@@ -1,4 +1,4 @@
-# Mden packages
+# MDen packages
 
 Standard packages and `cargo run` include the PDF preview and exporter.
 Use `cargo build -p mden-app --no-default-features` for the smaller HTML-only variant.
@@ -44,7 +44,7 @@ sh packaging/linux/package.sh
 The archive in `target/dist` contains the executable, the desktop entry, the
 launcher icons, and the MIME metadata for `.md` and `.markdown`. Extract it into
 an installation prefix on the application launcher's path, such as
-`$HOME/.local` for a per-user install. The desktop entry registers Mden as a
+`$HOME/.local` for a per-user install. The desktop entry registers MDen as a
 handler for `text/markdown`.
 
 ```sh
@@ -65,7 +65,7 @@ $mdenVersion = (Get-Item .\target\release\mden.exe).VersionInfo.ProductVersion
 ISCC "/DMdenVersion=$mdenVersion" packaging\windows\mden.iss
 ```
 
-The installer in `target\dist` adds a Start menu entry and offers Mden in
+The installer in `target\dist` adds a Start menu entry and offers MDen in
 Explorer's **Open with** menu for `.md` and `.markdown` files. `.cargo/config.toml`
 links the C runtime statically, so the program needs no Visual C++ redistributable.
 

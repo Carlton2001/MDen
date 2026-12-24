@@ -34,7 +34,8 @@ use windows_sys::Win32::{
             ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
             PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
         },
-        Threading::{GetCurrentProcess, OpenProcessToken},
+        StationsAndDesktops::{GetThreadDesktop, GetUserObjectInformationW, UOI_NAME},
+        Threading::{GetCurrentProcess, GetCurrentThreadId, OpenProcessToken},
     },
 };
 
@@ -56,8 +57,9 @@ impl Endpoint {
 
     pub fn current() -> io::Result<Self> {
         let logon_sid = logon_sid()?;
-        // Windows assigns a distinct SID to each logon session.
-        let name = wide(&format!(r"\\.\pipe\mden-{logon_sid}"));
+        // Windows assigns a distinct SID to each logon session, which may have several desktops:
+        // scripts/headless.ps1 runs on its own.
+        let name = wide(&format!(r"\\.\pipe\mden-{logon_sid}-{}", desktop_name()?));
         Ok(Self { name, logon_sid })
     }
 
@@ -154,7 +156,7 @@ impl Primary {
                                 continue;
                             }
                             _ => {
-                                eprintln!("Mden IPC: {error}");
+                                eprintln!("MDen IPC: {error}");
                                 break;
                             }
                         }
@@ -210,7 +212,7 @@ impl Read for Stream {
             if Instant::now() >= self.deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "Mden IPC read timed out",
+                    "MDen IPC read timed out",
                 ));
             }
             thread::sleep(RETRY);
@@ -275,6 +277,32 @@ fn logon_sid() -> io::Result<String> {
     let value = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sid, len) });
     unsafe { LocalFree(sid.cast()) };
     Ok(value)
+}
+
+/// The name of the desktop that shows the windows of this process, usually `Default`.
+fn desktop_name() -> io::Result<String> {
+    // Longer names are refused below.
+    let mut name = [0u16; 128];
+    let mut size = 0;
+    // SAFETY: the desktop of the current thread stays open, and the size is that of `name`.
+    if unsafe {
+        GetUserObjectInformationW(
+            GetThreadDesktop(GetCurrentThreadId()),
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            size_of_val(&name) as u32,
+            &mut size,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let length = name
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(name.len());
+    // A pipe name cannot contain a backslash.
+    Ok(String::from_utf16_lossy(&name[..length]).replace('\\', "-"))
 }
 
 fn wide(text: &str) -> Vec<u16> {

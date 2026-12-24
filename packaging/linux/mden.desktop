@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Mden
+Name=MDen
 Comment=Read and edit Markdown
 Exec=mden %f
 TryExec=mden

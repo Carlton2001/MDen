@@ -62,7 +62,7 @@ fn start_at(
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "The running Mden instance did not respond",
+                "The running MDen instance did not respond",
             ));
         }
         thread::sleep(RETRY);
@@ -116,7 +116,7 @@ impl Request {
         if &signature != b"MDN1" {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Unknown Mden IPC protocol",
+                "Unknown MDen IPC protocol",
             ));
         }
         let path_len = read_length(&mut reader, MAX_PATH)?;

@@ -116,7 +116,7 @@ impl Primary {
                         }
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(error) => {
-                            eprintln!("Mden IPC: {error}");
+                            eprintln!("MDen IPC: {error}");
                             break;
                         }
                     }

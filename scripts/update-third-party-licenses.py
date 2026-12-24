@@ -43,7 +43,7 @@ def generate(temporary, offline):
             contents = file.read_text(encoding="utf-8", errors="strict")
             # A fence longer than any run in the upstream text preserves it verbatim.
             fence = "~" * max(3, 1 + max((len(run) for run in re.findall("~+", contents)), default=0))
-            supplement.append(f"\n## {package['name']} {package['version']} â€” {file.relative_to(root).as_posix()}\n\n"
+            supplement.append(f"\n## {package['name']} {package['version']} — {file.relative_to(root).as_posix()}\n\n"
                               f"Source: {package['source']}\n\n{fence}text\n{contents}\n{fence}\n")
     with temporary.open("a", encoding="utf-8") as notices:
         notices.writelines(supplement)
