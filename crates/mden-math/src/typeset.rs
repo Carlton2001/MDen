@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, LazyLock, Mutex, PoisonError},
+    thread,
 };
 
 use super::{Formula, Rendered};
@@ -42,6 +43,16 @@ pub const IMPORT: &str = "#import \"/mitex/mod.typ\": mitex-scope\n";
 const SIZE: f64 = 10.;
 const CACHE_LIMIT: usize = 1024;
 
+/// Longest formula to convert, in bytes, and stack that lets MiTeX convert any formula this long:
+/// its parser and its converter recurse for each group, script and argument.
+const LENGTH_LIMIT: usize = 10_000;
+const CONVERSION_STACK: usize = 64 << 20;
+/// Deepest converted formula to typeset, far beyond any legible one. Typst also recurses.
+const NESTING_LIMIT: usize = 64;
+
+/// Formulas typeset between two evictions of the results that Typst memoizes.
+const EVICTION_INTERVAL: usize = 64;
+
 /// The Typst file for a library file, if it is one of [`LIBRARY`].
 ///
 /// Paths are compared as virtual paths, whose separator is `\` on Windows.
@@ -55,9 +66,58 @@ pub fn library_source(id: FileId) -> Option<&'static str> {
         .map(|(_, text)| *text)
 }
 
+/// Converts `latex` to Typst math, without macros: MiTeX expands a recursive one forever.
+fn convert(latex: &str) -> Result<String, String> {
+    if latex.len() > LENGTH_LIMIT {
+        return Err("formula too long".into());
+    }
+    let source = latex.to_owned();
+    let converted = thread::Builder::new()
+        .stack_size(CONVERSION_STACK)
+        .spawn(move || mitex::convert_math_no_macro(&source, None))
+        .map_err(|error| error.to_string())?
+        .join()
+        .map_err(|_| "invalid formula")??;
+    if nesting(&converted) > NESTING_LIMIT {
+        return Err("formula too deeply nested".into());
+    }
+    Ok(converted)
+}
+
+/// The depth of the tree that Typst builds for `math`: its brackets, and the scripts attached one
+/// after the other to the same base.
+fn nesting(math: &str) -> usize {
+    // The scripts on the current base in each open bracket.
+    let mut scripts = vec![0];
+    let mut deepest = 0;
+    let mut characters = math.chars();
+    while let Some(character) = characters.next() {
+        let level = scripts.len() - 1;
+        match character {
+            '(' | '[' | '{' => scripts.push(0),
+            ')' | ']' | '}' if level > 0 => {
+                scripts.pop();
+            }
+            '_' | '^' => scripts[level] += 1,
+            character if character.is_whitespace() => continue,
+            character => {
+                if character == '\\' {
+                    characters.next();
+                }
+                scripts[level] = 0;
+            }
+        }
+        deepest = deepest.max(scripts.len() - 1 + scripts.iter().sum::<usize>());
+        if deepest > NESTING_LIMIT {
+            break;
+        }
+    }
+    deepest
+}
+
 /// A Typst code expression typesetting `latex`, which needs [`IMPORT`] and [`LIBRARY`].
 pub fn expression(latex: &str, display: bool) -> Result<String, String> {
-    let converted = mitex::convert_math(latex, None)?;
+    let converted = convert(latex)?;
     Ok(format!(
         "math.equation(block: {display}, eval({}, scope: mitex-scope))",
         quoted(&format!("${converted}$"))
@@ -104,6 +164,12 @@ pub fn render(latex: &str, display: bool) -> Rendered {
         cache.clear();
     }
     cache.insert(key, rendered.clone());
+    let evict = cache.len().is_multiple_of(EVICTION_INTERVAL);
+    drop(cache);
+    if evict {
+        // Keeps what the formulas since the previous eviction used, such as the library.
+        typst::comemo::evict(1);
+    }
     rendered
 }
 
@@ -240,9 +306,48 @@ mod tests {
 
     #[test]
     fn reports_invalid_formulas() {
+        // MiTeX panics on a label without braces, as while typing it.
+        assert!(render(r"\label x", false).is_err());
         assert!(render(r"\frac{a", false).is_err());
         assert!(render(r"\notacommand{x}", false).is_err());
         assert!(render("  ", true).is_err());
+    }
+
+    #[test]
+    fn rejects_formulas_that_would_exhaust_the_stack() {
+        let nested = |open: &str, close: &str, depth| {
+            let latex = format!("{}x{}", open.repeat(depth), close.repeat(depth));
+            render(&latex, false)
+        };
+        for (open, close) in [
+            (r"\sqrt{", "}"),
+            (r"\left(", r"\right)"),
+            (r"\frac x", ""),
+            (r"\displaystyle ", ""),
+            ("x_x^", ""),
+        ] {
+            assert!(nested(open, close, 5).is_ok(), "{open}");
+            for depth in [100, LENGTH_LIMIT / (open.len() + close.len()) - 1] {
+                let error = nested(open, close, depth).expect_err(open);
+                assert_eq!(&*error, "formula too deeply nested", "{open} {depth}");
+            }
+        }
+        assert!(render(&"x+".repeat(4000), false).is_ok());
+        assert_eq!(
+            render(&"x".repeat(LENGTH_LIMIT + 1), false)
+                .expect_err("long")
+                .as_ref(),
+            "formula too long"
+        );
+    }
+
+    /// MiTeX would expand the second one forever.
+    #[test]
+    fn ignores_macro_definitions() {
+        for latex in [r"\newcommand{\a}{x}\a", r"\newcommand{\a}{\a}\a"] {
+            let error = convert(latex).expect_err(latex);
+            assert!(error.contains("unknown command"), "{error}");
+        }
     }
 
     #[test]
