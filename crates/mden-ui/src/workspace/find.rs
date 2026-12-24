@@ -55,10 +55,10 @@ pub(super) struct FindBar {
     /// The editor that holds the search.
     searched: Option<Entity<SourceEditor>>,
     /// Where typing searches from: the start of the selection when the search began.
-    origin: usize,
+    pub origin: usize,
     /// The match to scroll into sight once the reader has painted it.
     reveal: Option<(Range<usize>, u8)>,
-    _observer: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl FindBar {
@@ -73,6 +73,14 @@ impl FindBar {
                 workspace.apply_search(true, window, cx);
             }
         });
+        let focus = query.read(cx).focus_handle(cx);
+        let focused = cx.on_focus(&focus, window, |workspace, _, cx| {
+            // A selected match comes from the search in progress, which keeps its origin.
+            let editor = workspace.active().editor.read(cx);
+            if editor.current_match().is_none() {
+                workspace.find.origin = editor.selected_range().start;
+            }
+        });
         Self {
             open: false,
             replace: false,
@@ -85,7 +93,7 @@ impl FindBar {
             searched: None,
             origin: 0,
             reveal: None,
-            _observer: observer,
+            _subscriptions: [observer, focused],
         }
     }
 
@@ -93,6 +101,11 @@ impl FindBar {
         for field in [&self.query, &self.replacement] {
             field.update(cx, |field, cx| field.set_theme(theme, cx));
         }
+    }
+
+    #[cfg(test)]
+    pub fn query_focus(&self, cx: &gpui::App) -> gpui::FocusHandle {
+        self.query.read(cx).focus_handle(cx)
     }
 
     fn query(&self, options: FindOptions) -> SearchQuery {
@@ -131,7 +144,10 @@ impl Workspace {
         self.find.open = true;
         self.find.replace = replace || (was_open && self.find.replace);
         self.find.origin = editor.read(cx).selected_range().start;
-        if let Some(text) = selected {
+        if let Some(mut text) = selected {
+            if self.find.options.regex {
+                text = SearchQuery::escape(&text);
+            }
             self.find.pattern = text.clone();
             self.find
                 .query
@@ -299,12 +315,7 @@ impl Workspace {
         self.sync_find(cx);
         let replacement = self.find.replacement.read(cx).document().rope().to_string();
         self.active().editor.update(cx, |editor, cx| {
-            let text = editor.document().rope().to_string();
-            let ending = editor.document().line_ending();
-            if let Some((range, replaced)) = search.replace_all(&text, &replacement, ending) {
-                editor.replace_text(range, &replaced, window, cx);
-                editor.refresh_search();
-            }
+            editor.replace_all(&search, &replacement, window, cx);
         });
         cx.notify();
     }

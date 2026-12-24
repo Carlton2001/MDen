@@ -378,10 +378,15 @@ impl Workspace {
                             this.request_close_tab(id, window, cx);
                             cx.stop_propagation();
                         } else if event.is_right_click() {
-                            this.tab_menu = Some(TabMenu {
-                                id,
-                                position: event.position(),
-                            });
+                            // The welcome page has nothing to save.
+                            this.tab_menu = this
+                                .tabs
+                                .iter()
+                                .any(|tab| tab.id() == id && !tab.welcome)
+                                .then(|| TabMenu {
+                                    id,
+                                    position: event.position(),
+                                });
                             cx.notify();
                             cx.stop_propagation();
                         }

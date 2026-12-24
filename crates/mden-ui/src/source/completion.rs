@@ -226,9 +226,6 @@ fn block_template(document: &Document, caret: usize) -> Option<BlockTemplate> {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
         ) && (line_start..caret).contains(&span.byte_range.start)
     })?;
-    if ends_with_fence(document, block.events().slice(index..)) {
-        return None;
-    }
     let fence = block.events().get(index)?;
     let opening = line
         .get(fence.byte_range.start - line_start..)?
@@ -238,6 +235,19 @@ fn block_template(document: &Document, caret: usize) -> Option<BlockTemplate> {
         .chars()
         .take_while(|&character| character == marker)
         .count();
+    if ends_with_fence(document, block.events().slice(index..)) {
+        // The closing fence belongs to a block further down when that block opens in this one.
+        let opens = |line: usize| {
+            let line = rope.line(line).to_string();
+            let line = line.trim_start_matches([' ', '\t', '>']);
+            let info = line.trim_start_matches(marker);
+            line.len() - info.len() >= width && !info.trim().is_empty() && !info.contains('`')
+        };
+        let last = rope.byte_to_line(fence.byte_range.end.saturating_sub(1));
+        if !(row + 1..last).any(opens) {
+            return None;
+        }
+    }
     let prefix = &line[..line.len() - opening.len()];
     Some(BlockTemplate::Fence {
         indent: container_indent(prefix),
@@ -825,6 +835,7 @@ mod tests {
             ("- ```rs¦", "  ", "```"),
             ("> ~~~ text¦", "> ", "~~~"),
             ("```md¦\n> ```", "", "```"),
+            ("```rust¦\n\nTexte\n\n```js\ncode\n```\n", "", "```"),
         ] {
             let caret = source.find('¦').unwrap();
             let document = Document::new(&source.replace('¦', ""), None);
@@ -839,6 +850,7 @@ mod tests {
             "```rust¦\nfn main() {}\n```",
             "> ```rs¦\n> ```",
             "```rs¦\n```\r\n",
+            "````md¦\n```js\ncode\n```\n````\n",
             "```\n||¦\n```",
             "| A | B |\n| --- | --- |\n||¦",
             "    ```rust¦",

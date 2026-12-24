@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui::{Bounds, ListAlignment, ListOffset, ListState, Pixels, Point, Rems, px, rems};
-use mden_core::Document;
+use mden_core::{BlockId, Document};
 
 use crate::{
     dimensions::LIST_OVERDRAW, reader::COLUMN_PADDING, scrollbar::LIST_ROW_HINT,
@@ -30,12 +30,18 @@ pub struct Gap {
     pub right: Pixels,
 }
 
+/// How many inserted rows go without an estimated height, which would also replace the measures of
+/// the others. The caret follows a longer insertion out of view anyway.
+const MAX_UNSIZED_ROWS: usize = 64;
+
 /// How far from the center of a gap the pointer reveals its insertion control.
 const GAP_REACH: Rems = rems(0.75);
 
 pub struct Row {
     pub lines: Range<usize>,
     pub content: Content,
+    /// The block shown, whose identity edits elsewhere preserve.
+    block: Option<BlockId>,
 }
 
 #[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
@@ -89,11 +95,24 @@ impl LivePreview {
     pub fn refresh(&mut self, document: &Document) {
         let top = self.list.logical_scroll_top();
         let top_line = self.top_line();
+        let mut previous = Vec::new();
+        std::mem::swap(&mut previous, &mut self.rows);
         rebuild_rows(document, &mut self.rows);
         self.active = self.active.min(self.rows.len() - 1);
-        if self.rows.len() != self.list.item_count() {
+        if self.rows.len() == previous.len() {
+            return;
+        }
+        // The other rows keep their measures, so that the view stays in place.
+        let (old, new) = changed_rows(&previous, &self.rows);
+        let inserted = new.len();
+        let top_changed = old.contains(&top.item_ix);
+        self.list.splice(old, inserted);
+        if inserted > MAX_UNSIZED_ROWS {
             self.list
-                .reset_with_uniform_height(self.rows.len(), LIST_ROW_HINT.to_pixels(self.rem_size));
+                .clone()
+                .with_uniform_item_height(LIST_ROW_HINT.to_pixels(self.rem_size));
+        }
+        if top_changed {
             self.list.scroll_to(ListOffset {
                 item_ix: row_at(&self.rows, top_line),
                 offset_in_item: top.offset_in_item,
@@ -126,6 +145,22 @@ impl LivePreview {
         self.editing = position.editing;
     }
 
+    /// Shows the reloaded `document` from the line `top`, still editing the block at
+    /// `caret_line` when one was edited.
+    pub fn reload(&mut self, document: &Document, top: usize, caret_line: usize) {
+        let position = PreviewPosition {
+            line: top,
+            ..self.position()
+        };
+        self.refresh(document);
+        self.reset_height();
+        if position.editing {
+            self.show_line(caret_line);
+        }
+        self.restore_position(position);
+        self.editing |= document.rope().len_bytes() == 0;
+    }
+
     pub fn show_line(&mut self, line: usize) {
         let row = row_at(&self.rows, line);
         let bounds = self.list.bounds_for_item(row);
@@ -149,9 +184,19 @@ impl LivePreview {
             self.height = Some(height + LINE_HEIGHT.to_pixels(self.rem_size) * added as f32);
         }
         self.editing = true;
-        if bounds.is_none_or(|bounds| {
+        let extent = bounds
+            .map(|bounds| (bounds.top(), bounds.bottom()))
+            .or_else(|| {
+                // The list has not measured a row that was just inserted: it follows the one above.
+                let top = self.list.logical_scroll_top().item_ix;
+                let above = (top..row)
+                    .rev()
+                    .find_map(|above| self.list.bounds_for_item(above))?;
+                Some((above.bottom(), above.bottom()))
+            });
+        if extent.is_none_or(|(top, bottom)| {
             let viewport = self.list.viewport_bounds();
-            bounds.bottom() <= viewport.top() || bounds.top() >= viewport.bottom()
+            bottom <= viewport.top() || top >= viewport.bottom()
         }) {
             self.list.scroll_to(ListOffset {
                 item_ix: row,
@@ -303,6 +348,19 @@ fn row_at(rows: &[Row], line: usize) -> usize {
         .saturating_sub(1)
 }
 
+/// The rows that differ before and after an edit, between those it left alike.
+fn changed_rows(old: &[Row], new: &[Row]) -> (Range<usize>, Range<usize>) {
+    let alike = |a: &Row, b: &Row| a.lines.len() == b.lines.len() && a.block == b.block;
+    let start = old.iter().zip(new).take_while(|(a, b)| alike(a, b)).count();
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| alike(a, b))
+        .count();
+    (start..old.len() - end, start..new.len() - end)
+}
+
 fn rebuild_rows(document: &Document, rows: &mut Vec<Row>) {
     let ast = document.ast();
     let rope = document.rope();
@@ -314,10 +372,19 @@ fn rebuild_rows(document: &Document, rows: &mut Vec<Row>) {
             rows.push(Row {
                 lines: line..line + 1,
                 content: Content::Source,
+                block: None,
             });
         }
         next = lines.end;
-        rows.push(Row { lines, content });
+        let block = match content {
+            Content::Block(index) => Some(ast.blocks[index].id),
+            Content::Frontmatter | Content::Source => None,
+        };
+        rows.push(Row {
+            lines,
+            content,
+            block,
+        });
     };
     if let Some(frontmatter) = &ast.frontmatter {
         let first = rope.byte_to_line(frontmatter.byte_range.start);
@@ -331,6 +398,7 @@ fn rebuild_rows(document: &Document, rows: &mut Vec<Row>) {
         rows.push(Row {
             lines: line..line + 1,
             content: Content::Source,
+            block: None,
         });
     }
 }

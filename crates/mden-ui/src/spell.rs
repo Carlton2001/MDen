@@ -8,12 +8,16 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
-    sync::{Mutex, OnceLock, mpsc},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
 };
 
 use mden_core::{
-    BlockKind, Document,
+    BlockId, BlockKind, Document,
     html::{InlineHtml, InlineStyle},
 };
 use pulldown_cmark::{Event, LinkType, Tag, TagEnd};
@@ -40,6 +44,14 @@ const SUGGESTIONS: usize = 6;
 const COMPOUND_REACH: usize = 64;
 /// Words checked per request, so that suggestions need not wait for a whole document.
 const CHECK_BATCH: usize = 256;
+
+static ACCEPTED: AtomicUsize = AtomicUsize::new(0);
+
+/// How many words were added to the dictionary or ignored since MDen started. The documents
+/// checked before the last one can underline it.
+pub(crate) fn accepted_words() -> usize {
+    ACCEPTED.load(Ordering::Relaxed)
+}
 
 /// A spell checker of the system, used from the thread that opened it.
 pub(crate) trait Backend {
@@ -299,7 +311,7 @@ impl Speller {
     /// as written in a language without a dictionary.
     pub(crate) fn check(&self, prose: &Prose, chosen: &[(Range<usize>, usize)]) -> Checked {
         let mut sample = String::new();
-        for segment in prose.blocks.iter().flat_map(|block| &block.segments) {
+        for segment in prose.blocks.iter().flat_map(|block| &*block.segments) {
             if sample.len() >= DOCUMENT_SAMPLE {
                 break;
             }
@@ -320,7 +332,11 @@ impl Speller {
             if blocks.len() > CACHED_BLOCKS {
                 blocks.clear();
             }
-            for block in &prose.blocks {
+            for block in prose
+                .blocks
+                .iter()
+                .filter(|block| !block.segments.is_empty())
+            {
                 let forced = chosen
                     .iter()
                     .find(|(range, _)| range.contains(&block.start))
@@ -394,7 +410,8 @@ impl Speller {
                     let part = verdict.as_ref()?;
                     let range = range.start + part.start..range.start + part.end;
                     Some(Misspelling {
-                        range: segment.source(range.start, false)..segment.source(range.end, true),
+                        range: plan.start + segment.source(range.start, false)
+                            ..plan.start + segment.source(range.end, true),
                         word: segment.text[range.clone()].to_owned(),
                         dictionary: plan.dictionary,
                         marks: segment.marks(&range),
@@ -583,6 +600,7 @@ impl Speller {
             }
             cache[dictionary].insert(word.to_owned(), None);
         }
+        ACCEPTED.fetch_add(1, Ordering::Relaxed);
         let tag = self.dictionaries[dictionary].clone();
         let word = word.to_owned();
         let _ = self.requests.send(Box::new(move |backend| {
@@ -599,26 +617,30 @@ impl Speller {
 #[derive(Default)]
 pub(crate) struct Prose {
     blocks: Vec<ProseBlock>,
+    /// The labels of the links and footnotes defined, which turn brackets in the text of any
+    /// block into links.
+    labels: Vec<String>,
 }
 
 struct ProseBlock {
+    id: BlockId,
     /// Where the block starts in the document.
     start: usize,
     hash: u64,
-    segments: Vec<Segment>,
+    segments: Arc<[Segment]>,
 }
 
 /// Displayed text that runs on across formatting marks, such as `pré*fé*rence`.
 struct Segment {
     text: String,
-    /// Where each piece of `text` starts, in `text` and in the document.
+    /// Where each piece of `text` starts, in `text` and in the block.
     pieces: Vec<(usize, usize)>,
     /// The marks before each piece but the first, located in `text`.
     marks: Vec<Mark>,
 }
 
 impl Segment {
-    /// The document offset of the text offset `offset`, which ends a word when `end` is set.
+    /// The offset in the block of the text offset `offset`, which ends a word when `end` is set.
     fn source(&self, offset: usize, end: bool) -> usize {
         let index = self.pieces.partition_point(
             |&(start, _)| {
@@ -644,15 +666,47 @@ impl Segment {
 }
 
 impl Prose {
-    /// Collects the text of the blocks, leaving out code, HTML, metadata and bare links.
-    pub(crate) fn new(document: &Document) -> Self {
+    /// Collects the text of the blocks, leaving out code, HTML, metadata and bare links. The
+    /// blocks unchanged since `previous`, of the same document, are not read again.
+    pub(crate) fn new(document: &Document, previous: &Self) -> Self {
         let rope = document.rope();
+        let ast = document.ast();
+        let footnotes = ast
+            .blocks
+            .iter()
+            .filter(|block| block.kind == BlockKind::Footnote)
+            .filter_map(|block| match block.events().first()?.event {
+                Event::Start(Tag::FootnoteDefinition(label)) => Some(format!("^{label}")),
+                _ => None,
+            });
+        let labels: Vec<String> = ast
+            .link_references
+            .iter()
+            .cloned()
+            .chain(footnotes)
+            .collect();
+        let reusable: &[ProseBlock] = if labels == previous.labels {
+            &previous.blocks
+        } else {
+            &[]
+        };
+        let known: HashMap<BlockId, &ProseBlock> =
+            reusable.iter().map(|block| (block.id, block)).collect();
         let blocks = document
             .ast()
             .blocks
             .iter()
             .filter(|block| checked(block.kind))
-            .filter_map(|block| {
+            .map(|block| {
+                let start_of_block = block.byte_range.start;
+                if let Some(known) = known.get(&block.id) {
+                    return ProseBlock {
+                        id: block.id,
+                        start: start_of_block,
+                        hash: known.hash,
+                        segments: Arc::clone(&known.segments),
+                    };
+                }
                 let mut skipped = 0usize;
                 // Depth of inline `<code>` and `<samp>` tags.
                 let mut code = 0usize;
@@ -705,10 +759,10 @@ impl Prose {
                             match &mut current {
                                 Some(segment) if joined => {
                                     let at = segment.text.len();
-                                    let end = segment.source(at, true);
+                                    let end = start_of_block + segment.source(at, true);
                                     // The parser can split a text without marks.
                                     if end < start {
-                                        segment.pieces.push((at, start));
+                                        segment.pieces.push((at, start - start_of_block));
                                         segment.marks.push(Mark {
                                             at,
                                             source: rope.byte_slice(end..start).to_string(),
@@ -722,7 +776,7 @@ impl Prose {
                                     segments.extend(current.take());
                                     current = Some(Segment {
                                         text: text.to_string(),
-                                        pieces: vec![(0, start)],
+                                        pieces: vec![(0, start - start_of_block)],
                                         marks: Vec::new(),
                                     });
                                 }
@@ -735,14 +789,15 @@ impl Prose {
                     }
                 }
                 segments.extend(current);
-                (!segments.is_empty()).then_some(ProseBlock {
-                    start: block.byte_range.start,
+                ProseBlock {
+                    id: block.id,
+                    start: start_of_block,
                     hash: block.content_hash,
-                    segments,
-                })
+                    segments: segments.into(),
+                }
             })
             .collect();
-        Self { blocks }
+        Self { blocks, labels }
     }
 }
 
@@ -1134,10 +1189,14 @@ mod tests {
         )
     }
 
+    fn prose(document: &Document) -> Prose {
+        Prose::new(document, &Prose::default())
+    }
+
     fn misspelt(speller: &Speller, text: &str) -> Vec<(String, String)> {
         let document = Document::new(text, None);
         speller
-            .misspellings(&Prose::new(&document), &[])
+            .misspellings(&prose(&document), &[])
             .into_iter()
             .map(|misspelling| {
                 (
@@ -1201,7 +1260,7 @@ mod tests {
         let (speller, _) = speller("fr-FR");
         let text = "Voir l'étté et *l'ét*té, ou l'été.\n";
         let document = Document::new(text, None);
-        let found = speller.misspellings(&Prose::new(&document), &[]);
+        let found = speller.misspellings(&prose(&document), &[]);
         let parts: Vec<(&str, &str)> = found
             .iter()
             .map(|misspelling| (misspelling.word.as_str(), &text[misspelling.range.clone()]))
@@ -1231,7 +1290,7 @@ mod tests {
             ("sourris", "souris", "souris"),
         ] {
             let document = Document::new(text, None);
-            let found = speller.misspellings(&Prose::new(&document), &[]);
+            let found = speller.misspellings(&prose(&document), &[]);
             assert_eq!(found.len(), 1, "{text}");
             let Some(source) = found[0].corrected(replacement) else {
                 assert_eq!(corrected, "", "{text}");
@@ -1240,10 +1299,10 @@ mod tests {
             let mut edited = text.to_owned();
             edited.replace_range(found[0].range.clone(), &source);
             assert_eq!(edited, corrected);
-            let displayed: Vec<String> = Prose::new(&Document::new(&edited, None))
+            let displayed: Vec<String> = prose(&Document::new(&edited, None))
                 .blocks
                 .iter()
-                .flat_map(|block| &block.segments)
+                .flat_map(|block| &*block.segments)
                 .map(|segment| segment.text.clone())
                 .collect();
             assert_eq!(displayed, [replacement], "{edited}");
@@ -1258,7 +1317,7 @@ mod tests {
         let document = Document::new(text, None);
         let french = speller.languages[&Lang::Fra];
         let found: Vec<String> = speller
-            .misspellings(&Prose::new(&document), &[(0..text.len(), french)])
+            .misspellings(&prose(&document), &[(0..text.len(), french)])
             .into_iter()
             .map(|misspelling| misspelling.word)
             .collect();
@@ -1304,6 +1363,49 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_blocks_are_reused_where_they_moved() {
+        let mut document = Document::new("Un *cha*tt.\n\nVoir [liien][a].\n\nUn chien.\n", None);
+        let assert_same = |prose: &Prose, document: &Document| {
+            let read = self::prose(document);
+            assert_eq!(prose.blocks.len(), read.blocks.len());
+            for (block, read) in prose.blocks.iter().zip(&read.blocks) {
+                assert_eq!(block.start, read.start);
+                assert!(
+                    block
+                        .segments
+                        .iter()
+                        .map(|segment| (&segment.text, &segment.pieces))
+                        .eq(read
+                            .segments
+                            .iter()
+                            .map(|segment| (&segment.text, &segment.pieces)))
+                );
+            }
+        };
+        let first = prose(&document);
+        document.apply_edit(0..0, "Une sourris.\n\n").unwrap();
+        let second = Prose::new(&document, &first);
+        assert_same(&second, &document);
+        assert!(Arc::ptr_eq(
+            &first.blocks[1].segments,
+            &second.blocks[2].segments
+        ));
+        // A definition turns the brackets of a block left as it was into a link.
+        let end = document.rope().len_bytes();
+        document.apply_edit(end..end, "\n[a]: b\n").unwrap();
+        assert_same(&Prose::new(&document, &second), &document);
+
+        let (speller, _) = speller("fr-FR");
+        let source = document.rope().to_string();
+        let found: Vec<_> = speller
+            .misspellings(&second, &[])
+            .into_iter()
+            .map(|misspelling| source[misspelling.range].to_owned())
+            .collect();
+        assert_eq!(found, ["sourris", "cha*tt", "liien", "chien"]);
+    }
+
+    #[test]
     fn skips_inline_html_code() {
         let (speller, _) = speller("fr-FR");
         let text = "Un <code>chatt</code>, une <samp>sourris</samp> et un <b>chi</b>en.\n";
@@ -1326,7 +1428,7 @@ mod tests {
         );
         let document = Document::new(text, None);
         let ranges: Vec<_> = speller
-            .misspellings(&Prose::new(&document), &[])
+            .misspellings(&prose(&document), &[])
             .into_iter()
             .map(|misspelling| &text[misspelling.range])
             .collect();
@@ -1367,7 +1469,7 @@ mod tests {
         let second = text.find("The").unwrap();
         let found = |chosen: &[(Range<usize>, usize)]| -> Vec<String> {
             speller
-                .misspellings(&Prose::new(&document), chosen)
+                .misspellings(&prose(&document), chosen)
                 .into_iter()
                 .map(|misspelling| misspelling.word)
                 .collect()
@@ -1377,7 +1479,7 @@ mod tests {
         let french = speller.languages[&Lang::Fra];
         assert_eq!(
             speller
-                .check(&Prose::new(&document), &[(second..text.len(), english)])
+                .check(&prose(&document), &[(second..text.len(), english)])
                 .blocks,
             [(0, french), (second, english)]
         );
@@ -1397,7 +1499,7 @@ mod tests {
             );
             let document = Document::new(&text, None);
             let found: Vec<String> = speller
-                .misspellings(&Prose::new(&document), &[])
+                .misspellings(&prose(&document), &[])
                 .into_iter()
                 .map(|misspelling| misspelling.word)
                 .collect();
@@ -1414,7 +1516,7 @@ mod tests {
                     Une chauve-sourris, peut-ètre, une sourris.";
         let document = Document::new(text, None);
         let found: Vec<String> = speller
-            .misspellings(&Prose::new(&document), &[(0..text.len(), french)])
+            .misspellings(&prose(&document), &[(0..text.len(), french)])
             .into_iter()
             .map(|misspelling| misspelling.word)
             .collect();
@@ -1444,7 +1546,7 @@ mod tests {
                     Il gatto dorme sul divano del salotto mentre la pioggia cade dolcemente sul giardino.\n\n\
                     The catt is on the sofa and it sleeps.\n";
         let document = Document::new(text, None);
-        let checked = speller.check(&Prose::new(&document), &[]);
+        let checked = speller.check(&prose(&document), &[]);
         let found: Vec<(&str, &str)> = checked
             .misspellings
             .iter()

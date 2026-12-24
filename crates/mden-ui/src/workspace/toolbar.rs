@@ -482,10 +482,16 @@ impl Workspace {
                     })
                 })
         };
-        let (back_icon, forward_icon) = if vertical {
-            (Icon::ChevronUp, Icon::ChevronDown)
+        let (back, forward) = if vertical {
+            (
+                (Icon::ChevronUp, Message::ScrollToolbarUp),
+                (Icon::ChevronDown, Message::ScrollToolbarDown),
+            )
         } else {
-            (Icon::ChevronLeft, Icon::ChevronRight)
+            (
+                (Icon::ChevronLeft, Message::ScrollToolbarLeft),
+                (Icon::ChevronRight, Message::ScrollToolbarRight),
+            )
         };
         let handle_bounds = bounds.clone();
         let wheel_strip = strip.clone();
@@ -547,9 +553,9 @@ impl Workspace {
             )
             .when(arrows.overflow, |bar| {
                 bar.child(scroll_button(
-                    back_icon,
+                    back.0,
                     "markdown-tools-left",
-                    i18n.text(Message::ScrollToolbarLeft),
+                    i18n.text(back.1),
                     1.,
                     arrows.back,
                 ))
@@ -607,9 +613,9 @@ impl Workspace {
             )
             .when(arrows.overflow, |bar| {
                 bar.child(scroll_button(
-                    forward_icon,
+                    forward.0,
                     "markdown-tools-right",
-                    i18n.text(Message::ScrollToolbarRight),
+                    i18n.text(forward.1),
                     -1.,
                     arrows.forward,
                 ))

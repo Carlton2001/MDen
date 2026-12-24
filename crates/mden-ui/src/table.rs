@@ -36,7 +36,8 @@ impl<'a> Row<'a> {
                 row.push_cell(content, start..index);
                 start = index + 1;
             }
-            escaped = byte == b'\\' && !escaped;
+            // Like the parser, whatever the backslashes before this one.
+            escaped = byte == b'\\';
         }
         if start < content.len() || row.cells.is_empty() {
             row.push_cell(content, start..content.len());
@@ -217,6 +218,15 @@ mod tests {
         assert!(document.redo());
         assert_eq!(document.rope().to_string(), aligned);
         Ok(())
+    }
+
+    #[test]
+    fn keeps_a_pipe_after_two_backslashes_in_its_cell() {
+        let text = "| a \\| b | c |\n| --- | --- |\n| x \\\\| y | z |\n";
+        let document = Document::new(text, None);
+        let edit = tab(&document, text.find('z').unwrap(), true).unwrap();
+        assert!(edit.markdown.ends_with("\n| x \\\\| y | z   |\n"));
+        assert!(edit.markdown[edit.caret..].starts_with("x \\\\| y"));
     }
 
     #[test]

@@ -1,13 +1,13 @@
 use std::{
     error::Error,
     fs,
-    io::{self, Write},
+    io::{self, Write as _},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
-use gpui::{App, Bounds, Context, Task, Window, WindowBounds, point, px, rems, size};
+use gpui::{App, AppContext, Bounds, Context, Task, Window, WindowBounds, point, px, rems, size};
 use mden_core::Document;
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +16,8 @@ use crate::{
     dimensions::{DEFAULT_REM_SIZE, default_window_size},
     i18n::{I18n, Language, Message},
     live::PreviewPosition,
-    scroll,
+    paths::simplified,
+    scroll, write,
 };
 
 use super::{
@@ -65,27 +66,33 @@ enum RecoveryCause {
 /// Writes the session as it changes, so that a crash loses at most the last second.
 #[derive(Default)]
 pub(super) struct SessionSaver {
-    /// The text last handed to a write.
-    queued: String,
     generation: u64,
-    /// The generation of the text on disk. An older text is never written over it.
-    written: Arc<Mutex<u64>>,
+    /// The generation and text of the session on disk. An older one is never written over it.
+    written: Arc<Mutex<(u64, String)>>,
     pending: Option<Task<()>>,
     observers: Vec<gpui::Subscription>,
 }
 
 impl SessionSaver {
-    fn write(&mut self, path: PathBuf, text: String) -> impl FnOnce() -> io::Result<()> + use<> {
+    /// The write of `session`, to run in the background: its drafts may be long.
+    fn write(
+        &mut self,
+        path: PathBuf,
+        session: Session,
+    ) -> impl FnOnce() -> io::Result<()> + use<> {
         self.generation += 1;
-        self.queued.clone_from(&text);
         let (generation, written) = (self.generation, self.written.clone());
         move || {
             let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
-            if *written >= generation {
+            if written.0 >= generation {
                 return Ok(());
             }
-            write_file(&path, &text)?;
-            *written = generation;
+            let text = toml::to_string(&session).map_err(io::Error::other)?;
+            // Many notifications change nothing in the session.
+            if text != written.1 {
+                write_file(&path, &text)?;
+            }
+            *written = (generation, text);
             Ok(())
         }
     }
@@ -216,7 +223,8 @@ impl Session {
             })
     }
 
-    pub fn load(path: &Path) -> Result<Option<Self>, Box<dyn Error>> {
+    #[cfg(test)]
+    pub(super) fn load(path: &Path) -> Result<Option<Self>, Box<dyn Error>> {
         match fs::read_to_string(path) {
             Ok(text) => Ok(Some(toml::from_str(without_bom(&text))?)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -345,22 +353,14 @@ fn write_file(path: &Path, text: &str) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::other("Missing session directory"))?;
     fs::create_dir_all(directory)?;
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    let mut file = write::create(path)?;
+    // The drafts are private.
+    #[cfg(unix)]
+    file.as_file()
+        .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     file.write_all(text.as_bytes())?;
     file.as_file().sync_all()?;
-    // An antivirus or a backup tool briefly holding the file refuses its replacement.
-    let mut attempt = 0;
-    loop {
-        match file.persist(path) {
-            Ok(_) => return Ok(()),
-            Err(error) if attempt < 4 && error.error.kind() == io::ErrorKind::PermissionDenied => {
-                file = error.file;
-                std::thread::sleep(Duration::from_millis(50 << attempt));
-                attempt += 1;
-            }
-            Err(error) => return Err(error.error),
-        }
-    }
+    write::persist(file, path, write::ATTEMPTS)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -463,7 +463,7 @@ impl From<&Path> for SavedPath {
 impl SavedPath {
     fn to_path_buf(&self) -> PathBuf {
         match self {
-            Self::Text(path) => path.into(),
+            Self::Text(path) => simplified(Path::new(path)),
             Self::Native(units) => {
                 #[cfg(windows)]
                 {
@@ -481,10 +481,6 @@ impl SavedPath {
 }
 
 impl Workspace {
-    pub fn session_load_failed(&mut self, error: String, cx: &mut Context<Self>) {
-        self.show_error(Message::LoadSessionFailed, error, cx);
-    }
-
     /// Restores the session read at launch and saves it at `path` from then on. A session
     /// that could not be read leaves the file untouched and is not saved.
     pub fn restore_session(
@@ -496,7 +492,7 @@ impl Workspace {
     ) {
         let restored = match restored {
             Ok(restored) => restored,
-            Err(error) => return self.session_load_failed(error.to_string(), cx),
+            Err(error) => return self.show_error(Message::LoadSessionFailed, error, cx),
         };
         self.enable_session(path, restored.session, window, cx);
         let Some(Recovery { copy, cause }) = restored.recovery else {
@@ -609,6 +605,9 @@ impl Workspace {
         if !tabs.is_empty() {
             self.tabs = tabs;
             self.selected = selected;
+            for index in 0..self.tabs.len() {
+                self.queue_auto_save(index, cx);
+            }
         }
         if recover_recent_files && let Some(path) = self.active().editor.read(cx).document().path()
         {
@@ -698,20 +697,9 @@ impl Workspace {
         let Some(path) = self.session_path.clone() else {
             return;
         };
-        let Ok(text) = self.session_text(window, cx) else {
-            return;
-        };
-        if text == self.session_saver.queued {
-            return;
-        }
-        let write = self.session_saver.write(path, text);
-        let write = cx.background_executor().spawn(async move { write() });
-        cx.spawn(async move |workspace, cx| {
-            if write.await.is_err() {
-                let _ = workspace.update(cx, |workspace, _| workspace.session_saver.queued.clear());
-            }
-        })
-        .detach();
+        let session = self.session(window, cx);
+        let write = self.session_saver.write(path, session);
+        cx.background_spawn(async move { write() }).detach();
     }
 
     /// Writes the session now, waiting for a background write in progress.
@@ -723,12 +711,12 @@ impl Workspace {
         let Some(path) = self.session_path.clone() else {
             return Ok(());
         };
-        let text = self.session_text(window, cx)?;
+        let session = self.session(window, cx);
         self.session_saver.pending = None;
-        Ok(self.session_saver.write(path, text)()?)
+        Ok(self.session_saver.write(path, session)()?)
     }
 
-    fn session_text(&self, window: &Window, cx: &App) -> Result<String, toml::ser::Error> {
+    fn session(&self, window: &Window, cx: &App) -> Session {
         let mut tabs = Vec::with_capacity(self.tabs.len());
         for tab in &self.tabs {
             let editor = tab.editor.read(cx);
@@ -752,7 +740,7 @@ impl Workspace {
                 }),
             });
         }
-        let session = Session {
+        Session {
             window: Some(window.window_bounds().into()),
             mode: self.mode,
             theme: Some(self.theme_mode),
@@ -794,8 +782,7 @@ impl Workspace {
                 .collect(),
             selected: self.selected,
             tabs,
-        };
-        toml::to_string(&session)
+        }
     }
 }
 
@@ -967,11 +954,22 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("session.toml");
         let mut saver = SessionSaver::default();
-        let older = saver.write(path.clone(), "mode = 'reader'\n".into());
-        let newer = saver.write(path.clone(), "mode = 'source'\n".into());
+        let session = |mode| Session {
+            mode,
+            ..Session::default()
+        };
+        let older = saver.write(path.clone(), session(Mode::Reader));
+        let newer = saver.write(path.clone(), session(Mode::Source));
         newer()?;
         older()?;
-        assert_eq!(fs::read_to_string(&path)?, "mode = 'source'\n");
+        assert!(fs::read_to_string(&path)?.contains("mode = \"source\""));
+
+        // The same session is not written again.
+        fs::remove_file(&path)?;
+        saver.write(path.clone(), session(Mode::Source))()?;
+        assert!(!path.exists());
+        saver.write(path.clone(), session(Mode::Reader))()?;
+        assert!(path.exists());
         Ok(())
     }
 

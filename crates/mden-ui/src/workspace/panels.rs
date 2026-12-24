@@ -1,4 +1,8 @@
-use std::{path::Path, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 use chrono::{DateTime, Local};
 use gpui::{
@@ -37,6 +41,8 @@ const NAV_NAME_PADDING: Rems = rems(1.5);
 const FOLDER_CHEVRON_WIDTH: Rems = rems(0.75);
 const FOLDER_ROW_PADDING: Rems = rems(0.75 + 0.5 + 0.9375);
 const OUTLINE_RIGHT_PADDING: Rems = rems(0.5);
+/// Pause in editing after which the words are counted again.
+const WORD_COUNT_DELAY: Duration = Duration::from_millis(300);
 
 fn navigation_list(
     list: UniformList,
@@ -769,19 +775,18 @@ impl Workspace {
     }
 
     pub(super) fn update_matches(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.read(cx).document().rope().to_string();
+        let query_text = self.query.read(cx).document().rope().to_string();
         self.matches = match self.picker {
-            Some(Picker::Files) => self.index.search(&query),
+            Some(Picker::Files) => self.index.search(&query_text),
             Some(Picker::Commands) => {
-                let query = query.trim().to_lowercase();
+                let query = query_text.trim().to_lowercase();
                 let i18n = I18n::get(cx);
                 let mut matches: Vec<_> = COMMANDS
                     .iter()
                     .enumerate()
                     .filter(|(_, (_, command))| match command {
                         Command::Template(_) => self.markdown_completion,
-                        Command::Export(_) => !self.home_open,
-                        Command::Find(_) => !self.showing_welcome(),
+                        Command::Export(_) | Command::Find(_) => !self.showing_welcome(),
                         _ => true,
                     })
                     .filter_map(|(index, (name, _))| {
@@ -798,9 +803,31 @@ impl Workspace {
             }
             None => Vec::new(),
         };
+        self.matched_query = query_text;
         self.match_index = 0;
         self.quick_scroll.set_offset(Point::default());
         cx.notify();
+    }
+
+    /// The path highlighted in Quick Open.
+    pub(super) fn highlighted_file(&self) -> Option<PathBuf> {
+        let file = *self.matches.get(self.match_index)?;
+        (self.picker == Some(Picker::Files))
+            .then(|| self.index.paths.get(file).cloned())
+            .flatten()
+    }
+
+    /// Highlights `path` again after the matches changed, if it is still among them.
+    pub(super) fn highlight_file(&mut self, path: Option<PathBuf>) {
+        if let Some(path) = path
+            && let Some(index) = self
+                .matches
+                .iter()
+                .position(|&file| self.index.paths[file] == path)
+        {
+            self.match_index = index;
+            self.quick_scroll.scroll_to_item(index);
+        }
     }
 
     fn hide_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1002,6 +1029,7 @@ impl Workspace {
                 tab.reader.clone(),
                 self.palette(),
                 width_limit,
+                on_scroll.clone(),
             ))
             .child(
                 scrollbar(
@@ -1283,6 +1311,37 @@ pub(super) struct NoticeState {
 }
 
 impl Workspace {
+    /// Counts the words of the displayed document in the background when it changed. Returns the
+    /// last count of this document until the new one is ready.
+    fn count_words(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        let document = self.active().editor.read(cx).document();
+        let (id, revision) = (document.id(), document.revision());
+        let known = self.word_count.filter(|&(counted, ..)| counted == id);
+        let current = known.is_some_and(|(_, counted, _)| counted == revision);
+        let pending = self
+            .word_count_task
+            .as_ref()
+            .is_some_and(|&(counting, at, _)| (counting, at) == (id, revision));
+        if !current && !pending {
+            let text = document.rope().clone();
+            let task = cx.spawn(async move |weak, cx| {
+                if known.is_some() {
+                    cx.background_executor().timer(WORD_COUNT_DELAY).await;
+                }
+                let count = cx
+                    .background_spawn(async move { text.to_string().unicode_words().count() })
+                    .await;
+                let _ = weak.update(cx, |workspace, cx| {
+                    workspace.word_count = Some((id, revision, count));
+                    workspace.word_count_task = None;
+                    cx.notify();
+                });
+            });
+            self.word_count_task = Some((id, revision, task));
+        }
+        known.map(|(.., count)| count)
+    }
+
     /// Notes the groups of the reload notice so that each new one replays its entrance.
     fn update_notice(&mut self, cx: &App) {
         let tab = self.active();
@@ -1557,12 +1616,20 @@ impl Render for Workspace {
                 .editor
                 .update(cx, |editor, cx| editor.prepare_syntax(source, cx));
         }
+        if !welcome && self.mode != Mode::Source {
+            self.active()
+                .editor
+                .update(cx, |editor, cx| editor.prepare_formulas(cx));
+        }
         if !welcome && self.mode != Mode::Reader && self.active().editor.read(cx).needs_spelling() {
             self.active()
                 .editor
                 .update(cx, |editor, cx| editor.prepare_spelling(cx));
         }
         self.sync_find(cx);
+        let words = (!welcome && self.show_word_count)
+            .then(|| self.count_words(cx))
+            .flatten();
         let editor = self.active().editor.read(cx);
         let document = editor.document();
         let mut status = (!welcome && self.mode != Mode::Reader).then(|| {
@@ -1577,17 +1644,7 @@ impl Render for Workspace {
             args.set("ending", ending);
             i18n.format(Message::LineColumn, Some(&args))
         });
-        if !welcome && self.show_word_count {
-            let key = (document.id(), document.revision());
-            let count = self
-                .word_count
-                .filter(|&(id, revision, _)| (id, revision) == key)
-                .map(|(_, _, count)| count)
-                .unwrap_or_else(|| {
-                    let count = document.rope().to_string().unicode_words().count();
-                    self.word_count = Some((key.0, key.1, count));
-                    count
-                });
+        if let Some(count) = words {
             let args = FluentArgs::from_iter([("count", count)]);
             let words = i18n.format(Message::WordCount, Some(&args));
             status = Some(match status {
@@ -1645,11 +1702,16 @@ impl Render for Workspace {
                 this.drop_paths(files.paths(), window, cx);
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.dock_drag.take().is_some() {
-                    cx.stop_active_drag(window);
-                    cx.stop_propagation();
-                    cx.notify();
+                if event.keystroke.key != "escape" {
+                    return;
                 }
+                if this.dock_drag.take().is_some() {
+                    cx.stop_active_drag(window);
+                } else if !std::mem::take(&mut this.html_menu) {
+                    return;
+                }
+                cx.stop_propagation();
+                cx.notify();
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
@@ -1706,8 +1768,9 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     return;
                 }
-                if !this.home_open
-                    && this.mode == Mode::Reader
+                if this.mode == Mode::Reader
+                    && !this.showing_welcome()
+                    && !this.settings_open
                     && this.picker.is_none()
                     && key.modifiers.control
                     && !key.modifiers.alt

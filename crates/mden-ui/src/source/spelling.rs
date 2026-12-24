@@ -26,6 +26,10 @@ pub(super) struct Spelling {
     misspellings: Vec<Misspelling>,
     /// Where each checked block starts in the revision `shown`, with its dictionary.
     blocks: Vec<(usize, usize)>,
+    /// The words accepted when the last check started, in any document.
+    accepted: usize,
+    /// The prose of the last check, whose unchanged blocks serve the next one.
+    prose: Arc<Prose>,
     /// Whether the caret was last moved by typing, which hides the word being typed.
     pub(super) typing: bool,
     pub(super) correction: Option<Correction>,
@@ -60,12 +64,9 @@ pub(super) struct Correction {
 
 impl Spelling {
     /// Keeps the misspellings away from an edit of `old` that now ends at `new_end`.
-    pub(super) fn edit(&mut self, old: Range<usize>, new_end: usize, before: u64, after: u64) {
+    fn edit(&mut self, old: Range<usize>, new_end: usize, before: u64, after: u64) {
         if !self.chosen.is_empty() {
-            self.chosen = if self.chosen_at == Some(after) {
-                // The change was already followed.
-                return self.edit_misspellings(old, new_end, before, after);
-            } else if self.chosen_at == Some(before) {
+            self.chosen = if self.chosen_at == Some(before) {
                 self.chosen
                     .iter()
                     .filter_map(|(range, dictionary)| {
@@ -123,8 +124,8 @@ impl Spelling {
         self.shown = Some(after);
     }
 
-    /// Follows the latest change of `document` made without [`Self::edit`], such as an undo.
-    fn follow(&mut self, document: &mden_core::Document) {
+    /// Follows the latest change of `document`, right after it.
+    pub(super) fn follow(&mut self, document: &mden_core::Document) {
         if let Some(change) = document.last_change()
             && change.after == document.revision()
         {
@@ -178,14 +179,15 @@ impl SourceEditor {
     pub(crate) fn needs_spelling(&self) -> bool {
         self.spelling.enabled
             && !self.query
-            && self.spelling.revision != Some(self.document.revision())
+            && (self.spelling.revision != Some(self.document.revision())
+                || self.spelling.accepted != spell::accepted_words())
     }
 
     /// Checks the document after a pause in typing, or at once when nothing is shown yet.
     pub(crate) fn prepare_spelling(&mut self, cx: &mut Context<Self>) {
         let revision = self.document.revision();
         self.spelling.revision = Some(revision);
-        self.spelling.follow(&self.document);
+        self.spelling.accepted = spell::accepted_words();
         let delay = if self.spelling.shown.is_some() {
             DELAY
         } else {
@@ -195,10 +197,9 @@ impl SourceEditor {
             cx.background_executor().timer(delay).await;
             let Ok(Some((prose, chosen))) = editor.update(cx, |editor, _| {
                 (editor.document.revision() == revision).then(|| {
-                    (
-                        Prose::new(&editor.document),
-                        Arc::clone(&editor.spelling.chosen),
-                    )
+                    let spelling = &mut editor.spelling;
+                    spelling.prose = Arc::new(Prose::new(&editor.document, &spelling.prose));
+                    (Arc::clone(&spelling.prose), Arc::clone(&spelling.chosen))
                 })
             }) else {
                 return;
@@ -252,6 +253,29 @@ impl SourceEditor {
             wavy: true,
         };
         underline(runs, &marks, style)
+    }
+
+    /// Underlines the text being composed with an input method or a dead key.
+    pub(super) fn underline_composition(
+        &self,
+        runs: Vec<TextRun>,
+        offset: usize,
+        len: usize,
+    ) -> Vec<TextRun> {
+        let Some(marked) = &self.marked else {
+            return runs;
+        };
+        let range = marked.start.max(offset)..marked.end.min(offset + len);
+        if range.is_empty() {
+            return runs;
+        }
+        let style = UnderlineStyle {
+            thickness: px(1.),
+            color: None,
+            wavy: false,
+        };
+        let mark = range.start - offset..range.end - offset;
+        underline(runs, std::slice::from_ref(&mark), style)
     }
 
     /// Notes the misspelt word containing the character at `byte`, if any, for the context menu about to open, and
@@ -652,9 +676,6 @@ mod tests {
             ..Spelling::default()
         };
         // Typing inside the first block, then deleting the start of the second.
-        spelling.edit(5..5, 8, 1, 2);
-        assert_eq!(*spelling.chosen, [(0..13, 1), (23..33, 2)]);
-        // Already followed.
         spelling.edit(5..5, 8, 1, 2);
         assert_eq!(*spelling.chosen, [(0..13, 1), (23..33, 2)]);
         spelling.edit(20..25, 20, 2, 3);

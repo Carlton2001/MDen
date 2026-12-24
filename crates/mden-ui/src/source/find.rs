@@ -190,9 +190,34 @@ impl SourceEditor {
             return None;
         }
         let rows = self.source_height / super::LINE_HEIGHT.to_pixels(self.source_rem_size);
-        let line = self.document.rope().byte_to_line(self.caret) as f32;
-        self.scroll_to_line((line - rows / 3.).floor().max(0.), cx);
+        let rope = self.document.rope();
+        let line = rope.byte_to_line(self.caret);
+        let top = if self.wraps.matches(&self.document) {
+            let byte = self.caret - rope.line_to_byte(line);
+            self.wraps
+                .line_above_caret(line, byte, self.caret_at_wrap_end, rows / 3.)
+        } else {
+            (line as f32 - rows / 3.).floor().max(0.)
+        };
+        self.scroll_to_line(top, cx);
         Some(self.top_line)
+    }
+
+    /// Replaces every match of `search` as one undoable edit, leaving the caret after the last.
+    pub(crate) fn replace_all(
+        &mut self,
+        search: &Search,
+        replacement: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.document.rope().to_string();
+        let ending = self.document.line_ending();
+        if let Some((range, replaced)) = search.replace_all(&text, replacement, ending) {
+            self.replace_verbatim(range, &replaced, None, window, cx);
+            self.refresh_search();
+            cx.notify();
+        }
     }
 
     /// Replaces a range as one undoable edit, leaving the caret after the new text.

@@ -6,12 +6,17 @@ use std::{
 };
 
 use chrono::{DateTime, Local};
-use gpui::{Context, Window};
+use gpui::{App, AppContext, Context, Window};
 use mden_core::Document;
 
-use crate::{changes::ChangeMarks, scroll};
+use crate::{
+    changes::ChangeMarks,
+    files::{self, FileIndex},
+    paths::{canonicalize, simplified},
+    scroll,
+};
 
-use super::Workspace;
+use super::{Tab, Workspace};
 
 #[derive(Debug, PartialEq)]
 enum Version {
@@ -64,10 +69,7 @@ impl ExternalChange {
 
 impl Workspace {
     pub fn files_changed(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let mut paths: Vec<_> = paths
-            .into_iter()
-            .map(|path| dunce::simplified(&path).to_owned())
-            .collect();
+        let mut paths: Vec<_> = paths.into_iter().map(|path| simplified(&path)).collect();
         paths.sort_unstable();
         paths.dedup();
         let mut changed_ancestors = Vec::new();
@@ -97,12 +99,9 @@ impl Workspace {
                     .filter(|path| folder.starts_with(path))
                     .cloned(),
             );
-            if paths
-                .iter()
-                .any(|path| self.index.may_change(folder, path, self.scanning))
-            {
-                self.refresh_folder(cx);
-            }
+            let mut inside = paths;
+            inside.retain(|path| FileIndex::concerns(folder, path));
+            self.index_changed(inside, cx);
         }
         if !changed_ancestors.is_empty() {
             changed_ancestors.sort_unstable();
@@ -111,19 +110,84 @@ impl Workspace {
         }
     }
 
+    /// Scans the folder again if `paths` may change its index. Their kinds are read in the
+    /// background, since a build changes thousands of files at once.
+    fn index_changed(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        cx.spawn(async move |weak, cx| {
+            let changes = cx
+                .background_spawn(async move {
+                    paths
+                        .into_iter()
+                        .map(|path| (files::kind(&path), path))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = weak.update(cx, |workspace, cx| {
+                let Some(folder) = &workspace.folder else {
+                    return;
+                };
+                if changes.iter().any(|(kind, path)| {
+                    workspace
+                        .index
+                        .may_change(folder, path, *kind, workspace.scanning)
+                }) {
+                    workspace.refresh_folder(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn recheck_disk(&mut self, cx: &mut Context<Self>) {
         for index in 0..self.tabs.len() {
-            if let Some(path) = self.tabs[index]
-                .editor
-                .read(cx)
-                .document()
-                .path()
-                .map(Path::to_owned)
-            {
-                self.inspect_disk(index, &path, cx);
-            }
+            self.check_disk(index, cx);
         }
         self.refresh_folder(cx);
+    }
+
+    /// Reads the file of a tab in the background, then compares it with the document unless
+    /// that one was edited, saved or reloaded meanwhile.
+    fn check_disk(&mut self, index: usize, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[index];
+        if tab.disk_check.is_some() {
+            tab.disk_check_again = true;
+            return;
+        }
+        let id = tab.id();
+        let state = |tab: &Tab, cx: &App| {
+            let document = tab.editor.read(cx).document();
+            (
+                document.path().map(Path::to_owned),
+                document.revision(),
+                tab.disk_syncs,
+            )
+        };
+        let before = state(tab, cx);
+        let Some(path) = before.0.clone() else {
+            return;
+        };
+        tab.disk_check = Some(cx.spawn(async move |weak, cx| {
+            let version = cx
+                .background_spawn(async move { Version::read(&path) })
+                .await;
+            let _ = weak.update(cx, |workspace, cx| {
+                let Some(index) = workspace.tabs.iter().position(|tab| tab.id() == id) else {
+                    return;
+                };
+                let tab = &mut workspace.tabs[index];
+                tab.disk_check = None;
+                let again = std::mem::take(&mut tab.disk_check_again);
+                if state(tab, cx) == before {
+                    workspace.compare_disk(index, version, cx);
+                }
+                if again {
+                    workspace.check_disk(index, cx);
+                }
+            });
+        }));
     }
 
     pub fn watch_failed(&mut self, error: String, cx: &mut Context<Self>) {
@@ -131,7 +195,11 @@ impl Workspace {
     }
 
     fn inspect_disk(&mut self, index: usize, path: &Path, cx: &mut Context<Self>) {
-        let version = Version::read(path);
+        self.compare_disk(index, Version::read(path), cx);
+    }
+
+    /// Reloads the file of a tab, now at `version`, or warns that it differs from the document.
+    fn compare_disk(&mut self, index: usize, version: Version, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[index];
         let document = tab.editor.read(cx).document();
         if version.is_saved(document) {
@@ -143,7 +211,7 @@ impl Workspace {
         if !document.is_dirty()
             && let Version::Text(text) = version
         {
-            self.reload_tab(index, Document::new(&text, Some(path.to_owned())), cx);
+            self.reload_tab(index, &text, cx);
             return;
         }
         if tab
@@ -168,7 +236,10 @@ impl Workspace {
     ) -> bool {
         let tab = &mut self.tabs[index];
         let document = tab.editor.read(cx).document();
-        if document.path() != Some(path) {
+        // The file may have been renamed with another case, or replaced with a link to `path`.
+        if !document.path().is_some_and(|own| {
+            own == path || canonicalize(own).is_ok_and(|own| own.as_path() == path)
+        }) {
             return true;
         }
         let version = Version::read(path);
@@ -198,7 +269,7 @@ impl Workspace {
             return;
         };
         match std::fs::read_to_string(&path) {
-            Ok(text) => self.reload_tab(self.selected, Document::new(&text, Some(path)), cx),
+            Ok(text) => self.reload_tab(self.selected, &text, cx),
             Err(error) => self.show_error(Message::ReloadFailed, error, cx),
         }
     }
@@ -256,39 +327,45 @@ impl Workspace {
         }
     }
 
-    fn reload_tab(&mut self, index: usize, next: Document, cx: &mut Context<Self>) {
+    fn reload_tab(&mut self, index: usize, text: &str, cx: &mut Context<Self>) {
         let unseen = index != self.selected;
         let tab = &mut self.tabs[index];
         let editor = tab.editor.read(cx);
         let old = editor.document();
+        let next = Document::new(text, old.path().map(Path::to_owned));
         // Accumulate the changes since the marks were last hidden or invalidated by an edit.
         let baseline = tab
             .reload
             .take()
             .filter(|_| editor.changes().is_some())
             .map_or_else(|| old.rope().to_string(), |reload| reload.baseline);
-        let changes = ChangeMarks::compare(&baseline, &next);
-        tab.reload = changes.is_some().then(|| Reload {
+        let source_line = scroll::after_reload(old, &next, editor.top_line());
+        let reader_line = scroll::for_block(old, tab.reader_anchor())
+            .map_or(source_line, |line| scroll::after_reload(old, &next, line));
+        let changes = tab.editor.update(cx, |editor, cx| {
+            editor.reload(text, &next, cx);
+            let changes = ChangeMarks::compare(&baseline, editor.document());
+            let marked = changes.is_some();
+            editor.set_changes(changes, cx);
+            marked
+        });
+        tab.reload = changes.then(|| Reload {
             baseline,
             at: Local::now(),
             unseen,
             current: None,
         });
-        let source_line = scroll::after_reload(old, &next, editor.top_line());
-        let reader_line = scroll::for_block(old, tab.reader_anchor())
-            .map_or(source_line, |line| scroll::after_reload(old, &next, line));
-        let reader_anchor = scroll::for_line(&next, reader_line);
         tab.disk = None;
+        tab.disk_syncs += 1;
         tab.auto_save_task = None;
-        tab.reset_reader(&next, self.rem_size);
+        tab.save_failures = 0;
+        let editor = tab.editor.clone();
+        let document = editor.read(cx).document();
+        let reader_anchor = scroll::for_line(document, reader_line);
+        tab.reset_reader(document, self.rem_size);
         if let Some(anchor) = reader_anchor {
             tab.scroll_reader(anchor, cx);
         }
-        tab.editor.update(cx, |editor, cx| {
-            editor.set_document(next, cx);
-            editor.set_changes(changes, cx);
-            editor.scroll_to_line(source_line, cx);
-        });
         cx.notify();
     }
 }

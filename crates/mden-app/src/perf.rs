@@ -21,8 +21,9 @@ const WARM_UP: usize = 10;
 const KEYSTROKES: usize = 100;
 /// A steady typist's pace, which lets background analyses run between keystrokes.
 const TYPING_INTERVAL: Duration = Duration::from_millis(100);
-/// Page Down presses that bring the cursor into the document before typing.
-const PAGES: usize = 50;
+/// Where to type: a row of a table in the fixtures. The time varies with the block edited, so
+/// that the baseline only holds for this one.
+const LINE: usize = 1250;
 const SCROLL_FRAMES: usize = 300;
 /// A trackpad's scroll per frame.
 const SCROLL_STEP: f32 = 40.;
@@ -88,9 +89,11 @@ async fn typing(
     cx: &mut AsyncApp,
 ) -> Result<Values, String> {
     frame(handle, cx, keystroke("ctrl-1")).await?;
-    for _ in 0..PAGES {
-        frame(handle, cx, keystroke("pagedown")).await?;
-    }
+    let editor = workspace.clone();
+    frame(handle, cx, move |window, cx| {
+        let _ = editor.update(cx, |workspace, cx| workspace.edit_line(LINE, window, cx));
+    })
+    .await?;
     let before = workspace
         .read_with(cx, |workspace, cx| workspace.active_revision(cx))
         .map_err(|error| error.to_string())?;

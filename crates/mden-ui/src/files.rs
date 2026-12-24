@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     fs, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 #[derive(Default)]
@@ -36,10 +37,13 @@ pub(crate) struct FolderRow {
 }
 
 impl FileIndex {
-    pub fn scan(root: &Path) -> io::Result<Self> {
+    /// Lists the Markdown files under `root`. Once `stop` is set, returns those found so far.
+    pub fn scan(root: &Path, stop: &AtomicBool) -> io::Result<Self> {
         let mut directories = vec![fs::read_dir(root)?];
         let mut paths = Vec::new();
-        while let Some(entries) = directories.pop() {
+        while let Some(entries) = directories.pop()
+            && !stop.load(Ordering::Relaxed)
+        {
             for entry in entries.flatten() {
                 let Ok(kind) = entry.file_type() else {
                     continue;
@@ -123,19 +127,28 @@ impl FileIndex {
             .ok()
     }
 
-    pub fn may_change(&self, root: &Path, path: &Path, scanning: bool) -> bool {
-        if root.starts_with(path) {
-            return true;
+    /// Whether `path` may be listed under `root`, contain listed files or replace `root`.
+    pub fn concerns(root: &Path, path: &Path) -> bool {
+        root.starts_with(path)
+            || path
+                .strip_prefix(root)
+                .is_ok_and(|relative| !relative.components().any(|part| part.as_os_str() == ".git"))
+    }
+
+    /// Whether a change of `path`, now of the given kind or missing, may change the index.
+    pub fn may_change(
+        &self,
+        root: &Path,
+        path: &Path,
+        kind: Option<fs::FileType>,
+        scanning: bool,
+    ) -> bool {
+        if !Self::concerns(root, path) {
+            return false;
         }
         let Ok(relative) = path.strip_prefix(root) else {
-            return false;
+            return true;
         };
-        if relative.components().any(|part| part.as_os_str() == ".git") {
-            return false;
-        }
-        let kind = fs::symlink_metadata(path)
-            .ok()
-            .map(|metadata| metadata.file_type());
         if kind.is_some_and(|kind| kind.is_dir()) {
             return true;
         }
@@ -178,6 +191,13 @@ impl FileIndex {
             .map(|(index, _)| index)
             .collect()
     }
+}
+
+/// The kind of the entry at `path` itself, unless it is missing.
+pub(crate) fn kind(path: &Path) -> Option<fs::FileType> {
+    fs::symlink_metadata(path)
+        .ok()
+        .map(|metadata| metadata.file_type())
 }
 
 fn is_md(path: &Path) -> bool {
@@ -225,7 +245,7 @@ mod tests {
         fs::write(directory.path().join("manual/setup.MD"), "setup")?;
         fs::write(directory.path().join("manual/User-Guide.MARKDOWN"), "intro")?;
         fs::write(directory.path().join("guide.txt"), "excluded")?;
-        let index = FileIndex::scan(directory.path())?;
+        let index = FileIndex::scan(directory.path(), &AtomicBool::new(false))?;
         assert_eq!(index.paths.len(), 3);
         assert_eq!(index.paths[index.search("gde")[0]], Path::new("guide.md"));
         assert_eq!(
@@ -252,7 +272,7 @@ mod tests {
         fs::write(root.join("manual/start.md"), "intro")?;
         fs::write(root.join("manual/setup/install.MD"), "setup")?;
         fs::write(root.join("picker-only/guide.markdown"), "intro")?;
-        let index = FileIndex::scan(root)?;
+        let index = FileIndex::scan(root, &AtomicBool::new(false))?;
         let visible = |expanded: &HashSet<PathBuf>| {
             index
                 .folder_rows(expanded)
@@ -292,14 +312,24 @@ mod tests {
         fs::create_dir(&original)?;
         fs::write(original.join("guide.md"), "intro")?;
         fs::create_dir(root.join(".git"))?;
-        let index = FileIndex::scan(root)?;
-        assert!(!index.may_change(root, &original.join("guide.md"), false));
-        assert!(!index.may_change(root, &root.join(".git/note.md"), true));
+        let index = FileIndex::scan(root, &AtomicBool::new(false))?;
+        let may_change = |path: &Path, scanning| index.may_change(root, path, kind(path), scanning);
+        assert!(!may_change(&original.join("guide.md"), false));
+        assert!(!may_change(&root.join(".git/note.md"), true));
 
         fs::rename(&original, &moved)?;
-        assert!(index.may_change(root, &original, false));
-        assert!(index.may_change(root, &moved, false));
-        assert!(index.may_change(root, &root.join("deleted-during-scan"), true));
+        assert!(may_change(&original, false));
+        assert!(may_change(&moved, false));
+        assert!(may_change(&root.join("deleted-during-scan"), true));
+        Ok(())
+    }
+
+    #[test]
+    fn a_stopped_scan_ends_at_once() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        fs::write(directory.path().join("guide.md"), "intro")?;
+        let index = FileIndex::scan(directory.path(), &AtomicBool::new(true))?;
+        assert!(index.paths.is_empty());
         Ok(())
     }
 }

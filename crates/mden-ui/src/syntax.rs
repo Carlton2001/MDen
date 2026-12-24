@@ -328,10 +328,9 @@ impl Syntax {
     /// The Reader only shows code blocks: the source analysis waits for a source view. After an
     /// edit, only the blocks and lines around it are coloured again.
     pub fn prepare(&mut self, document: &Document, source: bool) -> Analysis {
-        let jobs = match self.follow(document, source) {
-            Some(jobs) => jobs,
-            None => self.rebuild(document, source),
-        };
+        if self.follow(document, source).is_none() {
+            self.rebuild(document, source);
+        }
         self.revision = Some(document.revision());
         self.layout.clear();
         self.layout.extend(
@@ -344,26 +343,27 @@ impl Syntax {
         Analysis {
             source,
             markdown: (source && self.stale_markdown).then(|| document.rope().clone()),
-            jobs,
+            jobs: self.pending(),
         }
     }
 
-    /// Follows the latest edit of the document: moves the colours after it and colours again
-    /// the blocks and lines around it. Returns the code blocks to analyse, or None when the
-    /// colours must be rebuilt.
-    fn follow(&mut self, document: &Document, source: bool) -> Option<Vec<Job>> {
-        if source && !self.source_ready {
-            return None;
-        }
-        // The previous analysis, cancelled, left these blocks waiting.
-        let mut jobs: Vec<Job> = self
-            .blocks
+    /// The code blocks to analyse, including those that a cancelled analysis left waiting.
+    fn pending(&self) -> Vec<Job> {
+        self.blocks
             .iter()
             .filter(|(_, tokens)| !tokens.fresh)
             .map(|(id, tokens)| tokens.job(*id))
-            .collect();
+            .collect()
+    }
+
+    /// Follows the latest edit of the document: moves the colours after it and colours again
+    /// the blocks and lines around it. Returns None when the colours must be rebuilt.
+    fn follow(&mut self, document: &Document, source: bool) -> Option<()> {
+        if source && !self.source_ready {
+            return None;
+        }
         if self.revision == Some(document.revision()) {
-            return Some(jobs);
+            return Some(());
         }
         let change = document.last_change().filter(|change| {
             Some(change.before) == self.revision && change.after == document.revision()
@@ -422,7 +422,7 @@ impl Syntax {
             .collect();
         for (id, events) in fences(touched) {
             if !self.blocks.contains_key(&id) {
-                self.track(id, events, &mut stale, &mut jobs);
+                self.track(id, events, &mut stale);
             }
         }
 
@@ -444,11 +444,11 @@ impl Syntax {
             self.source.append(&mut spans);
             self.source.append(&mut moved);
         }
-        Some(jobs)
+        Some(())
     }
 
     /// Rebuilds all colours, keeping the analysed code blocks that did not change.
-    fn rebuild(&mut self, document: &Document, source: bool) -> Vec<Job> {
+    fn rebuild(&mut self, document: &Document, source: bool) {
         let (text, blocks) = (document.rope(), &document.ast().blocks);
         let mut previous = std::mem::take(&mut self.blocks);
         for (id, events) in fences(blocks) {
@@ -468,15 +468,14 @@ impl Syntax {
             .into_values()
             .map(|tokens| (tokens.start, tokens))
             .collect();
-        let mut jobs = Vec::new();
         for (id, events) in fences(blocks) {
             if !self.blocks.contains_key(&id) {
-                self.track(id, events, &mut stale, &mut jobs);
+                self.track(id, events, &mut stale);
             }
         }
         if !source {
             self.drop_source();
-            return jobs;
+            return;
         }
         self.source_ready = true;
         self.markdown = None;
@@ -486,18 +485,11 @@ impl Syntax {
                 .lines()
                 .all(|line| line.len_bytes() <= mden_syntax::MAX_LINE_BYTES);
         self.source = self.region_spans(blocks, 0..usize::MAX);
-        jobs
     }
 
     /// Follows a code block that has no current tokens: shows its stale tokens, if any, until
     /// its analysis arrives.
-    fn track(
-        &mut self,
-        id: CodeId,
-        events: Events<'_>,
-        stale: &mut HashMap<usize, Tokens>,
-        jobs: &mut Vec<Job>,
-    ) {
+    fn track(&mut self, id: CodeId, events: Events<'_>, stale: &mut HashMap<usize, Tokens>) {
         let Some(first) = events.first() else {
             return;
         };
@@ -528,9 +520,6 @@ impl Syntax {
             content,
             spans,
         };
-        if !tokens.fresh {
-            jobs.push(tokens.job(id));
-        }
         self.blocks.insert(id, tokens);
     }
 
@@ -961,6 +950,27 @@ mod tests {
             converged * 2 > edits,
             "{converged} of {edits} edits converged"
         );
+    }
+
+    #[test]
+    fn a_pending_block_follows_the_edits_before_it() {
+        let text = "Intro\n\n```rust\nfn run() { let x = 1; }\n```\n\nEnd\n";
+        let mut doc = Document::new(text, None);
+        let mut syntax = Syntax::default();
+        let analysis = syntax.prepare(&doc, true);
+        syntax.finish(&doc, analysis.analyse());
+        // The edit before the block cancels the analysis of the edit inside it.
+        let body = text.find("let").unwrap();
+        doc.apply_edit(body..body, "if a ").unwrap();
+        syntax.prepare(&doc, true);
+        doc.apply_edit(0..0, "Some words ").unwrap();
+        let analysis = syntax.prepare(&doc, true);
+        syntax.finish(&doc, analysis.analyse());
+        let mut fresh = Syntax::default();
+        let analysis = fresh.prepare(&doc, true);
+        fresh.finish(&doc, analysis.analyse());
+        assert_eq!(syntax.source, fresh.source);
+        assert!(syntax.blocks.keys().eq(fresh.blocks.keys()));
     }
 
     #[test]

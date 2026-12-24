@@ -26,7 +26,7 @@ Window chrome, tabs, panels, menus and the status bar.
 ## MDen menu
 
 * **MDen menu.** The **Document** section below the settings offers **Export HTML** and **Export PDF** (when enabled). These commands use the same actions as the palette. They are disabled on the welcome screen. Click or press Enter or Space to close the menu and run the focused command. Open it from the **MDen** button in the title bar or **Open Settings** in the command palette. The **Spell checking** switch, below **Markdown completion**, turns the underlines and corrections on or off; it is on by default and restored with the session. The **Markdown completion** switch uses the Oxyde-style sliding thumb and controls delimiter pairing, suggestions, and template commands in editing modes. Enable it by default and restore the preference with the session. List continuation is always available. Click outside or press `Esc` to dismiss the menu.
-  * **Auto-save** is enabled by default, including for sessions without a saved preference. It writes edited documents with a file path after one second without further edits, including in inactive tabs. It preserves the file's line endings and leaves external changes for the user to resolve. Untitled documents can be assigned a file path with **Save** or **Save As…**. Store the preference as `auto_save` in `session.toml`.
+  * **Auto-save** is enabled by default, including for sessions without a saved preference. It writes edited documents with a file path after one second without further edits, including in inactive tabs. It also applies to the edited documents restored with the session. It preserves the file's line endings and byte order mark, and leaves external changes for the user to resolve. Untitled documents can be assigned a file path with **Save** or **Save As…**. Store the preference as `auto_save` in `session.toml`.
   * The **Language** dropdown offers **Français** and **English**. The choice immediately updates the interface, including command palette labels and search, and is saved with the session. On first launch or when restoring a session without a language preference, use French for a French system locale and English otherwise.
   * **Reset preferences**, the last row of the settings with the Lucide ListRestart icon, closes the menu and asks for confirmation. **Reset** returns MDen to its state after installation: every setting of the menu (the switches, the system language, the System theme and 100 % zoom), Reader mode, the tab strip at the top, the panels hidden at their default places and widths, the Markdown toolbar docked at the top, the default split, full width off, the word count hidden and the default find options. It closes the find bar, the documents without unsaved edits and the opened folder; a welcome tab remains when nothing else does. It leaves full screen or the maximized state and gives the window its first-launch size, the position being kept. Documents with unsaved edits, the recent files and folders, and `config.toml` are kept.
   * Tab and Shift+Tab move between controls. Enter or Space toggles a switch or opens a dropdown, the arrow keys move the highlight, and Enter or Space confirms. Escape first closes the dropdown, then dismisses the settings menu.
@@ -34,7 +34,7 @@ Window chrome, tabs, panels, menus and the status bar.
 
 ## Welcome page
 
-* Show the welcome page at startup with no document and in every new tab opened with `Ctrl+N`. From the welcome page, **New document** starts editing in a new tab or reuses the current welcome tab when available. Opening a file selects its existing tab, reuses the current welcome tab, or opens a new tab. Opening a file preserves the folder panel's visibility and the explicitly opened folder. Opening a folder shows the left folder panel.
+* Show the welcome page at startup with no document and in every new tab opened with `Ctrl+N`. From the welcome page, **New document** starts editing in a new tab or reuses the current welcome tab when available. Opening a file selects its existing tab, reuses the current welcome tab, or opens a new tab. Opening a file keeps the current view mode. It also preserves the folder panel's visibility and the explicitly opened folder. Opening a folder shows the left folder panel.
 * Center the full-color MDen logo at 5 rem above the welcome page heading.
 * Give **Open Markdown**, **Open Folder** and **New document** a Lucide icon. Show the shortcuts of the first two in muted text after their labels.
 * Shorten recent paths longer than 42 characters in the middle, keeping their first 10 and last 31 characters.
@@ -49,7 +49,7 @@ Window chrome, tabs, panels, menus and the status bar.
   * Drag a tab to reorder it in either orientation. A preview follows the pointer, other tabs slide aside at the destination, and holding the pointer at a scroll edge reveals additional tabs. Releasing outside the strip cancels the reorder. Keep the active tab selected and restore the order with the session.
   * Drag the divider between a vertical tab strip and the document to resize the strip. Double-click the divider to fit the longest tab label within the available space. Truncate labels with an ellipsis when space is limited. Use the same width for left and right layouts and restore it with the session.
   * Show the full file path in each saved tab’s tooltip. Align the 2.25 rem close button with the right edge of each tab. Middle-click also closes the tab through the same unsaved-changes dialog. The view mode selector lives in the status bar.
-  * Right-click a tab for **Save** and **Save As…**, with their shortcuts in muted text, kept 1.5 rem from the labels; the menu widens to fit them. Both commands apply to that tab. **Save** appears only when its document has unsaved changes.
+  * Right-click a tab for **Save** and **Save As…**, with their shortcuts in muted text, kept 1.5 rem from the labels; the menu widens to fit them. Both commands apply to that tab. **Save** appears only when its document has unsaved changes. A welcome tab has nothing to save: it has no menu, and the save shortcuts do nothing on it.
 
 ## Panels
 
@@ -67,12 +67,13 @@ Window chrome, tabs, panels, menus and the status bar.
 ## Command palette and Quick Open
 
 * `Ctrl+P`: Fuzzy file finder across the current Folder panel's folder, including the parent of a standalone file. If there is no folder in the current context, prompt for one before searching.
-* `Ctrl+Shift+P`: Fuzzy command launcher (switch mode, toggle theme, export HTML/PDF, toggle word count, find and replace, zoom).
+* `Ctrl+Shift+P`: Fuzzy command launcher (switch mode, toggle theme, export HTML/PDF, toggle word count, find and replace, zoom). Commands that need a document, such as exports and find, are left out on the welcome page.
+* Changing the view mode or the tab with a shortcut closes the palette or Quick Open. The highlighted result stays the same while the caret moves in the field, and in Quick Open while the file index is updated, as long as it still matches.
 * With Markdown completion enabled, provide commands to insert a 3-column table, a fenced code block with its language selected for editing, and a note callout.
 
 ## Status bar
 
-* Active mode selector, line/column indicator, word count (off by default, toggled from the command palette), estimated reading time (`words / 220 min`), encoding (`UTF-8`), and line ending (`LF`/`CRLF`).
+* Active mode selector, line/column indicator, word count (off by default, toggled from the command palette, and refreshed in the background once editing pauses for 300 ms), encoding (`UTF-8`), and line ending (`LF`/`CRLF`).
 * Vertical rules separate the navigation panel controls, view modes, and view tools. Leave 0.1875 rem on each side of a rule.
 * The Source and Reader controls follow the left-to-right pane order in Split. **Swap split panes** is available in Split's status bar and from the command palette. Swapping the panes keeps the divider in place, and the session restores the chosen order.
 * **Layout lock.** A Lucide open or closed lock at the far right of the status bar, after a group rule, shows the current state. Start unlocked and remember the state with the session. Locking hides panel and tab bar grips, disables dragging panel titles and frees the grip space for tabs. Resizing, individual tab reordering and Markdown toolbar movement remain available.

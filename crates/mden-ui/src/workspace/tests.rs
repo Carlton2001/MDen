@@ -1,9 +1,9 @@
 use std::{cell::RefCell, fs, rc::Rc};
 
 use gpui::{
-    AppContext, Bounds, ExternalPaths, FileDropEvent, KeyUpEvent, Keystroke, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PlatformInput, Point, ScrollDelta, ScrollEvent, TitlebarOptions,
-    WindowBounds, WindowDecorations, WindowOptions, point, px, size,
+    AppContext, Bounds, EntityInputHandler as _, ExternalPaths, FileDropEvent, KeyUpEvent,
+    Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Point, ScrollDelta,
+    ScrollEvent, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, px, size,
 };
 use mden_core::BlockKind;
 
@@ -48,6 +48,28 @@ pub(super) fn click_at(
 
 fn after_draw(window: &mut Window, check: impl FnOnce(&mut Window, &mut App) + 'static) {
     window.on_next_frame(move |window, _| window.on_next_frame(check));
+}
+
+/// Checks that the window draws frames, without which nothing is animated. It draws none while
+/// the display is off, as in the standby of a laptop.
+async fn require_frames(
+    window: gpui::AnyWindowHandle,
+    cx: &mut gpui::AsyncApp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let drawn = Rc::new(std::cell::Cell::new(false));
+    let last = drawn.clone();
+    cx.update_window(window, |_, window, _| {
+        after_draw(window, move |_, _| last.set(true));
+    })?;
+    cx.background_executor()
+        .timer(Duration::from_millis(150))
+        .await;
+    if !drawn.get() {
+        return Err(
+            "the window draws no frames: turn the display on and run the test again".into(),
+        );
+    }
+    Ok(())
 }
 
 fn send_scroll(window: &mut Window, cx: &mut App, position: Point<Pixels>, delta: ScrollDelta) {
@@ -679,7 +701,7 @@ fn workspace_errors_wait_for_the_open_dialog() -> Result<(), Box<dyn std::error:
             workspace.request_close_tab(workspace.active().id(), window, cx);
             workspace.watch_failed("Permission denied".into(), cx);
             workspace.watch_failed("Permission denied".into(), cx);
-            workspace.session_load_failed("Invalid session".into(), cx);
+            workspace.show_error(Message::LoadSessionFailed, "Invalid session", cx);
             let root = cx.entity();
             after_draw(window, move |window, cx| {
                 if !window.has_active_prompt() || root.read(cx).notices.len() != 2 {
@@ -1263,6 +1285,7 @@ fn the_document_wheel_animates_notches_and_leaves_precise_input_direct()
                 for mode in [Mode::Reader, Mode::Source, Mode::LivePreview, Mode::Split] {
                     handle.update(cx, |workspace, window, cx| workspace.change_mode(mode, window, cx))?;
                     timer.timer(Duration::from_millis(240)).await;
+                    require_frames(handle.into(), cx).await?;
                     let (origin, start, distance, reduced) = cx.update_window(handle.into(), |root, window, cx| {
                         let root = root.downcast::<Workspace>().unwrap();
                         let (origin, start) = position(root.read(cx), cx);
@@ -2545,7 +2568,7 @@ fn markdown_typing_shortcuts_work_in_code_and_live_preview()
                     ("*", "*", 1),
                     ("*", "****", 2),
                     ("*", "***", 3),
-                    ("ctrl-z", "****", 3),
+                    ("ctrl-z", "****", 2),
                     ("ctrl-z", "*", 1),
                     ("*", "****", 2),
                     ("e->é", "**é**", 3),
@@ -3409,7 +3432,7 @@ fn the_folder_and_outline_dividers_resize_independently() -> Result<(), Box<dyn 
     let subfolder = folder_path.join("a-directory-with-a-long-name-for-navigation");
     fs::create_dir(&subfolder)?;
     fs::write(subfolder.join("very descriptive note.md"), "# Note")?;
-    let index = Rc::new(FileIndex::scan(&folder_path)?);
+    let index = Rc::new(FileIndex::scan(&folder_path, &AtomicBool::new(false))?);
     let themes = Themes::load()?;
     let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
     let finished = outcome.clone();
@@ -3542,7 +3565,7 @@ fn the_navigation_wheel_animates_only_the_hovered_panel() -> Result<(), Box<dyn 
     for row in 0..100 {
         fs::write(folder.join(format!("note-{row:03}.md")), "# Note")?;
     }
-    let index = Rc::new(FileIndex::scan(&folder)?);
+    let index = Rc::new(FileIndex::scan(&folder, &AtomicBool::new(false))?);
     let text = (0..100)
         .map(|row| format!("## Heading {row}\n\n"))
         .collect::<String>();
@@ -3582,6 +3605,7 @@ fn the_navigation_wheel_animates_only_the_hovered_panel() -> Result<(), Box<dyn 
             let result = async {
                 let timer = cx.background_executor().clone();
                 timer.timer(Duration::from_millis(240)).await;
+                require_frames(handle.into(), cx).await?;
                 let (folder, outline, reader) = handle.update(cx, |workspace, _, _| {
                     (
                         workspace.files_scroll.0.borrow().base_handle.clone(),
@@ -3678,8 +3702,8 @@ fn folder_context_follows_explicit_opening_and_tab_selection()
     let standalone = other.join("standalone.md");
     fs::write(&note, "# Project")?;
     fs::write(&standalone, "# Standalone")?;
-    let index = Rc::new(FileIndex::scan(&project)?);
-    let standalone_index = Rc::new(FileIndex::scan(&other)?);
+    let index = Rc::new(FileIndex::scan(&project, &AtomicBool::new(false))?);
+    let standalone_index = Rc::new(FileIndex::scan(&other, &AtomicBool::new(false))?);
     let themes = Themes::load()?;
     let outcome = Rc::new(RefCell::new(Err("the window did not open")));
     let finished = outcome.clone();
@@ -3761,7 +3785,7 @@ fn the_folder_tree_reveals_a_file_below_the_viewport() -> Result<(), Box<dyn std
     }
     let target = nested.join("target.md");
     fs::write(&target, "# Target")?;
-    let index = Rc::new(FileIndex::scan(&folder)?);
+    let index = Rc::new(FileIndex::scan(&folder, &AtomicBool::new(false))?);
     let themes = Themes::load()?;
     let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
     let finished = outcome.clone();
@@ -3862,7 +3886,7 @@ fn the_folder_scrollbar_reaches_and_opens_the_last_file() -> Result<(), Box<dyn 
     }
     fs::write(folder.join("zz-picker-only.markdown"), "# Picker only")?;
     let last = folder.join(format!("note-{:03}.md", count - 1));
-    let index = Rc::new(FileIndex::scan(&folder)?);
+    let index = Rc::new(FileIndex::scan(&folder, &AtomicBool::new(false))?);
     let themes = Themes::load()?;
     let outcome = Rc::new(RefCell::new(Err("the window did not finish drawing")));
     let finished = outcome.clone();
@@ -3940,7 +3964,7 @@ fn clipped_folder_and_outline_labels_show_tooltips() -> Result<(), Box<dyn std::
         folder.join("A long file name that cannot fit in a narrow folder panel.md"),
         "# Note",
     )?;
-    let index = Rc::new(FileIndex::scan(&folder)?);
+    let index = Rc::new(FileIndex::scan(&folder, &AtomicBool::new(false))?);
     let themes = Themes::load()?;
     let outcome = Rc::new(RefCell::new(Err(
         "the window did not finish drawing".to_owned()
@@ -6330,4 +6354,1209 @@ fn resetting_preferences_restores_a_maximized_window() -> Result<(), Box<dyn std
         .detach();
     });
     outcome.replace(Ok(()))
+}
+
+/// Runs `check` on a window showing `markdown` in Reader, then quits.
+fn check_document_window(
+    markdown: &'static str,
+    check: impl AsyncFnOnce(gpui::WindowHandle<Workspace>, &mut gpui::AsyncApp) -> Result<(), String>
+    + 'static,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        let Some(handle) = open_document_window(markdown, themes, cx) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            draw(cx).await;
+            *finished.borrow_mut() = check(handle, cx).await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+/// Lets the window draw.
+async fn draw(cx: &mut gpui::AsyncApp) {
+    cx.background_executor()
+        .timer(Duration::from_millis(100))
+        .await;
+}
+
+/// Changes the workspace, then lets the window draw.
+async fn change<T>(
+    handle: gpui::WindowHandle<Workspace>,
+    cx: &mut gpui::AsyncApp,
+    run: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> T,
+) -> Result<T, String> {
+    let result = handle.update(cx, run).map_err(|error| error.to_string())?;
+    draw(cx).await;
+    Ok(result)
+}
+
+/// Presses each key, letting the window draw after it.
+async fn press_all(
+    handle: gpui::WindowHandle<Workspace>,
+    cx: &mut gpui::AsyncApp,
+    keys: &[&'static str],
+) -> Result<(), String> {
+    for key in keys {
+        cx.update_window(handle.into(), |_, window, cx| press(key, window, cx))
+            .map_err(|error| error.to_string())??;
+        draw(cx).await;
+    }
+    Ok(())
+}
+
+fn source_text(workspace: &Workspace, cx: &App) -> String {
+    let editor = workspace.active().editor.read(cx);
+    editor.document().rope().to_string()
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn digit_shortcuts_work_without_shift_on_azerty_keyboards() -> Result<(), Box<dyn std::error::Error>>
+{
+    check_document_window("Text", async |handle, cx| {
+        for (key, mode) in [
+            ("ctrl-&", Mode::Source),
+            ("ctrl-é", Mode::Reader),
+            ("ctrl-\"", Mode::Split),
+            ("ctrl-'", Mode::LivePreview),
+        ] {
+            press_all(handle, cx, &[key]).await?;
+            if !change(handle, cx, |workspace, _, _| workspace.mode == mode).await? {
+                return Err(format!("{key} did not change the view mode"));
+            }
+        }
+        press_all(handle, cx, &["ctrl-=", "ctrl-à"]).await?;
+        let rem_size = change(handle, cx, |_, window, _| window.rem_size()).await?;
+        if rem_size != crate::dimensions::DEFAULT_REM_SIZE {
+            return Err(format!("ctrl-à left the rem size at {rem_size:?}"));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn view_and_tab_shortcuts_close_the_palette() -> Result<(), Box<dyn std::error::Error>> {
+    check_document_window("Text", async |handle, cx| {
+        change(handle, cx, |workspace, window, cx| {
+            workspace.add_tab(Document::new("Other", None), Mode::Reader, window, cx);
+        })
+        .await?;
+        for shortcut in ["ctrl-1", "ctrl-tab"] {
+            press_all(handle, cx, &["ctrl-shift-p"]).await?;
+            if !change(handle, cx, |workspace, _, _| workspace.picker.is_some()).await? {
+                return Err("Ctrl+Shift+P did not open the palette".into());
+            }
+            press_all(handle, cx, &[shortcut]).await?;
+            if change(handle, cx, |workspace, _, _| workspace.picker.is_some()).await? {
+                return Err(format!("{shortcut} left the palette over the document"));
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn a_welcome_tab_offers_no_export_and_no_save() -> Result<(), Box<dyn std::error::Error>> {
+    check_document_window("Text", async |handle, cx| {
+        let exports = |workspace: &Workspace| {
+            let exports = |index: &&usize| {
+                matches!(
+                    export::COMMANDS[**index].1,
+                    export::Command::Export(_) | export::Command::Find(_)
+                )
+            };
+            workspace.matches.iter().filter(exports).count()
+        };
+        press_all(handle, cx, &["ctrl-shift-p"]).await?;
+        if change(handle, cx, |workspace, _, _| exports(workspace)).await? == 0 {
+            return Err("the palette did not offer to export a document".into());
+        }
+        press_all(handle, cx, &["escape", "ctrl-n", "ctrl-shift-p"]).await?;
+        if change(handle, cx, |workspace, _, _| exports(workspace)).await? != 0 {
+            return Err("the palette offered to export the welcome page".into());
+        }
+        press_all(handle, cx, &["escape", "ctrl-s", "ctrl-shift-s"]).await?;
+        if change(handle, cx, |workspace, _, _| workspace.dialog_open).await? {
+            return Err("saving the welcome page opened a dialog".into());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_highlighted_result_survives_caret_moves_and_index_updates()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let folder = dunce::canonicalize(directory.path())?;
+    for name in ["b.md", "c.md", "d.md"] {
+        fs::write(folder.join(name), "")?;
+    }
+    check_document_window("Text", async move |handle, cx| {
+        press_all(handle, cx, &["ctrl-shift-p", "t", "down", "down", "left"]).await?;
+        let index = change(handle, cx, |workspace, _, _| workspace.match_index).await?;
+        if index != 2 {
+            return Err(format!("moving the caret highlighted result {index}"));
+        }
+        press_all(handle, cx, &["escape"]).await?;
+        let opened = folder.clone();
+        change(handle, cx, |workspace, window, cx| {
+            workspace.open_path(opened, window, cx)
+        })
+        .await?;
+        press_all(handle, cx, &["ctrl-p", "down"]).await?;
+        let before = change(handle, cx, |workspace, _, _| workspace.highlighted_file()).await?;
+        fs::write(folder.join("a.md"), "").map_err(|error| error.to_string())?;
+        change(handle, cx, |workspace, _, cx| workspace.refresh_folder(cx)).await?;
+        draw(cx).await;
+        let (after, count) = change(handle, cx, |workspace, _, _| {
+            (workspace.highlighted_file(), workspace.matches.len())
+        })
+        .await?;
+        if before != Some("c.md".into()) || after != before || count != 4 {
+            return Err(format!(
+                "the index update moved the highlight from {before:?} to {after:?} of {count}"
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn find_starts_at_the_moved_caret_and_escapes_a_selection_for_regex()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_document_window("alpha\nbeta\nalpha\nbeta f(x\n", async |handle, cx| {
+        let selection = |workspace: &mut Workspace, cx: &App| {
+            workspace.active().editor.read(cx).selected_range()
+        };
+        press_all(handle, cx, &["ctrl-1", "ctrl-f"]).await?;
+        change(handle, cx, |workspace, window, cx| {
+            workspace.go_to_document_line(2, window, cx)
+        })
+        .await?;
+        // Moves to the search field without going through Ctrl+F.
+        change(handle, cx, |workspace, window, cx| {
+            let field = workspace.find.query_focus(cx);
+            window.focus(&field, cx);
+        })
+        .await?;
+        press_all(handle, cx, &["b", "e", "t", "a"]).await?;
+        // GPUI reports no focus change in an inactive window, as in headless Mutter.
+        let (found, active) = change(handle, cx, |workspace, window, cx| {
+            (selection(workspace, cx), window.is_window_active())
+        })
+        .await?;
+        if active && found != (17..21) {
+            return Err(format!(
+                "the search selected {found:?} instead of the next match"
+            ));
+        }
+        press_all(handle, cx, &["escape", "ctrl-end", "left", "shift-left"]).await?;
+        press_all(handle, cx, &["shift-left", "shift-left"]).await?;
+        change(handle, cx, |workspace, _, _| {
+            workspace.find.options.regex = true
+        })
+        .await?;
+        press_all(handle, cx, &["ctrl-f"]).await?;
+        let matches = change(handle, cx, |workspace, _, cx| {
+            workspace.active().editor.read(cx).search_matches().to_vec()
+        })
+        .await?;
+        if matches.len() != 1 || matches[0] != (22..25) {
+            return Err(format!("the selected text matched {matches:?} as a regex"));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn escape_closes_the_html_menu_and_undo_spares_the_document_behind_the_settings()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_document_window("Text", async |handle, cx| {
+        press_all(handle, cx, &["ctrl-1", "x"]).await?;
+        change(handle, cx, |workspace, _, cx| {
+            workspace.html_menu = true;
+            cx.notify();
+        })
+        .await?;
+        press_all(handle, cx, &["escape"]).await?;
+        if change(handle, cx, |workspace, _, _| workspace.html_menu).await? {
+            return Err("Escape left the HTML tag menu open".into());
+        }
+        press_all(handle, cx, &["ctrl-2"]).await?;
+        change(handle, cx, |workspace, window, cx| {
+            workspace.open_settings(window, cx)
+        })
+        .await?;
+        press_all(handle, cx, &["ctrl-z"]).await?;
+        let text = change(handle, cx, |workspace, _, cx| source_text(workspace, cx)).await?;
+        if text != "xText" {
+            return Err(format!(
+                "Ctrl+Z changed the document behind the settings: {text:?}"
+            ));
+        }
+        press_all(handle, cx, &["escape", "ctrl-z"]).await?;
+        let text = change(handle, cx, |workspace, _, cx| source_text(workspace, cx)).await?;
+        if text != "Text" {
+            return Err(format!("Ctrl+Z did not undo in Reader: {text:?}"));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn words_are_counted_in_the_background_after_a_pause() -> Result<(), Box<dyn std::error::Error>> {
+    check_document_window("one two", async |handle, cx| {
+        let count = |workspace: &mut Workspace| workspace.word_count.map(|(.., count)| count);
+        press_all(handle, cx, &["ctrl-1"]).await?;
+        change(handle, cx, |workspace, _, cx| {
+            workspace.show_word_count = true;
+            cx.notify();
+        })
+        .await?;
+        draw(cx).await;
+        let first = change(handle, cx, |workspace, _, _| count(workspace)).await?;
+        let typed = change(handle, cx, |workspace, window, cx| {
+            workspace.active().editor.update(cx, |editor, cx| {
+                editor.replace_text(0..0, "zero ", window, cx);
+            });
+            count(workspace)
+        })
+        .await?;
+        let waiting = change(handle, cx, |workspace, _, _| count(workspace)).await?;
+        for _ in 0..5 {
+            draw(cx).await;
+        }
+        let last = change(handle, cx, |workspace, _, _| count(workspace)).await?;
+        if (first, typed, waiting, last) != (Some(2), Some(2), Some(2), Some(3)) {
+            return Err(format!(
+                "the counts were {first:?}, {typed:?}, {waiting:?} then {last:?}"
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn source_and_reader_keep_the_displayed_place() -> Result<(), Box<dyn std::error::Error>> {
+    let markdown = (0..200).map(|index| format!("Paragraph {index}\n\n"));
+    check_document_window(markdown.collect::<String>().leak(), async |handle, cx| {
+        let reader_line = |workspace: &mut Workspace, cx: &App| {
+            let tab = workspace.active();
+            scroll::for_block(tab.editor.read(cx).document(), tab.reader_anchor())
+                .unwrap_or_default()
+        };
+        press_all(handle, cx, &["ctrl-1"]).await?;
+        change(handle, cx, |workspace, _, cx| {
+            let editor = workspace.active().editor.clone();
+            editor.update(cx, |editor, cx| editor.scroll_to_line(200., cx));
+        })
+        .await?;
+        press_all(handle, cx, &["ctrl-2"]).await?;
+        let shown = change(handle, cx, |workspace, _, cx| reader_line(workspace, cx)).await?;
+        if (shown - 200.).abs() > 1. {
+            return Err(format!("Reader opened at line {shown} instead of 200"));
+        }
+        change(handle, cx, |workspace, _, cx| {
+            workspace.follow_source(100., cx)
+        })
+        .await?;
+        press_all(handle, cx, &["ctrl-1"]).await?;
+        let shown = change(handle, cx, |workspace, _, cx| {
+            workspace.active().editor.read(cx).top_line()
+        })
+        .await?;
+        if (shown - 100.).abs() > 1. {
+            return Err(format!("Source opened at line {shown} instead of 100"));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn opening_files_keeps_the_view_mode_and_reports_every_failure()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let folder = dunce::canonicalize(directory.path())?;
+    let note = folder.join("note.md");
+    fs::write(&note, "Note")?;
+    check_document_window("Text", async move |handle, cx| {
+        press_all(handle, cx, &["ctrl-1"]).await?;
+        let paths = [folder.join("first.md"), note, folder.join("second.md")];
+        let (source, detail) = change(handle, cx, |workspace, window, cx| {
+            workspace.open_paths(&paths, window, cx);
+            let detail = workspace.notices.front().map(|notice| {
+                let detail = notice.detail(&I18n::get(cx));
+                detail.to_string()
+            });
+            (workspace.mode == Mode::Source, detail.unwrap_or_default())
+        })
+        .await?;
+        if !source {
+            return Err("opening a file left Source".into());
+        }
+        if !detail.contains("first.md") || !detail.contains("second.md") {
+            return Err(format!("the error only reported {detail:?}"));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn undo_composition_and_vertical_moves_place_the_caret() -> Result<(), Box<dyn std::error::Error>> {
+    use gpui::EntityInputHandler;
+    use std::time::Duration;
+
+    let themes = Themes::load()?;
+    let outcome = Rc::new(RefCell::new(Err(
+        "the window did not finish drawing".to_owned()
+    )));
+    let finished = outcome.clone();
+    application().run(move |cx| {
+        bind_keys(cx);
+        let bounds = WindowBounds::centered(None, size(px(640.), px(480.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(bounds),
+            ..Default::default()
+        };
+        let Ok(handle) = cx.open_window(options, move |window, cx| {
+            cx.new(move |cx| {
+                Workspace::new(
+                    Some(Document::new(&"ligne\n".repeat(60), None)),
+                    None,
+                    themes,
+                    None,
+                    window,
+                    cx,
+                )
+            })
+        }) else {
+            *finished.borrow_mut() = Err("GPUI could not open the test window".to_owned());
+            cx.quit();
+            return;
+        };
+        cx.spawn(async move |cx| {
+            // Runs `step` on the active editor, then lets the window draw.
+            macro_rules! step {
+                (|$editor:ident, $window:ident, $app:ident| $body:block) => {{
+                    let result: Result<(), String> = cx
+                        .update_window(handle.into(), |root, $window, $app| {
+                            let root = root.downcast::<Workspace>().unwrap();
+                            let $editor = root.read($app).active().editor.clone();
+                            $body
+                        })
+                        .unwrap_or_else(|error| Err(error.to_string()));
+                    cx.background_executor()
+                        .timer(Duration::from_millis(80))
+                        .await;
+                    result?
+                }};
+            }
+            let keys = |keys: &[&'static str], window: &mut Window, cx: &mut App| {
+                for key in keys {
+                    window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                }
+            };
+            let open = |editor: &Entity<SourceEditor>,
+                        text: &str,
+                        caret: usize,
+                        window: &mut Window,
+                        cx: &mut App| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_document(Document::new(text, None), cx);
+                    editor.activate_at(caret, window, cx);
+                });
+            };
+            let text = |editor: &Entity<SourceEditor>, cx: &App| {
+                editor.read(cx).document().rope().to_string()
+            };
+            let mode = |mode: Mode, cx: &mut gpui::AsyncApp| {
+                handle
+                    .update(cx, |workspace, window, cx| {
+                        workspace.change_mode(mode, window, cx)
+                    })
+                    .map_err(|error| error.to_string())
+            };
+            let result: Result<(), String> = async {
+                // Source was never drawn, so its height cannot give the page.
+                mode(Mode::LivePreview, cx)?;
+                step!(|_editor, _window, _cx| { Ok(()) });
+                step!(|editor, window, cx| {
+                    editor.update(cx, |editor, cx| editor.activate_at(0, window, cx));
+                    Ok(())
+                });
+                step!(|editor, window, cx| {
+                    keys(&["pagedown"], window, cx);
+                    let line = editor.read(cx).position().0;
+                    if line < 5 {
+                        return Err(format!("a page in Visual Editing went to line {line}"));
+                    }
+                    Ok(())
+                });
+                step!(|editor, window, cx| {
+                    let document = "Un.\n\nDeux.\n";
+                    open(&editor, document, 0, window, cx);
+                    Ok(())
+                });
+                // Moving the empty new block keeps the marks of the other blocks.
+                step!(|editor, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        let revision = editor.document().revision();
+                        editor.insert_block(revision, 2, window, cx);
+                        let revision = editor.document().revision();
+                        editor.insert_block(revision, 0, window, cx);
+                        if editor.misspelt_ranges().is_none() {
+                            return Err("moving a new block lost the misspellings".to_owned());
+                        }
+                        Ok(())
+                    })
+                });
+
+                mode(Mode::Source, cx)?;
+                step!(|editor, window, cx| {
+                    open(&editor, "x\r\ny", 1, window, cx);
+                    keys(&["a", "ctrl-z", "b"], window, cx);
+                    let typed = text(&editor, cx);
+                    if typed != "xb\r\ny" {
+                        return Err(format!("typing after an undo produced {typed:?}"));
+                    }
+                    // Undo selects the replaced text again, redo follows the change.
+                    keys(&["ctrl-a", "c", "ctrl-z"], window, cx);
+                    let undone = editor.read(cx).selected_range();
+                    keys(&["home", "ctrl-y"], window, cx);
+                    let redone = editor.read(cx).selected_range();
+                    if undone != (0..5) || redone != (1..1) {
+                        return Err(format!("undo selected {undone:?}, redo {redone:?}"));
+                    }
+                    Ok(())
+                });
+                step!(|editor, window, cx| {
+                    open(&editor, "", 0, window, cx);
+                    editor.update(cx, |editor, cx| {
+                        editor.replace_text_in_range(None, "f", window, cx);
+                        editor.replace_and_mark_text_in_range(None, "^", None, window, cx);
+                        editor.replace_text_in_range(None, "ê", window, cx);
+                        editor.replace_text_in_range(None, "t", window, cx);
+                    });
+                    let composed = text(&editor, cx);
+                    keys(&["ctrl-z"], window, cx);
+                    let undone = text(&editor, cx);
+                    if composed != "fêt" || !undone.is_empty() {
+                        return Err(format!("undoing {composed:?} produced {undone:?}"));
+                    }
+                    Ok(())
+                });
+                step!(|editor, window, cx| {
+                    open(&editor, "abcdef\nab\nabcdef", 5, window, cx);
+                    Ok(())
+                });
+                step!(|editor, window, cx| {
+                    keys(&["down", "down"], window, cx);
+                    let kept = editor.read(cx).position();
+                    keys(&["up", "left", "down"], window, cx);
+                    let forgotten = editor.read(cx).position();
+                    if kept != (2, 5) || forgotten != (2, 1) {
+                        return Err(format!(
+                            "vertical moves went to {kept:?}, then {forgotten:?}"
+                        ));
+                    }
+                    Ok(())
+                });
+                step!(|editor, window, cx| {
+                    let lines = "a\r\n\nb";
+                    open(&editor, lines, 0, window, cx);
+                    keys(&["ctrl-a", "tab"], window, cx);
+                    let indented = text(&editor, cx);
+                    let selected = editor.read(cx).selected_range();
+                    keys(&["shift-tab"], window, cx);
+                    let outdented = text(&editor, cx);
+                    if indented != "    a\r\n\n    b" || selected != (0..13) || outdented != lines {
+                        return Err(format!(
+                            "Tab produced {indented:?} with {selected:?}, Shift+Tab {outdented:?}"
+                        ));
+                    }
+                    Ok(())
+                });
+
+                // Each paragraph wraps over many rows, of which a page shows few.
+                let paragraph = "mot ".repeat(200);
+                step!(|editor, window, cx| {
+                    let document = format!("{paragraph}\n\n").repeat(20);
+                    open(&editor, &document, 0, window, cx);
+                    Ok(())
+                });
+                step!(|editor, window, cx| {
+                    keys(&["pagedown"], window, cx);
+                    let position = editor.read(cx).position();
+                    if position.0 > 2 || position == (0, 0) {
+                        return Err(format!("a page in Source went to {position:?}"));
+                    }
+                    Ok(())
+                });
+                step!(|editor, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        let end = editor.document().rope().line_to_byte(21) - 2;
+                        editor.activate_at(end, window, cx);
+                        editor.scroll_to_line(0., cx);
+                        editor.center_caret(cx);
+                        if editor.visible_caret_line().is_none() {
+                            return Err("the centered caret is off-screen".to_owned());
+                        }
+                        Ok(())
+                    })
+                });
+
+                // Two changes before the next frame.
+                step!(|editor, window, cx| {
+                    open(&editor, "Un mot", 0, window, cx);
+                    Ok(())
+                });
+                step!(|editor, window, cx| {
+                    keys(&["a", "right", "b"], window, cx);
+                    editor.update(cx, |editor, cx| {
+                        editor.step_history(false, window, cx);
+                        editor.step_history(false, window, cx);
+                        if editor.document().rope() != "Un mot"
+                            || editor.misspelt_ranges().is_none()
+                        {
+                            return Err("undoing twice lost the misspellings".to_owned());
+                        }
+                        Ok(())
+                    })
+                });
+                step!(|editor, _window, cx| {
+                    let editor = editor.read(cx);
+                    if editor.needs_spelling() {
+                        return Err("the document waits for a check".to_owned());
+                    }
+                    if let Some(speller) = crate::spell::Speller::system() {
+                        speller.accept(0, "mdenmdenmden", true);
+                        if !editor.needs_spelling() {
+                            return Err("accepting a word checks no other document".to_owned());
+                        }
+                    }
+                    Ok(())
+                });
+                Ok(())
+            }
+            .await;
+            *finished.borrow_mut() = result;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    outcome.replace(Ok(())).map_err(Into::into)
+}
+
+/// Opens `text` from a file named `note.md` in a window without watcher nor session.
+fn check_file_window(
+    text: &'static str,
+    check: impl AsyncFnOnce(
+        gpui::WindowHandle<Workspace>,
+        &mut gpui::AsyncApp,
+        &Path,
+    ) -> Result<(), String>
+    + 'static,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = dunce::canonicalize(directory.path())?.join("note.md");
+    fs::write(&path, text)?;
+    check_document_window("", async move |handle, cx| {
+        change(handle, cx, |workspace, window, cx| {
+            workspace.open_path(path.clone(), window, cx);
+            workspace.change_mode(Mode::Source, window, cx);
+        })
+        .await?;
+        let checked = check(handle, cx, &path).await;
+        drop(directory);
+        checked
+    })
+}
+
+fn write_text(path: &Path, text: &str) -> Result<(), String> {
+    fs::write(path, text).map_err(|error| error.to_string())
+}
+
+fn edit_source(workspace: &Workspace, start: usize, text: &str, cx: &mut Context<Workspace>) {
+    workspace.active().editor.update(cx, |editor, cx| {
+        let _ = editor.document_mut().apply_edit(start..start, text);
+        cx.notify();
+    });
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn a_reload_keeps_the_caret_and_can_be_undone() -> Result<(), Box<dyn std::error::Error>> {
+    check_file_window("one\n\ntwo\n\nthree\n", async |handle, cx, path| {
+        for mode in [Mode::Source, Mode::LivePreview] {
+            write_text(path, "one\n\ntwo\n\nthree\n")?;
+            change(handle, cx, |workspace, window, cx| {
+                workspace.recheck_disk(cx);
+                workspace.change_mode(mode, window, cx);
+            })
+            .await?;
+            change(handle, cx, |workspace, window, cx| {
+                workspace.active().editor.update(cx, |editor, cx| {
+                    // Between "th" and "ree".
+                    editor.activate_at(12, window, cx);
+                });
+            })
+            .await?;
+            write_text(path, "ONE\n\nadded\n\ntwo\n\nthree\n")?;
+            let path = path.to_owned();
+            change(handle, cx, move |workspace, _, cx| {
+                workspace.files_changed(vec![path], cx);
+                if workspace.active().reload.is_none() {
+                    return Err("the reload was not marked".to_owned());
+                }
+                Ok(())
+            })
+            .await??;
+            press_all(handle, cx, &["x"]).await?;
+            let text = change(handle, cx, |workspace, _, cx| source_text(workspace, cx)).await?;
+            if text != "ONE\n\nadded\n\ntwo\n\nthxree\n" {
+                return Err(format!("the caret did not follow its text: {text:?}"));
+            }
+            press_all(handle, cx, &["ctrl-z", "ctrl-z"]).await?;
+            let text = change(handle, cx, |workspace, _, cx| source_text(workspace, cx)).await?;
+            if text != "one\n\ntwo\n\nthree\n" {
+                return Err(format!("the reload was not undone: {text:?}"));
+            }
+            change(handle, cx, |workspace, window, cx| {
+                workspace.save(false, window, cx);
+                workspace.ignore_external_change(cx);
+                workspace.save(false, window, cx);
+            })
+            .await?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn a_background_check_spares_a_tab_edited_or_saved_meanwhile()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_file_window("old\n", async |handle, cx, path| {
+        write_text(path, "external\n")?;
+        // The edit and the save happen before the reading comes back.
+        change(handle, cx, |workspace, _, cx| {
+            workspace.recheck_disk(cx);
+            edit_source(workspace, 0, "my ", cx);
+        })
+        .await?;
+        let text = change(handle, cx, |workspace, _, cx| source_text(workspace, cx)).await?;
+        if text != "my old\n" {
+            return Err(format!("the check replaced an edit: {text:?}"));
+        }
+        change(handle, cx, |workspace, window, cx| {
+            workspace.recheck_disk(cx);
+            workspace.save(false, window, cx);
+            workspace.ignore_external_change(cx);
+            workspace.save(false, window, cx);
+        })
+        .await?;
+        let (text, saved) = change(handle, cx, |workspace, _, cx| {
+            let tab = workspace.active();
+            let dirty = tab.editor.read(cx).document().is_dirty();
+            (source_text(workspace, cx), tab.disk.is_none() && !dirty)
+        })
+        .await?;
+        if text != "my old\n" || !saved {
+            return Err(format!("the check undid a save: {text:?}"));
+        }
+        write_text(path, "external again\n")?;
+        change(handle, cx, |workspace, _, cx| workspace.recheck_disk(cx)).await?;
+        let text = change(handle, cx, |workspace, _, cx| source_text(workspace, cx)).await?;
+        if text != "external again\n" {
+            return Err(format!("the check missed a change: {text:?}"));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn saving_a_renamed_file_still_warns_about_its_changes() -> Result<(), Box<dyn std::error::Error>> {
+    check_file_window("old\n", async |handle, cx, path| {
+        // Another path now leads to the file: a new case on Windows, a link elsewhere.
+        let renamed = path.with_file_name("Note.md");
+        fs::rename(path, &renamed).map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&renamed, path).map_err(|error| error.to_string())?;
+        write_text(&renamed, "external\n")?;
+        let warned = change(handle, cx, |workspace, window, cx| {
+            edit_source(workspace, 0, "my ", cx);
+            workspace.save(false, window, cx);
+            workspace.active().disk.is_some()
+        })
+        .await?;
+        let text = fs::read_to_string(&renamed).map_err(|error| error.to_string())?;
+        if !warned || text != "external\n" {
+            return Err(format!("the external change was overwritten: {text:?}"));
+        }
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a native display server"]
+fn an_auto_save_waits_for_a_held_file_and_reports_a_lasting_failure_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    check_file_window("old\n", async |handle, cx, path| {
+        // Waits for the active tab to count this many failures, and tells whether a dialog is open.
+        let failures = async |count: u32, cx: &mut gpui::AsyncApp| -> Result<bool, String> {
+            for _ in 0..200 {
+                let (reached, dialog) = change(handle, cx, |workspace, _, _| {
+                    (workspace.active().save_failures, workspace.dialog_open)
+                })
+                .await?;
+                if reached == count {
+                    return Ok(dialog);
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+            Err(format!("the auto-save did not reach {count} failures"))
+        };
+        // Shares reading and writing, not deletion.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(path)
+            .map_err(|error| error.to_string())?;
+        change(handle, cx, |workspace, _, cx| {
+            edit_source(workspace, 0, "my ", cx)
+        })
+        .await?;
+        if failures(1, cx).await? {
+            return Err("the first failure was not kept quiet".into());
+        }
+        drop(held);
+        failures(0, cx).await?;
+        let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+        if text != "my old\n" {
+            return Err(format!("the auto-save did not try again: {text:?}"));
+        }
+
+        let set_readonly = |readonly| -> Result<(), String> {
+            let mut permissions = fs::metadata(path)
+                .map_err(|error| error.to_string())?
+                .permissions();
+            permissions.set_readonly(readonly);
+            fs::set_permissions(path, permissions).map_err(|error| error.to_string())
+        };
+        set_readonly(true)?;
+        change(handle, cx, |workspace, _, cx| {
+            edit_source(workspace, 0, "again ", cx)
+        })
+        .await?;
+        if !failures(2, cx).await? {
+            return Err("a lasting failure was not reported".into());
+        }
+        press_all(handle, cx, &["escape"]).await?;
+        change(handle, cx, |workspace, _, cx| {
+            edit_source(workspace, 0, "and ", cx)
+        })
+        .await?;
+        let reported = failures(3, cx).await?;
+        set_readonly(false)?;
+        if reported {
+            return Err("the same failure was reported again".into());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn a_restored_draft_is_saved_automatically() -> Result<(), Box<dyn std::error::Error>> {
+    check_file_window("old\n", async |handle, cx, path| {
+        let session = path.with_file_name("session.toml");
+        let location = path.display().to_string().replace('\\', "\\\\");
+        write_text(
+            &session,
+            &format!(
+                "mode = 'source'\n[[tabs]]\npath = \"{location}\"\n\
+                 [tabs.draft]\ntext = \"new\\n\"\nsaved = \"old\\n\"\n"
+            ),
+        )?;
+        change(handle, cx, |workspace, window, cx| {
+            let restored = Session::restore(&session);
+            workspace.restore_session(session, restored, window, cx);
+        })
+        .await?;
+        let timer = cx.background_executor().clone();
+        timer
+            .timer(AUTO_SAVE_DELAY + Duration::from_millis(300))
+            .await;
+        let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+        if text != "new\n" {
+            return Err(format!("the restored draft was not saved: {text:?}"));
+        }
+        Ok(())
+    })
+}
+
+/// Shows `text` in the active tab and lets it draw.
+async fn show_text(
+    handle: gpui::WindowHandle<Workspace>,
+    cx: &mut gpui::AsyncApp,
+    text: &str,
+) -> Result<(), String> {
+    change(handle, cx, |workspace, _, cx| {
+        workspace.active().editor.update(cx, |editor, cx| {
+            let path = editor.document().path().map(Path::to_owned);
+            editor.set_document(Document::new(text, path), cx);
+        });
+    })
+    .await
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_reader_shows_and_copies_every_kind_of_text() -> Result<(), Box<dyn std::error::Error>> {
+    check_document_window("", async |handle, cx| {
+        for (markdown, expected) in [
+            (
+                "$E = mc^2$\n\n- $x$\n\n<sup>2</sup>\n",
+                "$E = mc^2$\n\n$x$\n\n2",
+            ),
+            (
+                "| A | B |\n|:--|--:|\n| $$x^2$$ | $y$ |\n",
+                "A\tB\n$$x^2$$\t$y$",
+            ),
+            (
+                "<hr>\nImportant text\n\nAfter\n",
+                "Important text\n\n\nAfter",
+            ),
+            ("- [ ] one\n- [x] two\n", "one\ntwo"),
+        ] {
+            show_text(handle, cx, markdown).await?;
+            let copied = change(handle, cx, |workspace, window, cx| {
+                workspace.change_mode(Mode::Reader, window, cx);
+                let editor = workspace.active().editor.clone();
+                crate::reader::select_all(&editor, cx);
+                crate::reader::selected_text(&editor, cx)
+            })
+            .await?;
+            if copied.as_deref() != Some(expected) {
+                return Err(format!("{markdown:?} was copied as {copied:?}"));
+            }
+        }
+        show_text(handle, cx, "![](missing.png)\n").await?;
+        let copied = change(handle, cx, |workspace, _, cx| {
+            let editor = workspace.active().editor.clone();
+            crate::reader::select_all(&editor, cx);
+            crate::reader::copy_selection(&editor, false, cx)
+        })
+        .await?;
+        if copied {
+            return Err("an image alone emptied the clipboard".into());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn the_reader_selects_aligned_text_under_the_pointer() -> Result<(), Box<dyn std::error::Error>> {
+    const TABLE: &str = "| Left | Right |\n|:--|--:|\n| x | alpha beta gamma |\n";
+
+    check_document_window(TABLE, async |handle, cx| {
+        press_all(handle, cx, &["ctrl-2"]).await?;
+        for word in ["alpha", "gamma"] {
+            let position = change(handle, cx, |workspace, _, cx| {
+                let editor = workspace.active().editor.clone();
+                editor.read(cx).reader_selection.text_point(word, 2)
+            })
+            .await?
+            .ok_or("the table did not paint")?;
+            cx.update_window(handle.into(), |_, window, cx| {
+                let button = MouseButton::Left;
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position,
+                        click_count: 2,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position,
+                        click_count: 2,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })
+            .map_err(|error| error.to_string())?;
+            draw(cx).await;
+            let selected = change(handle, cx, |workspace, _, cx| {
+                crate::reader::selected_text(&workspace.active().editor, cx)
+            })
+            .await?;
+            if selected.as_deref() != Some(word) {
+                return Err(format!("double-clicking {word:?} selected {selected:?}"));
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn dragging_beyond_the_reader_scrolls_the_split_source() -> Result<(), Box<dyn std::error::Error>> {
+    check_document_window("", async |handle, cx| {
+        let text: String = (0..80).map(|row| format!("Paragraph {row}.\n\n")).collect();
+        show_text(handle, cx, &text).await?;
+        press_all(handle, cx, &["ctrl-3"]).await?;
+        let (start, bottom) = change(handle, cx, |workspace, _, cx| {
+            let tab = workspace.active();
+            let start = tab
+                .editor
+                .read(cx)
+                .reader_selection
+                .text_point("Paragraph 1.", 2);
+            (start, tab.reader.viewport_bounds().bottom())
+        })
+        .await?;
+        let start = start.ok_or("the Reader did not paint")?;
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position: start,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(start.x, bottom + px(400.)),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .map_err(|error| error.to_string())?;
+        draw(cx).await;
+        let (reader, source) = change(handle, cx, |workspace, _, cx| {
+            let tab = workspace.active();
+            let source = tab.editor.read(cx).top_line();
+            (tab.reader.logical_scroll_top().item_ix, source)
+        })
+        .await?;
+        if reader == 0 || source <= 0. {
+            return Err(format!(
+                "the Reader is at block {reader}, the source at line {source}"
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn adding_a_paragraph_in_visual_editing_keeps_the_view_in_place()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_document_window("", async |handle, cx| {
+        let text: String = (0..40).map(|row| format!("Paragraph {row}\n\n")).collect();
+        show_text(handle, cx, &text).await?;
+        press_all(handle, cx, &["ctrl-4"]).await?;
+        let caret = text.find("Paragraph 5\n").ok_or("no paragraph")? + "Paragraph 5".len();
+        let top = |workspace: &Workspace, cx: &App| {
+            let live = workspace.active().editor.read(cx).live()?;
+            let bounds = live.list.bounds_for_item(live.active)?;
+            Some(bounds.top())
+        };
+        change(handle, cx, |workspace, window, cx| {
+            let editor = workspace.active().editor.clone();
+            editor.update(cx, |editor, cx| editor.activate_at(caret, window, cx));
+        })
+        .await?;
+        let before = change(handle, cx, |workspace, _, cx| top(workspace, cx)).await?;
+        change(handle, cx, |workspace, window, cx| {
+            let editor = workspace.active().editor.clone();
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(Some(caret..caret), "\n\nNew", window, cx);
+            });
+        })
+        .await?;
+        let after = change(handle, cx, |workspace, _, cx| top(workspace, cx)).await?;
+        let moved = before.zip(after).map(|(before, after)| after - before);
+        if !moved.is_some_and(|moved| moved > Pixels::ZERO && moved < px(100.)) {
+            return Err(format!(
+                "the edited block went from {before:?} to {after:?}"
+            ));
+        }
+        Ok(())
+    })
+}
+
+/// The test runs on a stack of the size that Windows gives to the interface.
+#[test]
+#[ignore = "requires a native display server"]
+fn deeply_nested_blocks_do_not_overflow_the_stack() -> Result<(), Box<dyn std::error::Error>> {
+    let run = || {
+        check_document_window("", async |handle, cx| {
+            let quotes = format!("{} deep\n", ">".repeat(5_000));
+            let items: String = (0..300)
+                .map(|depth| format!("{}- item {depth}\n", "  ".repeat(depth)))
+                .collect();
+            for (text, end) in [(quotes, "deep"), (items, "item 299")] {
+                show_text(handle, cx, &text).await?;
+                for mode in ["ctrl-2", "ctrl-4"] {
+                    press_all(handle, cx, &[mode]).await?;
+                }
+                let copied = change(handle, cx, |workspace, _, cx| {
+                    let editor = workspace.active().editor.clone();
+                    crate::reader::select_all(&editor, cx);
+                    crate::reader::selected_text(&editor, cx)
+                })
+                .await?
+                .unwrap_or_default();
+                if !copied.ends_with(end) {
+                    return Err(format!("the deepest text is missing: {copied:?}"));
+                }
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())
+    };
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(run)?
+        .join()
+        .map_err(|_| "the window thread panicked")??;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn images_follow_their_files_and_leave_with_their_tab() -> Result<(), Box<dyn std::error::Error>> {
+    const MARKDOWN: &str = "![](picture.png)\n\n| A |\n|---|\n| ![](picture.png) |\n";
+
+    check_file_window(MARKDOWN, async |handle, cx, path| {
+        let store = |height| {
+            image::RgbaImage::new(20, height)
+                .save(path.with_file_name("picture.png"))
+                .map_err(|error| error.to_string())
+        };
+        let heights = async |cx: &mut gpui::AsyncApp| {
+            change(handle, cx, |_, window, _| {
+                crate::reader::paint_probe::take();
+                window.refresh();
+            })
+            .await?;
+            change(handle, cx, |_, _, _| {
+                let mut heights = [Pixels::ZERO; 2];
+                for (row, bounds) in crate::reader::paint_probe::take() {
+                    heights[row] = bounds.size.height;
+                }
+                heights
+            })
+            .await
+        };
+        store(20)?;
+        press_all(handle, cx, &["ctrl-2"]).await?;
+        draw(cx).await;
+        let small = heights(cx).await?;
+        store(120)?;
+        // Local images are checked again after a second.
+        cx.background_executor()
+            .timer(Duration::from_millis(1_100))
+            .await;
+        heights(cx).await?;
+        draw(cx).await;
+        let large = heights(cx).await?;
+        for (small, large) in small.into_iter().zip(large) {
+            if (large - small - px(100.)).abs() > px(1.) {
+                return Err(format!("the image row went from {small:?} to {large:?}"));
+            }
+        }
+        let images = change(handle, cx, |workspace, window, cx| {
+            let images = workspace.active().editor.read(cx).images.downgrade();
+            workspace.close_tab(workspace.active().id(), window, cx);
+            images
+        })
+        .await?;
+        if images.upgrade().is_some() {
+            return Err("the images outlived their tab".into());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires a native display server"]
+fn dropped_images_are_linked_where_they_fell_while_typing_goes_on()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_file_window("one two\n", async |handle, cx, path| {
+        let folder = path.parent().ok_or("no folder")?.to_owned();
+        let picture = folder.join("picture.png");
+        image::RgbaImage::new(1_000, 1_000)
+            .save(&picture)
+            .map_err(|error| error.to_string())?;
+        change(handle, cx, |workspace, window, cx| {
+            let editor = workspace.active().editor.clone();
+            editor.update(cx, |editor, cx| {
+                let files = ExternalPaths(vec![picture].into());
+                editor.drop_files(&files, Some(4), window, cx);
+                // The image is converted meanwhile.
+                editor.replace_text_in_range(Some(4..4), "typed ", window, cx);
+                editor.replace_text_in_range(Some(0..0), "zero ", window, cx);
+            });
+        })
+        .await?;
+        let mut text = String::new();
+        for _ in 0..50 {
+            text = change(handle, cx, |workspace, _, cx| source_text(workspace, cx)).await?;
+            if text.contains("![]") {
+                break;
+            }
+        }
+        let caret = change(handle, cx, |workspace, _, cx| {
+            workspace.active().editor.read(cx).selected_range()
+        })
+        .await?;
+        let link = text
+            .strip_prefix("zero one ")
+            .and_then(|text| text.strip_suffix("typed two\n"));
+        let Some(name) = link.and_then(|link| link.strip_prefix("![](")?.strip_suffix(')')) else {
+            return Err(format!("the image was linked in {text:?}"));
+        };
+        if caret != (5..5) || !folder.join(name).is_file() {
+            return Err(format!("the caret is at {caret:?}, the image at {name:?}"));
+        }
+        Ok(())
+    })
 }

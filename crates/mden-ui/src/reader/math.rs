@@ -11,7 +11,7 @@ use gpui::{
 };
 use mden_math::Formula;
 
-use super::{Interaction, Joiner, selection::Fragments};
+use super::{Interaction, Joiner, position::position_for_index, selection::Fragments};
 use crate::theme::{MONOSPACE, Palette};
 
 /// Widths of U+00A0 and U+202F in Inter, in ems. Other weights are slightly narrower.
@@ -61,12 +61,13 @@ pub(super) fn overlay(layout: TextLayout, formulas: Vec<InlineMath>) -> AnyEleme
             let scale = font_size * mden_math::SCALE;
             for inline in &formulas {
                 let formula = &inline.formula;
-                let Some(start) = layout.position_for_index(inline.range.start) else {
+                let align = style.text_align;
+                let Some(start) = position_for_index(&layout, inline.range.start, align) else {
                     continue;
                 };
                 let width = scale * formula.width;
                 // The reserved spaces are centred on the formula unless a line wraps inside them.
-                let left = match layout.position_for_index(inline.range.end) {
+                let left = match position_for_index(&layout, inline.range.end, align) {
                     Some(end) if end.y == start.y => start.x + (end.x - start.x - width) / 2.,
                     _ => start.x,
                 };
@@ -143,6 +144,8 @@ pub(super) fn display(
         .py_1()
         .flex()
         .overflow_x_scroll()
+        // Otherwise vertical trackpad gestures would also move it sideways.
+        .restrict_scroll_to_axis()
         .rounded_md()
         .when(selected, |math| math.bg(rgb(theme.selection)))
         .child(content)

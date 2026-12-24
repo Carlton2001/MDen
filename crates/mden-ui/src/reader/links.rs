@@ -4,11 +4,11 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, AvailableSpace, CursorStyle, Pixels, SharedString, TextAlign, TextLayout, canvas,
-    div, point, prelude::*, size,
+    AnyElement, AvailableSpace, CursorStyle, Pixels, SharedString, TextLayout, canvas, div, point,
+    prelude::*, size,
 };
 
-use super::Interaction;
+use super::{Interaction, position};
 use crate::{files::is_markdown, icons::attach_tooltip, theme::Palette};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -98,11 +98,7 @@ pub(super) fn overlay(
                     let left = unwrapped.x_for_index(row_start);
                     let right = unwrapped.x_for_index(row_end);
                     let spare_width = bounds.size.width - (right - left);
-                    let offset = match align {
-                        TextAlign::Left => Pixels::ZERO,
-                        TextAlign::Center => spare_width / 2.,
-                        TextAlign::Right => spare_width,
-                    };
+                    let offset = position::offset(align, spare_width);
                     let from = start + row_start;
                     let to = start + row_end;
                     let first = links.partition_point(|link| link.range.end <= from);

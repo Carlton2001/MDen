@@ -1,12 +1,13 @@
-use std::{collections::HashMap, fs, ops::Range, path::PathBuf};
+use std::{collections::HashMap, ops::Range, path::PathBuf};
 
 use gpui::{
-    AnyElement, Bounds, ClipboardEntry, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyDownEvent,
+    AnyElement, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, ElementInputHandler,
+    Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyDownEvent,
     MouseButton, Pixels, Point, Rems, ShapedLine, TextAlign, TextRun, UTF16Selection, Window,
     canvas, div, fill, point, prelude::*, rems, rgb, size,
 };
 use mden_core::{BlockId, BlockKind, Disclosure, Document};
+use pulldown_cmark::Event;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
     dimensions::{DEFAULT_REM_SIZE, RULE_WIDTH},
     live::{LivePreview, PreviewPosition},
     menu::ContextMenu,
-    reader,
+    reader, scroll,
     scrollbar::{Axis, ScrollTarget, TRACK_WIDTH, scrollbar},
     syntax::Syntax,
     table,
@@ -26,6 +27,7 @@ mod blocks;
 mod completion;
 mod context;
 mod find;
+mod import;
 pub(crate) mod markdown;
 mod navigation;
 mod spelling;
@@ -40,6 +42,8 @@ const GUTTER: Rems = rems(3.8125);
 const TOP: Rems = rems(0.5625);
 /// Distance from the change marks to the text, between the line numbers and the text.
 const CHANGE_MARK_RIGHT: Rems = rems(0.9375);
+/// Formulas typeset ahead of their display, half of those that `mden_math` keeps.
+const PREPARED_FORMULAS: usize = 512;
 
 pub(crate) struct SourceScrolled {
     pub line: f32,
@@ -76,6 +80,10 @@ pub(crate) struct SourceEditor {
     wraps: WrapMap,
     reveal_source_caret: bool,
     caret_at_wrap_end: bool,
+    /// Where vertical moves aim, from the first of them until any other move or edit.
+    goal_x: Option<Pixels>,
+    /// The anchor and caret in each revision before it was edited, which undo restores.
+    selections: HashMap<u64, (usize, usize)>,
     selecting: Option<navigation::Drag>,
     layout: Option<EditorLayout>,
     query: bool,
@@ -87,6 +95,8 @@ pub(crate) struct SourceEditor {
     disclosure_states: HashMap<BlockId, bool>,
     disclosure_revision: u64,
     assets_dir: PathBuf,
+    imports: Vec<import::Import>,
+    next_import: u64,
     changes: Option<ChangeMarks>,
     context_menu: Option<ContextMenu>,
     pub(crate) reader_selection: reader::Selection,
@@ -94,6 +104,10 @@ pub(crate) struct SourceEditor {
     insert_gap: Option<crate::live::Gap>,
     spelling: spelling::Spelling,
     find: find::Find,
+    pub(crate) images: Entity<reader::Images>,
+    /// Whether the formulas of the document were typeset ahead of their display.
+    formulas_ready: bool,
+    formulas_task: Option<gpui::Task<()>>,
 }
 
 struct EditorLayout {
@@ -145,6 +159,8 @@ impl SourceEditor {
             wraps: WrapMap::default(),
             reveal_source_caret: false,
             caret_at_wrap_end: false,
+            goal_x: None,
+            selections: HashMap::new(),
             selecting: None,
             layout: None,
             query: false,
@@ -155,6 +171,8 @@ impl SourceEditor {
             disclosure_states: HashMap::new(),
             disclosure_revision: 0,
             assets_dir: assets::default_directory(),
+            imports: Vec::new(),
+            next_import: 0,
             changes: None,
             context_menu: None,
             reader_selection: reader::Selection::default(),
@@ -162,6 +180,9 @@ impl SourceEditor {
             insert_gap: None,
             spelling: spelling::Spelling::default(),
             find: find::Find::default(),
+            images: reader::Images::new(cx),
+            formulas_ready: false,
+            formulas_task: None,
         }
     }
 
@@ -407,6 +428,9 @@ impl SourceEditor {
         self.syntax_revision = None;
         self.syntax = Syntax::default();
         self.syntax_task = None;
+        self.formulas_ready = false;
+        self.formulas_task = None;
+        self.imports.clear();
         self.metadata_open = false;
         self.disclosure_states.clear();
         self.disclosures_changed();
@@ -419,6 +443,8 @@ impl SourceEditor {
         self.wraps = WrapMap::default();
         self.reveal_source_caret = false;
         self.caret_at_wrap_end = false;
+        self.goal_x = None;
+        self.selections.clear();
         self.restored_preview = None;
         self.spelling.reset();
         self.refresh_search_document();
@@ -430,6 +456,61 @@ impl SourceEditor {
             live.editing = self.document.rope().len_bytes() == 0;
         }
         cx.notify();
+    }
+
+    /// Takes `text`, the content of the file on disk, which `next` holds parsed. The caret and
+    /// the view stay on the same text, and the reload can be undone.
+    pub(crate) fn reload(&mut self, text: &str, next: &Document, cx: &mut Context<Self>) {
+        let moved = |line: f32| scroll::after_reload(&self.document, next, line);
+        let top_line = moved(self.top_line);
+        let preview_line = self
+            .live
+            .as_ref()
+            .map(|live| moved(live.top_line() as f32) as usize);
+        let (row, column) = self.position();
+        let caret_line = moved(row as f32) as usize;
+
+        let revision = self.document.revision();
+        self.document.reload(text);
+        if let Some(change) = self
+            .document
+            .last_change()
+            .filter(|change| change.before == revision && change.after != revision)
+        {
+            // Outside the changed text, a position moves with the text around it.
+            let follow = |byte: usize| {
+                if byte <= change.old.start {
+                    Some(byte)
+                } else if byte >= change.old.end {
+                    Some(byte - change.old.end + change.new_end)
+                } else {
+                    None
+                }
+            };
+            let rope = self.document.rope();
+            let caret = follow(self.caret).unwrap_or_else(|| {
+                let line = caret_line.min(rope.len_lines() - 1);
+                let text = rope.line(line).to_string();
+                let length = text.trim_end_matches(['\r', '\n']).chars().count();
+                rope.char_to_byte(rope.line_to_char(line) + column.min(length))
+            });
+            let selected = follow(self.caret).and(follow(self.anchor));
+            (self.caret, self.anchor) = (caret, selected.unwrap_or(caret));
+        }
+        self.changes = None;
+        self.marked = None;
+        self.completion.reset();
+        self.layout = None;
+        self.caret_at_wrap_end = false;
+        self.goal_x = None;
+        self.forget_new_block();
+        self.follow_change();
+        self.refresh_search_document();
+        let caret_line = self.position().0;
+        if let (Some(live), Some(top)) = (&mut self.live, preview_line) {
+            live.reload(&self.document, top, caret_line);
+        }
+        self.scroll_to_line(top_line, cx);
     }
 
     pub fn top_line(&self) -> f32 {
@@ -551,6 +632,7 @@ impl SourceEditor {
         self.spelling.typing = false;
         self.caret = caret;
         self.caret_at_wrap_end = wrap_end;
+        self.goal_x = None;
         if !extend {
             self.anchor = caret;
         }
@@ -592,7 +674,7 @@ impl SourceEditor {
                 .apply_edit(range.start + 1..range.start + 2, replacement),
             Ok(true)
         ) {
-            self.refresh_live();
+            self.follow_change();
             window.notify_text_input_changed(&self.focus);
             cx.notify();
         }
@@ -616,17 +698,6 @@ impl SourceEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Range<usize> {
-        if self.document.rope().get_byte_slice(range.clone()).is_none() {
-            return self.selection();
-        }
-        let start = range.start;
-        let old_end = range.end;
-        let revision = self.document.revision();
-        // An edit elsewhere keeps the new block, which no longer needs removing.
-        self.forget_new_block_outside(self.document.rope().byte_to_line(start));
-        let rope = self.document.rope();
-        let old_lines = rope.byte_to_line(start)..rope.byte_to_line(range.end) + 1;
-        let unedited = self.document.rope().len_bytes() - range.len();
         let single_line;
         let text = if self.query && text.contains(['\n', '\r']) {
             single_line = text.replace("\r\n", " ").replace(['\n', '\r'], " ");
@@ -634,18 +705,48 @@ impl SourceEditor {
         } else {
             text
         };
-        let changed = match self.document.apply_edit(range, text) {
+        let text = self.document.line_ending().normalize(text);
+        self.replace_verbatim(range, &text, caret, window, cx)
+    }
+
+    /// Like [`Self::replace_at`], keeping the line endings of `text`.
+    fn replace_verbatim(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        caret: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Range<usize> {
+        if self.document.rope().get_byte_slice(range.clone()).is_none() {
+            return self.selection();
+        }
+        let start = range.start;
+        let old_end = range.end;
+        // An edit elsewhere keeps the new block, which no longer needs removing.
+        self.forget_new_block_outside(self.document.rope().byte_to_line(start));
+        let unedited = self.document.rope().len_bytes() - range.len();
+        let before = (self.document.revision(), (self.anchor, self.caret));
+        // The steps of a composition are undone at once.
+        let composing = self
+            .marked
+            .as_ref()
+            .is_some_and(|marked| marked.start <= start && old_end <= marked.end);
+        let edited = if composing {
+            self.document.amend_edit(range, text)
+        } else {
+            self.document.apply_verbatim(range, text)
+        };
+        let changed = match edited {
             Ok(changed) => changed,
             Err(_) => return self.selection(),
         };
         let end = self.document.rope().len_bytes() - unedited + start;
         if changed {
+            self.selections.insert(before.0, before.1);
             self.completion.edit(start, old_end, end);
-            self.spelling
-                .edit(start..old_end, end, revision, self.document.revision());
-            self.refresh_live();
-            self.wraps
-                .update(&self.document, revision, old_lines, end, window);
+            self.follow_change();
+            self.wraps.update(&self.document, window);
         }
         self.marked = None;
         self.choose(caret.unwrap_or(end).min(end), false, window, cx);
@@ -655,7 +756,13 @@ impl SourceEditor {
         start..end
     }
 
-    fn refresh_live(&mut self) {
+    /// Moves the underlines, the images to insert and the rendered blocks with the last change of
+    /// the document.
+    fn follow_change(&mut self) {
+        self.spelling.follow(&self.document);
+        for import in &mut self.imports {
+            import.follow(&self.document);
+        }
         if let Some(live) = &mut self.live {
             live.refresh(&self.document);
         }
@@ -724,19 +831,30 @@ impl SourceEditor {
             self.document.undo()
         };
         if changed {
-            let rope = self.document.rope();
-            let caret = rope.char_to_byte(rope.byte_to_char(self.caret.min(rope.len_bytes())));
+            let changed = self
+                .document
+                .last_change()
+                .map_or(self.caret, |change| change.new_end);
+            let (anchor, caret) = self
+                .selections
+                .get(&self.document.revision())
+                .filter(|_| !redo)
+                .copied()
+                .unwrap_or((changed, changed));
             self.marked = None;
             self.completion.reset();
             self.layout = None;
-            self.refresh_live();
+            self.follow_change();
+            self.wraps.update(&self.document, window);
             if self.live.as_ref().is_some_and(|live| !live.editing) {
                 self.anchor = caret;
                 self.caret = caret;
+                self.goal_x = None;
                 window.notify_text_selection_changed(&self.focus);
                 cx.notify();
             } else {
-                self.choose(caret, false, window, cx);
+                self.anchor = anchor;
+                self.choose(caret, true, window, cx);
             }
             window.notify_text_input_changed(&self.focus);
         }
@@ -747,12 +865,10 @@ impl SourceEditor {
             return;
         };
         if !self.query
-            && let Some(image) = item.entries().iter().find_map(|entry| match entry {
-                ClipboardEntry::Image(image) => Some(image),
-                _ => None,
-            })
+            && let Some(image) = copied_image(&item)
         {
-            self.insert_images(std::iter::once(assets::clipboard(image)), window, cx);
+            let image = image.clone();
+            self.insert_images(move || Ok(vec![assets::clipboard(&image)?]), window, cx);
         } else if let Some(text) = item.text() {
             self.replace(self.selection(), &text, window, cx);
         }
@@ -771,8 +887,9 @@ impl SourceEditor {
             .partition(|path| image::ImageFormat::from_path(path).is_ok() && !path.is_dir());
         if !images.is_empty() {
             self.activate_at(byte.unwrap_or(self.caret), window, cx);
+            let images: Vec<_> = images.into_iter().cloned().collect();
             self.insert_images(
-                images.into_iter().map(|path| assets::dropped(path)),
+                move || images.iter().map(|path| assets::dropped(path)).collect(),
                 window,
                 cx,
             );
@@ -780,39 +897,6 @@ impl SourceEditor {
         if !paths.is_empty() {
             cx.emit(FilesDropped(paths.into_iter().cloned().collect()));
         }
-    }
-
-    fn insert_images(
-        &mut self,
-        images: impl IntoIterator<Item = Result<Vec<u8>, Box<dyn std::error::Error>>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(document) = self.document.path() else {
-            cx.emit(ImageError::Unsaved);
-            return;
-        };
-        let mut files = Vec::new();
-        let mut markdown = Vec::new();
-        for image in images {
-            let stored = image.and_then(|png| {
-                assets::store(document, &self.assets_dir, &png).map_err(Into::into)
-            });
-            match stored {
-                Ok((path, link)) => {
-                    files.push(path);
-                    markdown.push(link);
-                }
-                Err(error) => {
-                    for path in files {
-                        let _ = fs::remove_file(path);
-                    }
-                    cx.emit(ImageError::Write(error.to_string()));
-                    return;
-                }
-            }
-        }
-        self.replace(self.selection(), &markdown.join("\n"), window, cx);
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -879,40 +963,28 @@ impl SourceEditor {
                     };
                     self.choose(next, extend, window, cx);
                 }
-                "up" | "down" | "home" | "end" | "pageup" | "pagedown" => {
-                    if matches!(key.key.as_str(), "up" | "down")
-                        && let Some((byte, wrap_end)) =
-                            self.move_vertically(key.key == "down", window)
-                    {
-                        self.choose_position(byte, wrap_end, extend, window, cx);
-                        cx.stop_propagation();
-                        window.prevent_default();
-                        return;
-                    }
+                "up" | "down" | "pageup" | "pagedown" => {
+                    let rows = match key.key.as_str() {
+                        "up" => -1,
+                        "down" => 1,
+                        "pageup" => -self.page_rows(),
+                        _ => self.page_rows(),
+                    };
+                    let (byte, wrap_end, x) = self.move_vertically(rows, window);
+                    self.choose_position(byte, wrap_end, extend, window, cx);
+                    self.goal_x = Some(x);
+                }
+                "home" | "end" => {
                     let rope = self.document.rope();
-                    let (row, column) = self.position();
-                    let line_height = LINE_HEIGHT.to_pixels(self.source_rem_size);
-                    let page = ((self.source_height / line_height) as usize)
-                        .saturating_sub(1)
-                        .max(1);
-                    let target = match key.key.as_str() {
-                        "up" => row.saturating_sub(1),
-                        "down" => (row + 1).min(rope.len_lines() - 1),
-                        "pageup" => row.saturating_sub(page),
-                        "pagedown" => (row + page).min(rope.len_lines() - 1),
-                        _ => row,
+                    let row = self.position().0;
+                    let start = rope.line_to_byte(row);
+                    let line = rope.line(row).to_string();
+                    let byte = if key.key == "home" {
+                        start
+                    } else {
+                        start + line.trim_end_matches(['\n', '\r']).len()
                     };
-                    let line = rope.line(target).to_string();
-                    let text = line.trim_end_matches(['\n', '\r']);
-                    let byte = match key.key.as_str() {
-                        "home" => 0,
-                        "end" => text.len(),
-                        _ => text
-                            .char_indices()
-                            .nth(column)
-                            .map_or(text.len(), |(byte, _)| byte),
-                    };
-                    self.choose(rope.line_to_byte(target) + byte, extend, window, cx);
+                    self.choose(byte, extend, window, cx);
                 }
                 "backspace" | "delete" => {
                     let range = if selected.is_empty() {
@@ -944,6 +1016,7 @@ impl SourceEditor {
                 "escape" if self.live.as_ref().is_some_and(|live| live.editing) => {
                     self.close_block(window, cx);
                 }
+                "tab" if self.selects_lines() => self.indent_selection(extend, window, cx),
                 "tab" => {
                     if let Some(edit) = table::tab(&self.document, self.caret, extend) {
                         self.replace_at(edit.range, &edit.markdown, Some(edit.caret), window, cx);
@@ -962,37 +1035,80 @@ impl SourceEditor {
         window.prevent_default();
     }
 
-    fn move_vertically(&self, down: bool, window: &Window) -> Option<(usize, bool)> {
-        if self.query || self.live.is_some() || !self.wraps.matches(&self.document) {
-            return None;
-        }
+    /// The rows a page key moves by.
+    fn page_rows(&self) -> isize {
+        let height = self.live.as_ref().map_or(self.source_height, |live| {
+            live.list.viewport_bounds().size.height
+        });
+        ((height / LINE_HEIGHT.to_pixels(self.source_rem_size)) as isize - 1).max(1)
+    }
+
+    /// The position `rows` below the caret, or above when negative, whether it ends a wrapped
+    /// row, and the horizontal position that the move and the next ones aim at.
+    fn move_vertically(&self, rows: isize, window: &Window) -> (usize, bool, Pixels) {
         let rope = self.document.rope();
+        let wrapped = !self.query && self.live.is_none() && self.wraps.matches(&self.document);
         let line = rope.byte_to_line(self.caret);
         let offset = self.caret - rope.line_to_byte(line);
-        let row = self.wraps.caret_row(line, offset, self.caret_at_wrap_end);
-        let target = if down {
-            (row + 1).min(self.wraps.visual_rows() - 1)
+        let (row, count) = if wrapped {
+            (
+                self.wraps.caret_row(line, offset, self.caret_at_wrap_end),
+                self.wraps.visual_rows(),
+            )
         } else {
-            row.saturating_sub(1)
+            (line, rope.len_lines())
         };
+        // The part of a line shown on `row`: its start, its shape and whether the line goes on.
+        let shaped = |line: usize, row: usize| {
+            let text = std::borrow::Cow::from(rope.line(line));
+            let text = text.trim_end_matches(['\r', '\n']);
+            let segment = if wrapped {
+                self.wraps.segment(line, row, text.len())
+            } else {
+                0..text.len()
+            };
+            let content = self.shape(&text[segment.clone()], self.theme.foreground, window);
+            (segment.start, content, segment.end < text.len())
+        };
+        let x = self.goal_x.unwrap_or_else(|| {
+            let (start, content, _) = shaped(line, row);
+            content.x_for_index(offset.saturating_sub(start).min(content.text.len()))
+        });
+        let target = row.saturating_add_signed(rows).min(count - 1);
         if target == row {
-            return Some((self.caret, self.caret_at_wrap_end));
+            return (self.caret, self.caret_at_wrap_end, x);
         }
-        let text = std::borrow::Cow::from(rope.line(line));
-        let text = text.trim_end_matches(['\r', '\n']);
-        let segment = self.wraps.segment(line, row, text.len());
-        let current = self.shape(&text[segment.clone()], self.theme.foreground, window);
-        let x = current.x_for_index(offset.saturating_sub(segment.start).min(segment.len()));
-        let line = self.wraps.line_for_row(target);
-        let text = std::borrow::Cow::from(rope.line(line));
-        let text = text.trim_end_matches(['\r', '\n']);
-        let segment = self.wraps.segment(line, target, text.len());
-        let target = self.shape(&text[segment.clone()], self.theme.foreground, window);
-        let offset = target.closest_index_for_x(x);
-        Some((
-            rope.line_to_byte(line) + segment.start + offset,
-            offset == segment.len() && segment.end < text.len(),
-        ))
+        let line = if wrapped {
+            self.wraps.line_for_row(target)
+        } else {
+            target
+        };
+        let (start, content, wraps) = shaped(line, target);
+        let offset = content.closest_index_for_x(x);
+        (
+            rope.line_to_byte(line) + start + offset,
+            wraps && offset == content.text.len(),
+            x,
+        )
+    }
+
+    /// Whether the selection covers a line break, which Tab then indents instead of replacing.
+    fn selects_lines(&self) -> bool {
+        let rope = self.document.rope();
+        rope.byte_to_line(self.anchor) != rope.byte_to_line(self.caret)
+    }
+
+    fn indent_selection(&mut self, outdent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (range, text, selection) =
+            markdown::indent_lines(&self.document, self.selection(), outdent);
+        let (anchor, caret) = if self.caret < self.anchor {
+            (selection.end, selection.start)
+        } else {
+            (selection.start, selection.end)
+        };
+        self.replace_verbatim(range, &text, None, window, cx);
+        self.anchor = anchor;
+        self.choose(caret, true, window, cx);
     }
 
     fn byte_at(&self, position: Point<Pixels>) -> Option<(usize, bool)> {
@@ -1026,6 +1142,32 @@ impl SourceEditor {
     pub fn needs_syntax(&self, source: bool) -> bool {
         self.syntax_revision != Some(self.document.revision()) || source && !self.syntax_source
     }
+    /// Typesets the formulas of a document that a rendered view starts to show, so that scrolling
+    /// to them does not wait for Typst. Those already on screen, or edited later, are typeset as
+    /// they are drawn, since showing their source meanwhile would move the text around them.
+    pub fn prepare_formulas(&mut self, cx: &mut Context<Self>) {
+        if !mden_math::ENABLED || std::mem::replace(&mut self.formulas_ready, true) {
+            return;
+        }
+        let formulas = self.document.ast().blocks.iter().flat_map(|block| {
+            block.events().iter().filter_map(|span| match span.event {
+                Event::InlineMath(latex) => Some((latex.to_string(), false)),
+                Event::DisplayMath(latex) => Some((latex.to_string(), true)),
+                _ => None,
+            })
+        });
+        let formulas: Vec<_> = formulas.take(PREPARED_FORMULAS).collect();
+        if !formulas.is_empty() {
+            self.formulas_task = Some(cx.background_spawn(async move {
+                for (latex, display) in formulas {
+                    let _ = mden_math::render(&latex, display);
+                    // Closing the document stops here.
+                    futures_lite::future::yield_now().await;
+                }
+            }));
+        }
+    }
+
     pub fn prepare_syntax(&mut self, source: bool, cx: &mut Context<Self>) {
         let revision = self.document.revision();
         self.syntax_revision = Some(revision);
@@ -1080,6 +1222,10 @@ impl SourceEditor {
         let runs = match offset {
             Some(offset) if !self.query => self.underline_misspellings(runs, offset, value.len()),
             _ => runs,
+        };
+        let runs = match offset {
+            Some(offset) => self.underline_composition(runs, offset, value.len()),
+            None => runs,
         };
         window.text_system().shape_line(
             value.to_owned().into(),
@@ -1816,6 +1962,19 @@ impl EntityInputHandler for SourceEditor {
     }
 }
 
+/// The image of `item`, unless it comes with text, as when a spreadsheet copies cells.
+fn copied_image(item: &ClipboardItem) -> Option<&gpui::Image> {
+    let mut image = None;
+    for entry in item.entries() {
+        match entry {
+            ClipboardEntry::String(text) if !text.text().is_empty() => return None,
+            ClipboardEntry::Image(found) => image = image.or(Some(found)),
+            _ => {}
+        }
+    }
+    image
+}
+
 /// Follows a drag selection anywhere in the window, scrolling when the pointer leaves `bounds`.
 fn follow_drag(entity: gpui::Entity<SourceEditor>, bounds: Bounds<Pixels>, window: &mut Window) {
     let dragged = entity.clone();
@@ -1858,4 +2017,19 @@ fn follow_drag(entity: gpui::Entity<SourceEditor>, bounds: Bounds<Pixels>, windo
             entity.update(cx, |this, _| this.selecting = None);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copied_text_comes_before_the_image_copied_with_it() {
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1]);
+        let mut item = ClipboardItem::new_image(&image);
+        assert!(copied_image(&item).is_some());
+        item.entries
+            .extend(ClipboardItem::new_string("A1\tB1".into()).into_entries());
+        assert!(copied_image(&item).is_none());
+    }
 }

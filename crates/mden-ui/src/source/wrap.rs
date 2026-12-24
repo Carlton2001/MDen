@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui::{IndentAdjustment, LineFragment, Pixels, Window, font};
-use mden_core::Document;
+use mden_core::{Document, TextChange};
 
 use super::{FONT_SIZE, MONOSPACE};
 
@@ -35,21 +35,18 @@ impl WrapMap {
         self.index(document, 0);
     }
 
-    pub fn update(
-        &mut self,
-        document: &Document,
-        previous_revision: u64,
-        old_lines: Range<usize>,
-        new_end: usize,
-        window: &Window,
-    ) {
-        if self.revision != Some(previous_revision)
+    /// Wraps again only the lines of the last change of `document`.
+    pub fn update(&mut self, document: &Document, window: &Window) {
+        let Some(change) = document.last_change() else {
+            return;
+        };
+        if self.revision != Some(change.before)
             || self.font_size != FONT_SIZE.to_pixels(window.rem_size())
         {
             return;
         }
-        let start = old_lines.start;
-        let new_lines = start..document.rope().byte_to_line(new_end) + 1;
+        let (old_lines, new_lines) = changed_lines(document, change, self.breaks.len());
+        let start = new_lines.start;
         let breaks = self.wrap(document, new_lines, window);
         self.breaks.splice(old_lines, breaks);
         self.index(document, start);
@@ -152,6 +149,12 @@ impl WrapMap {
                 .partition_point(|&boundary| boundary < byte || (boundary == byte && !at_wrap_end))
     }
 
+    /// The top line that shows the row of a caret `above` rows further down.
+    pub fn line_above_caret(&self, line: usize, byte: usize, at_wrap_end: bool, above: f32) -> f32 {
+        let row = self.caret_row(line, byte, at_wrap_end) as f32;
+        self.line_at_row((row - above).floor().max(0.))
+    }
+
     pub fn segment(&self, line: usize, row: usize, text_len: usize) -> Range<usize> {
         let breaks = &self.breaks[line];
         let segment = row - self.starts[line];
@@ -161,5 +164,56 @@ impl WrapMap {
 
     pub fn first_row(&self, line: usize) -> usize {
         self.starts[line]
+    }
+}
+
+/// The lines that `change`, the last one of `document`, touched before it, when there were
+/// `count`, and after it.
+fn changed_lines(
+    document: &Document,
+    change: &TextChange,
+    count: usize,
+) -> (Range<usize>, Range<usize>) {
+    let rope = document.rope();
+    let new = rope.byte_to_line(change.old.start)..rope.byte_to_line(change.new_end) + 1;
+    // As many lines follow the change as before it.
+    (new.start..count + new.end - rope.len_lines(), new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_line_above_a_caret_counts_wrapped_rows() {
+        let document = Document::new("a\n\nb\n\nc", None);
+        let mut wraps = WrapMap {
+            breaks: vec![vec![1, 2, 3], vec![], vec![1, 2, 3], vec![], vec![1, 2, 3]],
+            ..WrapMap::default()
+        };
+        wraps.index(&document, 0);
+        // Third row of the last line, 12 rows down.
+        assert_eq!(wraps.caret_row(4, 2, false), 12);
+        assert_eq!(wraps.line_above_caret(4, 2, false, 2.5), 3.);
+        assert_eq!(wraps.line_above_caret(4, 2, false, 12.), 0.);
+        assert_eq!(wraps.line_above_caret(4, 2, false, 40.), 0.);
+        // Two rows into the third line.
+        assert_eq!(wraps.line_above_caret(4, 2, false, 5.), 2.5);
+    }
+
+    #[test]
+    fn a_change_and_its_undo_locate_their_lines() {
+        let mut document = Document::new("a\nb\nc\nd", None);
+        let lines = |document: &Document, count| {
+            changed_lines(document, document.last_change().expect("a change"), count)
+        };
+        document.apply_edit(3..6, "").unwrap();
+        assert_eq!(lines(&document, 4), (1..4, 1..2));
+        assert!(document.undo());
+        assert_eq!(lines(&document, 2), (1..2, 1..4));
+        assert!(document.redo());
+        assert_eq!(lines(&document, 4), (1..4, 1..2));
+        document.apply_edit(0..0, "x\n\n").unwrap();
+        assert_eq!(lines(&document, 2), (0..1, 0..3));
     }
 }

@@ -1,6 +1,7 @@
 # Runs a command on a separate Win32 desktop, so that no window opens on the user's desktop.
 # Example: scripts/headless.ps1 cargo test -p mden-ui -- --ignored
 # The scratch configuration folders are kept in target/headless.
+# Windows draws no frames while the display is off, as in standby: animations then stay still.
 $ErrorActionPreference = 'Stop'
 
 Add-Type -TypeDefinition @'

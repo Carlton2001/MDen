@@ -11,7 +11,9 @@ mden/
 ├── docs/                 # Behaviour reference (this folder)
 ├── locales/              # Fluent catalogs (fr.ftl, en.ftl)
 ├── packaging/            # Linux and Windows packaging metadata
-├── scripts/              # headless.sh (headless Mutter), headless.ps1 (separate Win32 desktop)
+├── licenses/             # Generated notices of the Rust dependencies
+├── perf/                 # Performance fixture and baseline
+├── scripts/              # headless.sh (headless Mutter), headless.ps1 (separate Win32 desktop), perf.ps1, licence notices
 ├── assets/
 │   ├── fonts/            # Inter, JetBrains Mono, New Computer Modern Math and their licences
 │   ├── icons/            # lucide/ command icons, mden/ logo variants
@@ -63,7 +65,7 @@ Oniguruma, a C library compiled and linked statically by `onig_sys`, has been ar
 
 `mden-core` has no dependency on GPUI or windowing APIs, so parsing, editing and undo are tested headlessly with `cargo test -p mden-core`.
 
-* **Document.** A `ropey::Rope` with its path, dirty flag, detected line ending (preserved on save) and undo stack. Every mutation goes through `Document::apply_edit(byte_range, replacement)`, which records the inverse in the undo stack (coalescing typing within 400 ms), updates the rope, refreshes the AST and records the change as `Document::last_change`, also updated by undo, redo and retraction, so views shift their marks without comparing texts.
+* **Document.** A `ropey::Rope` with its path, dirty flag, detected line ending and leading byte order mark (both preserved on save, the mark being left out of the text) and undo stack. Every mutation goes through `Document::apply_edit(byte_range, replacement)` or its variants, which records the inverse in the undo stack (coalescing typing within 400 ms), updates the rope, refreshes the AST and records the change as `Document::last_change`, also updated by undo, redo and retraction, so views shift their marks without comparing texts.
 * **DocumentAst.** Top-level `BlockNode`s with a stable `BlockId`, a `BlockKind` (heading, paragraph, code block, list, table, block quote, callout with its kind, thematic break, page break, HTML block, footnote), exact byte and line ranges and a content hash; plus the outline, front matter, `<details>` disclosures, link reference labels, footnotes and named anchors.
 * **Parsing.** After each transaction, only the blocks around the edit are reparsed: from the last block before the edit that follows a blank line to the first block after it that follows a blank line and starts at the same place with the same kind. The whole document is reparsed when the region changes a link reference definition, duplicates one defined elsewhere, changes a footnote definition label, could expand references beyond 50 KB, or when the edit touches front matter. Front matter is recognized only at the start of the document. Event ranges are stored relative to their block, so that the blocks after an edit move without touching their events; `BlockNode::events` returns them with their document ranges. When the edit leaves the headings, named anchors, footnotes and disclosure markers of the reparsed blocks unchanged, the indexes only update their positions instead of being rebuilt. Blocks are matched with the previous revision by content, position and edit range, so repeated identical blocks keep distinct identities. A changed link reference re-renders the distant blocks that use it. `parse_edit` measures the median and p95 of the parse and reindex (see [Performance](#performance)).
 * **Search.** `SearchQuery::compile` builds a `Search` that finds the non-overlapping matches of a literal text or regular expression in the source and expands replacements. `Search::replace_all` returns one edit spanning every match, so that Replace All is undone in one step.
@@ -83,7 +85,7 @@ The goal is to be as fast and light as possible, without arbitrary absolute targ
 The measures use 5,000-line and 50,000-line files built from `perf/fixture.md` (prose, lists, a table, code blocks and a local image) in `target/perf`. The script launches MDen on a separate desktop through `scripts/headless.ps1`, without the session or the single instance; each mode prints its measures and exits:
 
 * `mden --perf <file.md>` opens the file in the Reader. Durations use the median of 20 launches because their p95 varies by up to 25% from one run to the next.
-* `mden --perf-typing <file.md>` switches to Source, moves the cursor 50 pages down and types 100 characters 100 ms apart, after 10 unmeasured ones.
+* `mden --perf-typing <file.md>` switches to Source, moves the cursor to line 1251, in a table of the fixtures, and types 100 characters 100 ms apart, after 10 unmeasured ones.
 * `mden --perf-scroll <file.md>` scrolls the Reader by 40 pixels per frame for 300 frames, after 10 unmeasured ones.
 
 Typing and scrolling dispatch each input at the start of a frame and time it until that frame is presented: the measure covers MDen's work, not the system's input delivery nor the compositor's latency. Their p95 must stay under one frame at 120 Hz, beyond which the delay is perceptible; the script reports a p95 over this limit as an error, whatever the baseline:

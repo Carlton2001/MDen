@@ -1,8 +1,4 @@
-use std::{
-    ops::Range,
-    path::{Path, PathBuf},
-    rc::Rc,
-};
+use std::{ops::Range, path::Path, rc::Rc};
 
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Div, Entity,
@@ -15,7 +11,7 @@ use mden_core::{
     BlockKind, BlockNode, Disclosure, Document, Events, SpannedEvent,
     html::{ColorScheme, InlineHtml, InlineStyle},
 };
-use mden_export::presentation;
+use mden_export::{image_path, presentation};
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -32,10 +28,13 @@ use crate::{
 };
 
 mod html_image;
+mod images;
 mod links;
 mod math;
+mod position;
 mod search;
 mod selection;
+pub(crate) use images::Images;
 use links::LinkAction;
 use selection::{Fragments, Joiner};
 pub(crate) use selection::{Revision, Selection};
@@ -45,12 +44,16 @@ pub(crate) const COLUMN_PADDING: Rems = rems(1.5);
 const READING_FONT_SIZE: Rems = rems(1.);
 /// Size of superscripts and subscripts relative to the text.
 const SCRIPT_SCALE: f32 = 0.7;
+/// Nested quotations and list items drawn inside each other. Deeper ones stay at the last level,
+/// since GPUI lays out nested elements recursively.
+const MAX_NESTING: usize = 32;
 
 pub(crate) fn reader(
     editor: gpui::Entity<SourceEditor>,
     state: ListState,
     theme: Palette,
     width_limit: Option<Rems>,
+    scrolled: Rc<dyn Fn(&mut App)>,
 ) -> impl IntoElement {
     let rows = editor.clone();
     let list = list(state.clone(), move |index, window, cx: &mut App| {
@@ -73,7 +76,7 @@ pub(crate) fn reader(
         )
     })
     .size_full();
-    selection_surface(editor, state, list)
+    selection_surface(editor, state, scrolled, list)
 }
 
 /// Renders a row of the reader. Copying renders rows again only to read their selected texts.
@@ -133,6 +136,7 @@ fn reader_row(
                 rem_size,
                 text_system: cx.text_system().clone(),
                 i18n: I18n::get(cx),
+                images: source.images.clone(),
                 fragments: Some(fragments),
                 search: source.search_marks(),
             },
@@ -147,10 +151,12 @@ fn reader_row(
     center_column(row)
 }
 
-/// Selects rendered text with the pointer, and opens the reader menu.
+/// Selects rendered text with the pointer, and opens the reader menu. Calls `scrolled` once a
+/// selection has scrolled the document.
 fn selection_surface(
     editor: Entity<SourceEditor>,
     state: ListState,
+    scrolled: Rc<dyn Fn(&mut App)>,
     list: impl IntoElement,
 ) -> impl IntoElement {
     let press = editor.clone();
@@ -185,8 +191,9 @@ fn selection_surface(
                     editor.read(cx).reader_selection.begin_frame();
                     let dragged = editor.clone();
                     let state = state.clone();
+                    let scrolled = scrolled.clone();
                     // Follows the pointer outside the pane, scrolling toward it.
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble {
                             return;
                         }
@@ -199,12 +206,18 @@ fn selection_surface(
                                 return;
                             }
                             let y = event.position.y;
-                            if y < bounds.top() {
-                                state.scroll_by(y - bounds.top());
-                            } else if y > bounds.bottom() {
-                                state.scroll_by(y - bounds.bottom());
+                            let beyond = if y < bounds.top() {
+                                y - bounds.top()
+                            } else {
+                                (y - bounds.bottom()).max(Pixels::ZERO)
+                            };
+                            let scrolls = beyond != Pixels::ZERO;
+                            if scrolls {
+                                state.scroll_by(beyond);
+                                let scrolled = scrolled.clone();
+                                window.on_next_frame(move |_, cx| scrolled(cx));
                             }
-                            if source.reader_selection.drag(event.position) {
+                            if source.reader_selection.drag(event.position) || scrolls {
                                 cx.notify();
                             }
                         });
@@ -280,7 +293,8 @@ pub(crate) fn copy_selection(editor: &Entity<SourceEditor>, markdown: bool, cx: 
     } else {
         selected_text(editor, cx)
     };
-    let Some(copied) = copied else {
+    // Images alone have no text to copy.
+    let Some(copied) = copied.filter(|copied| !copied.is_empty()) else {
         return false;
     };
     cx.write_to_clipboard(ClipboardItem::new_string(copied));
@@ -456,6 +470,7 @@ pub(crate) fn preview(
                     rem_size,
                     text_system: cx.text_system().clone(),
                     i18n: I18n::get(cx),
+                    images: source.images.clone(),
                     fragments: None,
                     search: source.search_marks(),
                 },
@@ -638,7 +653,7 @@ fn metadata_contents(
     let found = marks.as_ref().map(|(marks, start)| {
         let spans = [(0..contents.len(), *start..*start + contents.len())];
         (
-            search::find(contents, &spans, &[], marks),
+            search::find(contents, &spans, &[], &[], marks),
             marks.hit.clone(),
         )
     });
@@ -724,6 +739,7 @@ struct Interaction {
     rem_size: Pixels,
     text_system: std::sync::Arc<gpui::TextSystem>,
     i18n: I18n,
+    images: Entity<Images>,
     /// Numbers the selectable texts of a reader row.
     fragments: Option<Rc<Fragments>>,
     /// The matches of the find bar.
@@ -747,7 +763,7 @@ fn render_block(
         && let Some(image) =
             html_image::ReaderImage::from_block(block, document.path(), scheme, theme)
     {
-        return image.into_any_element();
+        return image.shown(interaction.images.clone()).into_any_element();
     }
     if block.kind == BlockKind::PageBreak {
         let line = || {
@@ -768,20 +784,6 @@ fn render_block(
             .child(line())
             .child(interaction.i18n.text(Message::PageBreak))
             .child(line())
-            .into_any_element();
-    }
-    if block.kind == BlockKind::ThematicBreak
-        || block.kind == BlockKind::HtmlBlock
-            && block
-                .events()
-                .iter()
-                .any(|span| span.html == Some(&InlineHtml::Rule))
-    {
-        return div()
-            .w_full()
-            .h(RULE_WIDTH)
-            .bg(rgb(theme.border))
-            .my_3()
             .into_any_element();
     }
     let body = div().text_size(READING_FONT_SIZE).line_height(rems(1.625));
@@ -827,7 +829,7 @@ fn render_code(
     let found = interaction
         .search
         .as_ref()
-        .map(|marks| search::find(source, &spans, &[], marks));
+        .map(|marks| search::find(source, &spans, &[], &[], marks));
     if let Some(found) = &found {
         highlights = found.highlight(highlights, theme);
     }
@@ -926,6 +928,8 @@ fn render_flow(
     let mut containers = Vec::new();
     let mut lists = Vec::new();
     let mut markers = Vec::new();
+    // Containers beyond `MAX_NESTING`, whose content stays in the last one.
+    let mut flattened = 0_usize;
     let mut events = block.events().iter().enumerate();
     while let Some((index, span)) = events.next() {
         match span.event {
@@ -965,11 +969,20 @@ fn render_flow(
                     body.child(render_code(block, index, panel, theme, syntax, interaction))
                 };
             }
-            Event::Rule => {
+            _ if matches!(span.event, Event::Rule) || span.html == Some(&InlineHtml::Rule) => {
                 body = inline
                     .append_to(body, ("before-rule", index), interaction)
                     .child(div().w_full().h(RULE_WIDTH).bg(rgb(theme.border)).my_3());
             }
+            Event::Start(Tag::BlockQuote(_) | Tag::Item) if containers.len() >= MAX_NESTING => {
+                body = inline.append_to(body, ("before-flattened", index), interaction);
+                flattened += 1;
+            }
+            Event::End(TagEnd::BlockQuote(_) | TagEnd::Item) if flattened > 0 => {
+                body = inline.append_to(body, ("flattened", index), interaction);
+                flattened -= 1;
+            }
+            Event::TaskListMarker(_) if flattened > 0 => {}
             Event::Start(Tag::BlockQuote(kind)) => {
                 let id = ("quote-before", index);
                 body = inline.append_to(body, id, interaction);
@@ -1027,41 +1040,31 @@ fn render_flow(
                     task: Some(*checked),
                     link: false,
                 });
-                let marker = inline.append_to(div(), ("task-marker", index), interaction);
+                let marker = Interaction {
+                    fragments: None,
+                    ..interaction.clone()
+                };
+                let marker = inline.append_to(div(), ("task-marker", index), &marker);
                 *markers.last_mut().expect("task in list") = Some(marker.into_any_element());
             }
             Event::Start(Tag::Image {
                 dest_url, title, ..
             }) => {
-                let mut alt = String::new();
-                let mut depth = 1;
-                for (_, span) in events.by_ref() {
-                    match span.event {
-                        Event::Start(Tag::Image { .. }) => depth += 1,
-                        Event::End(TagEnd::Image) => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        Event::Text(text)
-                        | Event::Code(text)
-                        | Event::InlineMath(text)
-                        | Event::DisplayMath(text) => alt.push_str(text),
-                        Event::SoftBreak | Event::HardBreak => alt.push(' '),
-                        _ => {}
-                    }
-                }
+                let alt = image_alt(&mut events);
                 // Close the text run before the image so prose remains in source order.
                 body = inline
                     .append_to(body, ("image-before", index), interaction)
-                    .child(html_image::ReaderImage::markdown(
-                        span.byte_range.start,
-                        image_resource(document.path(), dest_url),
-                        alt,
-                        title.to_string(),
-                        theme,
-                    ));
+                    .child(
+                        html_image::ReaderImage::markdown(
+                            span.byte_range.start,
+                            image_resource(document.path(), dest_url),
+                            alt,
+                            title.to_string(),
+                            Alignment::None,
+                            theme,
+                        )
+                        .shown(interaction.images.clone()),
+                    );
             }
             Event::DisplayMath(latex) => {
                 body = inline
@@ -1078,6 +1081,30 @@ fn render_flow(
         }
     }
     inline.append_to(body, "block-text", interaction)
+}
+
+/// Consumes the events of an image that has just started and returns its alternative text.
+fn image_alt<'a>(events: &mut impl Iterator<Item = (usize, SpannedEvent<'a>)>) -> String {
+    let mut alt = String::new();
+    let mut depth = 1;
+    for (_, span) in events {
+        match span.event {
+            Event::Start(Tag::Image { .. }) => depth += 1,
+            Event::End(TagEnd::Image) => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Event::Text(text)
+            | Event::Code(text)
+            | Event::InlineMath(text)
+            | Event::DisplayMath(text) => alt.push_str(text),
+            Event::SoftBreak | Event::HardBreak => alt.push(' '),
+            _ => {}
+        }
+    }
+    alt
 }
 
 fn quote(kind: Option<BlockQuoteKind>, theme: Palette, interaction: &Interaction) -> Div {
@@ -1130,25 +1157,7 @@ fn image_resource(path: Option<&Path>, destination: &str) -> Option<Resource> {
             && !destination.contains('\\'))
         .then(|| Resource::Uri(destination.to_owned().into()));
     }
-    local_image(path, destination).map(Resource::from)
-}
-
-fn local_image(path: Option<&Path>, destination: &str) -> Option<PathBuf> {
-    let decoded = percent_encoding::percent_decode_str(destination)
-        .decode_utf8()
-        .ok()?;
-    let destination = decoded.as_ref();
-    if destination.contains("://")
-        || destination.starts_with(['/', '\\']) && destination[1..].starts_with(['/', '\\'])
-    {
-        return None;
-    }
-    let location = Path::new(destination);
-    if location.is_absolute() {
-        Some(location.to_owned())
-    } else {
-        Some(path?.parent()?.join(location))
-    }
+    image_path(path, destination).map(Resource::from)
 }
 
 fn render_table(
@@ -1170,11 +1179,14 @@ fn render_table(
         .border_color(rgb(theme.border))
         .overflow_hidden();
     let mut row = div();
+    let mut body = div();
+    let mut pictured = false;
     let mut cell = Inline::new(theme, interaction.rem_size).measured(interaction);
     let mut align = &[][..];
     let mut column = 0;
     let mut row_number: usize = 0;
-    for span in events {
+    let mut events = events.iter().enumerate();
+    while let Some((event, span)) = events.next() {
         match span.event {
             Event::Start(Tag::Table(alignments)) => align = alignments,
             Event::Start(Tag::TableHead | Tag::TableRow) => {
@@ -1198,23 +1210,47 @@ fn render_table(
                 table = table.child(std::mem::replace(&mut row, div()));
                 row_number += 1;
             }
+            Event::Start(Tag::TableCell) => {
+                cell.align = match align.get(column) {
+                    Some(Alignment::Center) => TextAlign::Center,
+                    Some(Alignment::Right) => TextAlign::Right,
+                    _ => TextAlign::Left,
+                };
+                if column > 0 {
+                    cell.joiner = Joiner::Cell;
+                }
+            }
+            Event::Start(Tag::Image {
+                dest_url, title, ..
+            }) => {
+                let alt = image_alt(&mut events);
+                let image = html_image::ReaderImage::markdown(
+                    span.byte_range.start,
+                    image_resource(document.path(), dest_url),
+                    alt,
+                    title.to_string(),
+                    align.get(column).copied().unwrap_or(Alignment::None),
+                    theme,
+                );
+                body = cell
+                    .append_to(body, ("table-text", event), interaction)
+                    .child(image.shown(interaction.images.clone()));
+                pictured = true;
+            }
             Event::End(TagEnd::TableCell) => {
                 let id = ("table-cell", row_number * align.len() + column);
-                let rendered = std::mem::replace(
+                let mut text = std::mem::replace(
                     &mut cell,
                     Inline::new(theme, interaction.rem_size).measured(interaction),
-                )
-                .interactive(
-                    id,
-                    interaction,
-                    if column > 0 {
-                        Joiner::Cell
-                    } else {
-                        Joiner::Line
-                    },
                 );
+                let content = std::mem::replace(&mut body, div());
+                let content = if std::mem::take(&mut pictured) {
+                    text.append_to(content, id, interaction)
+                } else {
+                    content.child(text.interactive(id, interaction))
+                };
                 row = row.child(
-                    div()
+                    content
                         .flex_1()
                         .min_w_0()
                         .when(column > 0, |cell| {
@@ -1227,8 +1263,7 @@ fn render_table(
                         })
                         .when(align.get(column) == Some(&Alignment::Right), |cell| {
                             cell.text_right()
-                        })
-                        .child(rendered),
+                        }),
                 );
                 column += 1;
             }
@@ -1283,6 +1318,10 @@ struct Inline {
     formulas: Vec<math::InlineMath>,
     /// Formulas and scripts copied as their source text.
     sources: Vec<(Range<usize>, SharedString)>,
+    /// The alignment of a table cell.
+    align: TextAlign,
+    /// How the next text joins the previous one when copied.
+    joiner: Joiner,
     /// Measures scripts so that they only take their reduced width.
     text_system: Option<std::sync::Arc<gpui::TextSystem>>,
     destination: Option<String>,
@@ -1315,6 +1354,8 @@ impl Inline {
             scripts: Vec::new(),
             formulas: Vec::new(),
             sources: Vec::new(),
+            align: TextAlign::Left,
+            joiner: Joiner::Line,
             text_system: None,
             destination: None,
             trailing_separator: false,
@@ -1429,8 +1470,9 @@ impl Inline {
                 self.push(text, false)
             }
             Event::Code(text) => self.push(text, true),
-            Event::InlineMath(latex) => self.math(latex),
-
+            Event::InlineMath(latex) => self.math(latex, false),
+            // Only table cells keep display formulas in their text.
+            Event::DisplayMath(latex) => self.math(latex, true),
             Event::SoftBreak if !self.text.ends_with('\n') => self.push(" ", false),
             Event::HardBreak => self.explicit_break(),
             Event::Start(Tag::Strong) => self.strong += 1,
@@ -1452,8 +1494,8 @@ impl Inline {
     }
 
     /// Reserves the width of a formula, or shows its source when Typst cannot typeset it.
-    fn math(&mut self, latex: &str) {
-        let source = math::source(latex, false);
+    fn math(&mut self, latex: &str, display: bool) {
+        let source = math::source(latex, display);
         let start = self.text.len();
         match mden_math::render(latex, false) {
             Ok(formula) => {
@@ -1612,22 +1654,30 @@ impl Inline {
             links: std::mem::take(&mut self.links),
             spans: std::mem::take(&mut self.spans),
             containers: std::mem::take(&mut self.containers),
+            align: self.align,
+            joiner: self.joiner,
             theme: self.theme,
             strikethrough_thickness: self.strikethrough_thickness,
             ..Self::new(self.theme, interaction.rem_size)
         };
         self.open_links.clear();
-        body.when(
-            !text.text.trim().is_empty() || !text.targets.is_empty() || text.has_explicit_break,
-            |body| body.child(text.interactive(id, interaction, Joiner::Line)),
-        )
+        // Formulas and scripts are painted over spaces.
+        let shown = !text.text.trim().is_empty()
+            || !text.formulas.is_empty()
+            || !text.scripts.is_empty()
+            || !text.targets.is_empty()
+            || text.has_explicit_break;
+        if !shown {
+            return body;
+        }
+        self.joiner = Joiner::Line;
+        body.child(text.interactive(id, interaction))
     }
 
     fn interactive(
         mut self,
         id: impl Into<gpui::ElementId>,
         interaction: &Interaction,
-        joiner: Joiner,
     ) -> AnyElement {
         if self.trailing_separator {
             self.text.pop();
@@ -1636,10 +1686,15 @@ impl Inline {
             range.end = range.end.min(self.text.len());
             range.start < range.end
         });
-        let found = interaction
-            .search
-            .as_ref()
-            .map(|marks| search::find(&self.text, &self.spans, &self.containers, marks));
+        let found = interaction.search.as_ref().map(|marks| {
+            search::find(
+                &self.text,
+                &self.spans,
+                &self.containers,
+                &self.sources,
+                marks,
+            )
+        });
         if let Some(found) = &found {
             self.highlights = found.highlight(std::mem::take(&mut self.highlights), self.theme);
         }
@@ -1654,7 +1709,7 @@ impl Inline {
             &content,
             self.highlights,
             interaction.fragments.as_ref(),
-            joiner,
+            self.joiner,
             Some(links),
             &self.sources,
         );
@@ -1727,12 +1782,13 @@ impl Inline {
         #[cfg(test)]
         let text = text.child(probe);
         let live = interaction.live;
+        let align = self.align;
         let secondary = (interaction.clone(), layout.clone(), targets.clone());
         text.when(live, |text| {
             // Opens the editor menu with the caret under the pointer.
             text.on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 let (interaction, layout, targets) = &secondary;
-                let Some(index) = layout.index_for_position(event.position).ok() else {
+                let Ok(index) = position::index_for_position(layout, event.position, align) else {
                     return;
                 };
                 let Some(target) = targets
@@ -1752,7 +1808,7 @@ impl Inline {
         })
         .on_click(move |event, window, cx| {
             let position = event.position();
-            let index = layout.index_for_position(position).ok();
+            let index = position::index_for_position(&layout, position, align).ok();
             let Some(target) = targets.iter().find(|target| {
                 if target.task.is_some() {
                     checkbox_bounds(&layout, target.text.start, window)
@@ -1825,6 +1881,8 @@ fn script_overlay(layout: TextLayout, text: SharedString, runs: Vec<ScriptRun>) 
         move |_, base, window, cx| {
             let line_height = layout.line_height();
             let font_size = base.font_size.to_pixels(window.rem_size());
+            let position_for_index =
+                |index| position::position_for_index(&layout, index, base.text_align);
             for run in &runs {
                 let mut style = base.clone().highlight(run.style);
                 if run.code {
@@ -1832,7 +1890,7 @@ fn script_overlay(layout: TextLayout, text: SharedString, runs: Vec<ScriptRun>) 
                 }
                 let shift = font_size * if run.superscript { -0.22 } else { 0.23 };
                 if let Some(script) = &run.text {
-                    let Some(start) = layout.position_for_index(run.range.start) else {
+                    let Some(start) = position_for_index(run.range.start) else {
                         continue;
                     };
                     let line = window.text_system().shape_line(
@@ -1842,7 +1900,7 @@ fn script_overlay(layout: TextLayout, text: SharedString, runs: Vec<ScriptRun>) 
                         None,
                     );
                     // Centre the text on the reserved spaces unless a line wraps inside them.
-                    let left = match layout.position_for_index(run.range.end) {
+                    let left = match position_for_index(run.range.end) {
                         Some(end) if end.y == start.y => {
                             start.x + (end.x - start.x - line.width) / 2.
                         }
@@ -1856,8 +1914,7 @@ fn script_overlay(layout: TextLayout, text: SharedString, runs: Vec<ScriptRun>) 
                     if cluster.contains('\n') {
                         continue;
                     }
-                    let Some(mut position) = layout.position_for_index(run.range.start + offset)
-                    else {
+                    let Some(mut position) = position_for_index(run.range.start + offset) else {
                         continue;
                     };
                     position.y += shift;

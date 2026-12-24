@@ -146,7 +146,7 @@ impl SourceEditor {
         self.marked = None;
         self.completion.reset();
         self.layout = None;
-        self.refresh_live();
+        self.follow_change();
         Some(Removed {
             start_line,
             lines: lines_before - self.document.rope().len_lines(),

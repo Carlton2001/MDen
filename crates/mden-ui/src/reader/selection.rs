@@ -12,10 +12,11 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Bounds, HighlightStyle, Hsla, Pixels, Point, SharedString, TextLayout, canvas,
-    prelude::*,
+    AnyElement, Bounds, HighlightStyle, Hsla, Pixels, Point, SharedString, TextAlign, TextLayout,
+    Window, canvas, prelude::*,
 };
 
+use super::position;
 use crate::words;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,8 +63,15 @@ pub(super) struct Hit {
     key: (usize, usize),
     bounds: Bounds<Pixels>,
     layout: TextLayout,
+    align: TextAlign,
     text: SharedString,
     links: Links,
+}
+
+impl Hit {
+    fn index_for_position(&self, position: Point<Pixels>) -> Result<usize, usize> {
+        position::index_for_position(&self.layout, position, self.align)
+    }
 }
 
 /// What a drag extends the selection by, after one, two or three clicks.
@@ -188,7 +196,7 @@ impl Selection {
     pub fn link_at(&self, position: Point<Pixels>) -> Option<SharedString> {
         let hits = self.hits.borrow();
         let hit = hits.iter().find(|hit| hit.bounds.contains(&position))?;
-        let index = hit.layout.index_for_position(position).ok()?;
+        let index = hit.index_for_position(position).ok()?;
         hit.links
             .iter()
             .find(|(range, _)| range.contains(&index))
@@ -201,7 +209,7 @@ impl Selection {
         let hits = self.hits.borrow();
         let hit = hits.iter().find(|hit| hit.text.contains(needle))?;
         let index = hit.text.find(needle)? + offset;
-        let position = hit.layout.position_for_index(index)?;
+        let position = position::position_for_index(&hit.layout, index, hit.align)?;
         Some(gpui::point(
             position.x + gpui::px(1.),
             position.y + hit.layout.line_height() / 2.,
@@ -243,7 +251,7 @@ fn locate(hits: &[Hit], position: Point<Pixels>) -> Option<(usize, usize)> {
                 .unwrap_or(Ordering::Equal)
         });
     if let Some((index, hit)) = beside {
-        let offset = match hit.layout.index_for_position(position) {
+        let offset = match hit.index_for_position(position) {
             Ok(offset) | Err(offset) => offset,
         };
         return Some((index, hit.text.floor_char_boundary(offset)));
@@ -309,26 +317,26 @@ fn with_selection(
     background: Hsla,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     match selected {
-        Some(selected) => with_background(highlights, selected, background),
+        Some(selected) => with_backgrounds(highlights, &[(selected, background)]),
         None => highlights,
     }
 }
 
-/// Adds a background over `selected` to sorted, disjoint highlights, keeping them so.
-pub(super) fn with_background(
+/// Adds sorted, disjoint backgrounds to sorted, disjoint highlights, keeping them so.
+pub(super) fn with_backgrounds(
     highlights: Vec<(Range<usize>, HighlightStyle)>,
-    selected: Range<usize>,
-    background: Hsla,
+    backgrounds: &[(Range<usize>, Hsla)],
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     let mut bounds: Vec<usize> = highlights
         .iter()
-        .flat_map(|(range, _)| [range.start, range.end])
-        .chain([selected.start, selected.end])
+        .map(|(range, _)| range)
+        .chain(backgrounds.iter().map(|(range, _)| range))
+        .flat_map(|range| [range.start, range.end])
         .collect();
     bounds.sort_unstable();
     bounds.dedup();
     let mut merged = Vec::new();
-    let mut next = 0;
+    let (mut next, mut background) = (0, 0);
     for pair in bounds.windows(2) {
         let range = pair[0]..pair[1];
         while highlights
@@ -337,18 +345,27 @@ pub(super) fn with_background(
         {
             next += 1;
         }
+        while backgrounds
+            .get(background)
+            .is_some_and(|(covered, _)| covered.end <= range.start)
+        {
+            background += 1;
+        }
         let style = highlights
             .get(next)
             .filter(|(highlight, _)| highlight.start <= range.start)
             .map(|(_, style)| *style);
-        let inside = selected.start <= range.start && range.end <= selected.end;
-        let style = match (style, inside) {
-            (style, true) => HighlightStyle {
-                background_color: Some(background),
+        let color = backgrounds
+            .get(background)
+            .filter(|(covered, _)| covered.start <= range.start)
+            .map(|(_, color)| *color);
+        let style = match (style, color) {
+            (style, Some(color)) => HighlightStyle {
+                background_color: Some(color),
                 ..style.unwrap_or_default()
             },
-            (Some(style), false) => style,
-            (None, false) => continue,
+            (Some(style), None) => style,
+            (None, None) => continue,
         };
         merged.push((range, style));
     }
@@ -469,12 +486,13 @@ impl Fragments {
         let key = slot.key;
         Some(
             canvas(
-                |_, _, _| (),
-                move |bounds, (), _, _| {
+                |_, window: &mut Window, _| window.text_style().text_align,
+                move |bounds, align, _, _| {
                     hits.borrow_mut().push(Hit {
                         key,
                         bounds,
                         layout: layout.clone(),
+                        align,
                         text: text.clone(),
                         links: links.clone(),
                     });
@@ -576,6 +594,30 @@ mod tests {
         assert_eq!(
             with_selection(vec![(1..2, bold)], None, background).len(),
             1
+        );
+    }
+
+    /// Adding them one after the other froze the reader on a long code block.
+    #[test]
+    fn many_backgrounds_are_added_at_once() {
+        let background = hsla(0.5, 0.5, 0.5, 1.);
+        let highlights: Vec<_> = (0..40_000)
+            .map(|index| (index * 5..index * 5 + 4, HighlightStyle::default()))
+            .collect();
+        let backgrounds: Vec<_> = (0..20_000)
+            .map(|index| (index * 10 + 1..index * 10 + 2, background))
+            .collect();
+        let started = std::time::Instant::now();
+        let merged = with_backgrounds(highlights, &backgrounds);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(merged.len(), 80_000);
+        let covered = merged
+            .iter()
+            .filter(|(_, style)| style.background_color.is_some());
+        assert!(
+            covered
+                .map(|(range, _)| range)
+                .eq(backgrounds.iter().map(|(range, _)| range))
         );
     }
 

@@ -3,7 +3,11 @@ use std::{
     io,
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -20,12 +24,14 @@ use crate::{
     files::{FileIndex, FolderRow},
     i18n::{FluentArgs, I18n, Message},
     icons::Icon,
+    paths,
     scroll::{self, BlockAnchor, ScrollStrip},
     scrollbar::LIST_ROW_HINT,
     source::{
         FilesDropped, ImageError, NavigateToLine, OpenMarkdownLink, SourceEditor, SourceScrolled,
     },
     theme::{Palette, ThemeMode, Themes},
+    write,
 };
 
 mod disk;
@@ -110,6 +116,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-=", ZoomIn, None),
         KeyBinding::new("ctrl--", ZoomOut, None),
         KeyBinding::new("ctrl-0", ZoomReset, None),
+        // The keys of the digits on AZERTY keyboards, which type them with Shift.
+        KeyBinding::new("ctrl-&", SourceMode, None),
+        KeyBinding::new("ctrl-é", ReaderMode, None),
+        KeyBinding::new("ctrl-\"", SplitMode, None),
+        KeyBinding::new("ctrl-'", LivePreviewMode, None),
+        KeyBinding::new("ctrl-à", ZoomReset, None),
     ]);
 }
 
@@ -145,6 +157,11 @@ enum Picker {
 }
 
 const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
+/// The delay between the attempts of an auto-save that keeps failing.
+const AUTO_SAVE_RETRY: Duration = Duration::from_secs(10);
+/// The rest after a folder scan, as a multiple of its duration, so that a large folder that
+/// keeps changing takes a quarter of a core at most.
+const SCAN_REST: u32 = 3;
 
 struct Tab {
     editor: Entity<SourceEditor>,
@@ -156,6 +173,12 @@ struct Tab {
     disk: Option<disk::ExternalChange>,
     reload: Option<disk::Reload>,
     auto_save_task: Option<Task<()>>,
+    /// The auto-saves that failed since the last save.
+    save_failures: u32,
+    /// Counts the saves and reloads, which outdate a background reading of the file.
+    disk_syncs: u64,
+    disk_check: Option<Task<()>>,
+    disk_check_again: bool,
     _subscriptions: [Subscription; 6],
 }
 
@@ -271,6 +294,10 @@ impl Tab {
             disk: None,
             reload: None,
             auto_save_task: None,
+            save_failures: 0,
+            disk_syncs: 0,
+            disk_check: None,
+            disk_check_again: false,
             _subscriptions: [
                 observer,
                 source_scroll,
@@ -490,18 +517,23 @@ pub struct Workspace {
     folder: Option<PathBuf>,
     project_folder: Option<PathBuf>,
     project_tree: Option<ProjectTree>,
-    scan_ticket: u64,
+    /// Set to abandon the current scan.
+    scan_stop: Arc<AtomicBool>,
     scanning: bool,
+    scan_resting: bool,
     scan_again: bool,
     index: Rc<FileIndex>,
     picker: Option<Picker>,
     query: Entity<SourceEditor>,
+    /// The text of the query that `matches` answer.
+    matched_query: String,
     find: find::FindBar,
     matches: Vec<usize>,
     match_index: usize,
     quick_scroll: ScrollHandle,
     show_word_count: bool,
     word_count: Option<(mden_core::DocumentId, u64, usize)>,
+    word_count_task: Option<(mden_core::DocumentId, u64, Task<()>)>,
     _query_observer: Subscription,
     _activation_observer: Subscription,
 }
@@ -520,7 +552,7 @@ impl Workspace {
         if let Some(document) = &mut document
             && let Some(path) = document
                 .path()
-                .and_then(|path| dunce::canonicalize(path).ok())
+                .and_then(|path| paths::canonicalize(path).ok())
         {
             document.mark_saved(path);
         }
@@ -558,8 +590,11 @@ impl Workspace {
             })
             .await;
         });
-        let query_observer = cx.observe(&query, |workspace, _, cx| {
-            if workspace.picker.is_some() {
+        let query_observer = cx.observe(&query, |workspace, query, cx| {
+            // Moving the caret also notifies, but must keep the highlighted result.
+            if workspace.picker.is_some()
+                && *query.read(cx).document().rope() != workspace.matched_query.as_str()
+            {
                 workspace.update_matches(cx);
             }
         });
@@ -659,18 +694,21 @@ impl Workspace {
             folder: None,
             project_folder: None,
             project_tree: None,
-            scan_ticket: 0,
+            scan_stop: Arc::default(),
             scanning: false,
+            scan_resting: false,
             scan_again: false,
             index: Rc::default(),
             picker: None,
             query,
+            matched_query: String::new(),
             find,
             matches: Vec::new(),
             match_index: 0,
             quick_scroll: ScrollHandle::new(),
             show_word_count: false,
             word_count: None,
+            word_count_task: None,
             _query_observer: query_observer,
             _activation_observer: activation_observer,
         };
@@ -744,6 +782,7 @@ impl Workspace {
     }
 
     fn focus_panel_at(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker = None;
         self.sync_folder(cx);
         self.settings_open = false;
         self.settings_selection = None;
@@ -820,7 +859,10 @@ impl Workspace {
                 .editor
                 .update(cx, |editor, cx| editor.scroll_to_line(line, cx));
         } else if previous != mode
-            && (mode == Mode::Split || (mode == Mode::Reader && previous == Mode::Split))
+            && matches!(
+                (previous, mode),
+                (_, Mode::Split | Mode::Reader) | (Mode::Reader, Mode::Source)
+            )
         {
             let tab = &mut self.tabs[self.selected];
             let editor = tab.editor.clone();
@@ -836,7 +878,7 @@ impl Workspace {
             if let Some(anchor) = anchor {
                 tab.scroll_reader(anchor, cx);
             }
-            if mode == Mode::Split
+            if mode != Mode::Reader
                 && let Some(line) = line
             {
                 editor.update(cx, |editor, cx| editor.scroll_to_line(line, cx));
@@ -884,6 +926,7 @@ impl Workspace {
         if let Some(reload) = &mut self.tabs[index].reload {
             reload.unseen = false;
         }
+        self.find.origin = self.active().editor.read(cx).selected_range().start;
         self.reveal_selected_tab();
         self.focus_panel(window, cx);
         self.reset_outline_scroll(cx);
@@ -1124,20 +1167,16 @@ impl Workspace {
     }
 
     fn open_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        let mut failed = None;
+        let mut failed = Vec::new();
         for path in paths {
             if path.is_dir() {
                 self.open_folder_path(path.clone(), window, cx);
             } else if let Err(error) = self.open_file(path.clone(), window, cx) {
-                failed = Some((path, error));
+                failed.push(format!("{} · {error}", path.display()));
             }
         }
-        if let Some((path, error)) = failed {
-            self.show_error(
-                Message::OpenFailed,
-                format!("{} · {error}", path.display()),
-                cx,
-            );
+        if !failed.is_empty() {
+            self.show_error(Message::OpenFailed, failed.join("\n"), cx);
         }
     }
 
@@ -1148,6 +1187,15 @@ impl Workspace {
     /// The revision of the active document, which `mden --perf-typing` checks.
     pub fn active_revision(&self, cx: &App) -> u64 {
         self.active().editor.read(cx).document().revision()
+    }
+
+    /// Moves the caret to the start of a line, where `mden --perf-typing` types.
+    pub fn edit_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.active().editor.update(cx, |editor, cx| {
+            let rope = editor.document().rope();
+            let byte = rope.line_to_byte(line.min(rope.len_lines() - 1));
+            editor.activate_at(byte, window, cx);
+        });
     }
 
     /// The first block shown by the active Reader, which `mden --perf-scroll` checks.
@@ -1220,7 +1268,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> std::io::Result<()> {
-        let path = dunce::canonicalize(&path).unwrap_or(path);
+        let path = paths::canonicalize(&path).unwrap_or(path);
         if let Some(index) = self
             .tabs
             .iter()
@@ -1232,16 +1280,12 @@ impl Workspace {
         }
         let text = std::fs::read_to_string(&path)?;
         welcome::remember_path(&mut self.recent_files, path.clone());
-        let mode = match self.mode {
-            Mode::Split | Mode::LivePreview => self.mode,
-            _ => Mode::Reader,
-        };
-        self.add_tab(Document::new(&text, Some(path)), mode, window, cx);
+        self.add_tab(Document::new(&text, Some(path)), self.mode, window, cx);
         Ok(())
     }
 
     fn set_project_folder(&mut self, path: PathBuf) {
-        let path = dunce::canonicalize(&path).unwrap_or(path);
+        let path = paths::canonicalize(&path).unwrap_or(path);
         if self.project_folder.as_ref() != Some(&path) {
             self.project_tree = None;
             self.project_folder = Some(path);
@@ -1273,8 +1317,10 @@ impl Workspace {
         }
         self.folder = folder;
         self.update_folder_rows();
-        self.scan_ticket += 1;
+        self.scan_stop.store(true, Ordering::Relaxed);
+        self.scan_stop = Arc::default();
         self.scanning = false;
+        self.scan_resting = false;
         self.scan_again = false;
         self.configure_editor_completion(cx);
         if self.picker == Some(Picker::Files) {
@@ -1288,17 +1334,19 @@ impl Workspace {
         let Some(path) = self.folder.clone() else {
             return;
         };
-        if self.scanning {
+        if self.scanning || self.scan_resting {
             self.scan_again = true;
             return;
         }
-        let ticket = self.scan_ticket;
+        let stop = self.scan_stop.clone();
         self.scanning = true;
         cx.notify();
         cx.spawn(async move |weak, cx| {
+            let started = Instant::now();
+            let stopped = stop.clone();
             let scanned = cx
                 .background_spawn(async move {
-                    match FileIndex::scan(&path) {
+                    match FileIndex::scan(&path, &stopped) {
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                             Ok(FileIndex::default())
                         }
@@ -1307,22 +1355,34 @@ impl Workspace {
                 })
                 .await;
             let _ = weak.update(cx, |workspace, cx| {
-                if workspace.scan_ticket != ticket {
+                if stop.load(Ordering::Relaxed) {
                     return;
                 }
                 workspace.scanning = false;
+                workspace.scan_resting = true;
                 match scanned {
                     Ok(index) if workspace.index.paths != index.paths => {
+                        let highlighted = workspace.highlighted_file();
                         workspace.replace_file_index(Rc::new(index));
                         workspace.configure_editor_completion(cx);
                         if workspace.picker == Some(Picker::Files) {
                             workspace.update_matches(cx);
+                            workspace.highlight_file(highlighted);
                         }
                     }
                     Ok(_) => {}
                     Err(error) => workspace.show_error(Message::ReadFolderFailed, error, cx),
                 }
                 cx.notify();
+            });
+            cx.background_executor()
+                .timer(started.elapsed() * SCAN_REST)
+                .await;
+            let _ = weak.update(cx, |workspace, cx| {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                workspace.scan_resting = false;
                 if std::mem::take(&mut workspace.scan_again) {
                     workspace.refresh_folder(cx);
                 }
@@ -1357,6 +1417,9 @@ impl Workspace {
         } else {
             self.active()
         };
+        if tab.welcome {
+            return;
+        }
         let document = tab.editor.read(cx).document();
         if menu.is_some() && !save_as && !document.is_dirty() {
             return;
@@ -1403,7 +1466,7 @@ impl Workspace {
     }
 
     fn save_to(&mut self, id: EntityId, path: PathBuf, cx: &mut Context<Self>) {
-        let path = dunce::canonicalize(&path).unwrap_or(path);
+        let path = paths::canonicalize(&path).unwrap_or(path);
         let Some(index) = self.tabs.iter().position(|tab| tab.id() == id) else {
             return;
         };
@@ -1422,17 +1485,21 @@ impl Workspace {
         if !self.check_before_save(index, &path, true, cx) {
             return;
         }
-        self.write_tab(index, path, cx);
+        self.write_tab(index, path, false, cx);
     }
 
     fn queue_auto_save(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.queue_auto_save_after(index, AUTO_SAVE_DELAY, cx);
+    }
+
+    fn queue_auto_save_after(&mut self, index: usize, delay: Duration, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[index];
         let document = tab.editor.read(cx).document();
         tab.auto_save_task = (self.auto_save && document.is_dirty() && document.path().is_some())
             .then(|| {
                 let id = tab.id();
                 cx.spawn(async move |weak, cx| {
-                    cx.background_executor().timer(AUTO_SAVE_DELAY).await;
+                    cx.background_executor().timer(delay).await;
                     let _ = weak.update(cx, |workspace, cx| workspace.auto_save_tab(id, cx));
                 })
             });
@@ -1456,14 +1523,31 @@ impl Workspace {
         if editor.is_composing() {
             self.queue_auto_save(index, cx);
         } else if self.check_before_save(index, &path, false, cx) {
-            self.write_tab(index, path, cx);
+            self.write_tab(index, path, true, cx);
         }
     }
 
-    fn write_tab(&mut self, index: usize, path: PathBuf, cx: &mut Context<Self>) {
+    fn write_tab(&mut self, index: usize, path: PathBuf, auto: bool, cx: &mut Context<Self>) {
         let editor = self.tabs[index].editor.clone();
         let previous_path = editor.read(cx).document().path().map(Path::to_owned);
-        if let Err(error) = write_document(editor.read(cx).document(), &path) {
+        // An auto-save tries again later instead of holding the interface.
+        let attempts = if auto { 1 } else { write::ATTEMPTS };
+        if let Err(error) = write_document(editor.read(cx).document(), &path, attempts) {
+            if auto {
+                let tab = &mut self.tabs[index];
+                tab.save_failures += 1;
+                let failures = tab.save_failures;
+                let delay = if failures == 1 {
+                    AUTO_SAVE_DELAY
+                } else {
+                    AUTO_SAVE_RETRY
+                };
+                self.queue_auto_save_after(index, delay, cx);
+                // Another program may hold the file for a moment: report the second failure, once.
+                if failures != 2 {
+                    return;
+                }
+            }
             self.show_error(
                 Message::SaveFailed,
                 format!("{}: {error}", path.display()),
@@ -1471,10 +1555,13 @@ impl Workspace {
             );
             return;
         }
-        let path = dunce::canonicalize(&path).unwrap_or(path);
-        self.tabs[index].welcome = false;
-        self.tabs[index].disk = None;
-        self.tabs[index].auto_save_task = None;
+        let path = paths::canonicalize(&path).unwrap_or(path);
+        let tab = &mut self.tabs[index];
+        tab.welcome = false;
+        tab.disk = None;
+        tab.disk_syncs += 1;
+        tab.auto_save_task = None;
+        tab.save_failures = 0;
         editor.update(cx, |editor, cx| {
             editor.document_mut().mark_saved(path.clone());
             cx.notify();
@@ -1855,20 +1942,16 @@ fn window_button(
         .window_control_area(area)
 }
 
-fn write_document(document: &Document, path: &Path) -> std::io::Result<()> {
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    let directory = target
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    document.write_to(temporary.as_file_mut())?;
-    temporary.as_file().sync_all()?;
-    if let Ok(metadata) = std::fs::metadata(&target) {
-        temporary
-            .as_file()
-            .set_permissions(metadata.permissions())?;
-    }
-    temporary.persist(target)?;
-    Ok(())
+fn write_document(document: &Document, path: &Path, attempts: u32) -> std::io::Result<()> {
+    // Follow links, and use a form of the path that Windows accepts whatever its length.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        match (path.parent().map(std::fs::canonicalize), path.file_name()) {
+            (Some(Ok(directory)), Some(name)) => directory.join(name),
+            _ => path.to_owned(),
+        }
+    });
+    let mut file = write::create(&target)?;
+    document.write_to(file.as_file_mut())?;
+    file.as_file().sync_all()?;
+    write::persist(file, &target, attempts)
 }

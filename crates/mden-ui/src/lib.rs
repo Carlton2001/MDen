@@ -1,4 +1,4 @@
-//! Window and editor UI for Mden.
+//! Window and editor UI for MDen.
 
 mod assets;
 mod case;
@@ -9,6 +9,7 @@ mod i18n;
 mod icons;
 mod live;
 mod menu;
+mod paths;
 mod reader;
 mod scroll;
 mod scrollbar;
@@ -19,6 +20,7 @@ mod table;
 mod theme;
 mod words;
 mod workspace;
+mod write;
 
 pub use dimensions::{default_window_size, minimum_window_size};
 pub use icons::IconAssets;

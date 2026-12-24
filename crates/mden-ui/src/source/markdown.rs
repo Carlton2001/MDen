@@ -103,6 +103,59 @@ pub(super) fn continue_list(document: &Document, caret: usize) -> Option<(Range<
     Some((caret..caret, text))
 }
 
+/// Indents by one step the lines that `range` touches, or outdents them: the range to replace,
+/// its new text, and where `range` ends up.
+pub(super) fn indent_lines(
+    document: &Document,
+    range: Range<usize>,
+    outdent: bool,
+) -> (Range<usize>, String, Range<usize>) {
+    const INDENT: &str = "    ";
+    let rope = document.rope();
+    let (first, last) = touched_lines(document, &range);
+    let start = rope.line_to_byte(first);
+    let mut text = String::new();
+    let mut selection = range.clone();
+    for row in first..=last {
+        let line = rope.line(row).to_string();
+        let content = line.trim_end_matches(['\r', '\n']);
+        let line_start = rope.line_to_byte(row);
+        let removed = if !outdent {
+            0
+        } else if content.starts_with('\t') {
+            1
+        } else {
+            let spaces = content.len() - content.trim_start_matches(' ').len();
+            spaces.min(INDENT.len())
+        };
+        let added = if outdent || content.is_empty() {
+            ""
+        } else {
+            INDENT
+        };
+        text.push_str(added);
+        text.push_str(&line[removed..]);
+        for (moved, byte) in [
+            (&mut selection.start, range.start),
+            (&mut selection.end, range.end),
+        ] {
+            if byte > line_start {
+                *moved = *moved + added.len() - removed.min(byte - line_start);
+            }
+        }
+    }
+    (start..rope.line_to_byte(last + 1), text, selection)
+}
+
+/// The first and last lines that `range` touches, leaving out a line it only reaches the start of.
+fn touched_lines(document: &Document, range: &Range<usize>) -> (usize, usize) {
+    let rope = document.rope();
+    let first = rope.byte_to_line(range.start);
+    let last = rope.byte_to_line(range.end);
+    let reached = last > first && rope.line_to_byte(last) == range.end;
+    (first, last - usize::from(reached))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Markdown {
     Heading(u8),
@@ -243,33 +296,38 @@ struct Edit {
 impl Markdown {
     fn edit(self, document: &Document, range: Range<usize>) -> Edit {
         match self {
-            Self::Heading(level) => Self::prefix_lines(document, range, |_, line, output| {
-                let unindented = line.trim_start_matches(' ');
-                let hashes = unindented.bytes().take_while(|&byte| byte == b'#').count();
-                let content = if line.len() - unindented.len() <= 3
-                    && (1..=6).contains(&hashes)
-                    && (hashes == unindented.len() || unindented[hashes..].starts_with([' ', '\t']))
-                {
-                    unindented[hashes..].trim_start_matches([' ', '\t'])
-                } else {
-                    line
-                };
-                output.extend(std::iter::repeat_n('#', level.into()));
-                output.push(' ');
-                output.push_str(content);
-            }),
-            Self::Quote => Self::prefix_lines(document, range, |_, line, output| {
+            Self::Heading(level) => {
+                Self::prefix_lines(document, range, false, |_, line, output| {
+                    let unindented = line.trim_start_matches(' ');
+                    let hashes = unindented.bytes().take_while(|&byte| byte == b'#').count();
+                    let content = if line.len() - unindented.len() <= 3
+                        && (1..=6).contains(&hashes)
+                        && (hashes == unindented.len()
+                            || unindented[hashes..].starts_with([' ', '\t']))
+                    {
+                        unindented[hashes..].trim_start_matches([' ', '\t'])
+                    } else {
+                        line
+                    };
+                    output.extend(std::iter::repeat_n('#', level.into()));
+                    output.push(' ');
+                    output.push_str(content);
+                })
+            }
+            Self::Quote => Self::prefix_lines(document, range, true, |_, line, output| {
                 output.push_str("> ");
                 output.push_str(line);
             }),
-            Self::Bullets => Self::prefix_lines(document, range, |_, line, output| {
+            Self::Bullets => Self::prefix_lines(document, range, false, |_, line, output| {
                 output.push_str("- ");
                 output.push_str(line);
             }),
-            Self::NumberedList => Self::prefix_lines(document, range, |index, line, output| {
-                output.push_str(&format!("{}. {line}", index + 1));
-            }),
-            Self::Tasks => Self::prefix_lines(document, range, |_, line, output| {
+            Self::NumberedList => {
+                Self::prefix_lines(document, range, false, |index, line, output| {
+                    output.push_str(&format!("{}. {line}", index + 1));
+                })
+            }
+            Self::Tasks => Self::prefix_lines(document, range, false, |_, line, output| {
                 output.push_str("- [ ] ");
                 output.push_str(line);
             }),
@@ -379,26 +437,31 @@ impl Markdown {
         Self::block(document, range, TABLE_TEMPLATE, Some(first_header))
     }
 
+    /// Rewrites the lines that `range` touches. Among several lines, blank ones are left as they
+    /// are unless `blank` is set. `write_line` receives the number of lines rewritten before.
     fn prefix_lines(
         document: &Document,
         range: Range<usize>,
+        blank: bool,
         mut write_line: impl FnMut(usize, &str, &mut String),
     ) -> Edit {
         let rope = document.rope();
-        let first = rope.byte_to_line(range.start);
-        let mut last = rope.byte_to_line(range.end);
-        if last > first && rope.line_to_byte(last) == range.end {
-            last -= 1;
-        }
+        let (first, last) = touched_lines(document, &range);
         let mut text = String::new();
         let mut end = rope.line_to_byte(first);
-        for (index, row) in (first..=last).enumerate() {
-            if index > 0 {
+        let mut index = 0;
+        for row in first..=last {
+            if row > first {
                 text.push('\n');
             }
             let line = rope.line(row).to_string();
             let content = line.trim_end_matches(['\r', '\n']);
-            write_line(index, content, &mut text);
+            if !blank && first < last && content.trim().is_empty() {
+                text.push_str(content);
+            } else {
+                write_line(index, content, &mut text);
+                index += 1;
+            }
             end = rope.line_to_byte(row) + content.len();
         }
         Edit {
@@ -477,6 +540,18 @@ impl Inline {
             } else {
                 ""
             };
+        if !empty && matches!(self, Self::Bold | Self::Italic | Self::Strikethrough) {
+            return Edit {
+                range,
+                text: format!(
+                    "{}{}{}",
+                    &selected[..leading],
+                    wrap_paragraphs(content, prefix, suffix),
+                    &selected[trailing..]
+                ),
+                selection: None,
+            };
+        }
         let start = leading + prefix.len() + padding.len();
         let end = start + content.len();
         let selection = if empty {
@@ -496,6 +571,36 @@ impl Inline {
             selection,
         }
     }
+}
+
+/// Wraps each paragraph of `text`, since Markdown emphasis cannot cross a blank line.
+fn wrap_paragraphs(text: &str, prefix: &str, suffix: &str) -> String {
+    let mut wrapped = String::with_capacity(text.len());
+    let mut paragraph = 0..0;
+    let mut wrap = |paragraph: Range<usize>, separator: &str| {
+        let paragraph = &text[paragraph];
+        let content = paragraph.trim();
+        if !content.is_empty() {
+            let start = paragraph.len() - paragraph.trim_start().len();
+            wrapped.push_str(&paragraph[..start]);
+            wrapped.push_str(prefix);
+            wrapped.push_str(content);
+            wrapped.push_str(suffix);
+            wrapped.push_str(&paragraph[start + content.len()..]);
+        }
+        wrapped.push_str(separator);
+    };
+    for line in text.split_inclusive('\n') {
+        let end = paragraph.end + line.len();
+        if line.trim().is_empty() {
+            wrap(paragraph, line);
+            paragraph = end..end;
+        } else {
+            paragraph.end = end;
+        }
+    }
+    wrap(paragraph, "");
+    wrapped
 }
 
 fn longest_backtick_run(text: &str) -> usize {
@@ -680,6 +785,44 @@ mod tests {
         let link = Inline::Link.edit(&document, 3.."## Été".len());
         assert_eq!(link.text, "[Été](url)");
         assert_eq!(link.selection.map(|range| &link.text[range]), Some("url"));
+    }
+
+    #[test]
+    fn formats_each_paragraph_and_leaves_blank_lines_out_of_lists() {
+        let source = " Un\r\ndeux \r\n\r\n  trois\r\n";
+        let document = Document::new(source, None);
+        let all = 0..source.len();
+        let bold = Markdown::Inline(Inline::Bold).edit(&document, all.clone());
+        assert_eq!(bold.text, " **Un\r\ndeux** \r\n\r\n  **trois**\r\n");
+        let list = Markdown::NumberedList.edit(&document, all.clone());
+        assert_eq!(list.text, "1.  Un\n2. deux \n\n3.   trois");
+        let quote = Markdown::Quote.edit(&document, all);
+        assert_eq!(quote.text, ">  Un\n> deux \n> \n>   trois");
+        // On its own, a blank line starts a list.
+        assert_eq!(
+            Markdown::Bullets.edit(&Document::new("", None), 0..0).text,
+            "- "
+        );
+    }
+
+    #[test]
+    fn indents_and_outdents_the_selected_lines() {
+        let source = "- é\r\n\n\tb\r\n  c\r\nd";
+        let document = Document::new(source, None);
+        // From the middle of the first line to the start of the last one, left out.
+        let range = 2..source.len() - 1;
+        let (edited, text, selection) = indent_lines(&document, range.clone(), false);
+        assert_eq!(edited, 0..source.len() - 1);
+        assert_eq!(text, "    - é\r\n\n    \tb\r\n      c\r\n");
+        assert_eq!(selection, 6..text.len());
+
+        let (_, text, selection) = indent_lines(&document, range, true);
+        assert_eq!(text, "- é\r\n\nb\r\nc\r\n");
+        assert_eq!(selection, 2..text.len());
+        // A caret inside the removed indentation stays on its line.
+        let c = source.find("  c").unwrap();
+        let (_, _, selection) = indent_lines(&document, 0..c + 1, true);
+        assert_eq!(selection, 0..c - 1);
     }
 
     #[test]

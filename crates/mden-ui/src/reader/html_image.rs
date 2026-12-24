@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use gpui::{
-    App, DefiniteLength, IntoElement, RenderOnce, Resource, Window, div, img, prelude::*, px,
-    relative,
+    App, DefiniteLength, Entity, IntoElement, RenderOnce, Resource, Window, div, img, prelude::*,
+    px, relative,
 };
 use mden_core::{
     BlockNode,
@@ -10,10 +10,12 @@ use mden_core::{
 };
 use pulldown_cmark::Alignment;
 
-use super::image_resource;
+use super::{
+    image_resource,
+    images::{Images, State},
+};
 use crate::{icons::attach_tooltip, theme::Palette};
 
-#[derive(IntoElement)]
 pub(super) struct ReaderImage {
     choices: Vec<Resource>,
     alt: String,
@@ -60,56 +62,69 @@ impl ReaderImage {
         location: Option<Resource>,
         alt: String,
         title: String,
+        alignment: Alignment,
         theme: Palette,
     ) -> Self {
         Self {
             choices: location.into_iter().collect(),
             alt,
-            alignment: Alignment::None,
+            alignment,
             width: None,
             title: (!title.is_empty()).then_some(title),
             id,
             theme,
         }
     }
+
+    pub(super) fn shown(self, images: Entity<Images>) -> ShownImage {
+        ShownImage {
+            image: self,
+            images,
+        }
+    }
 }
 
-impl RenderOnce for ReaderImage {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+/// An image drawn from the images loaded for its document.
+#[derive(IntoElement)]
+pub(super) struct ShownImage {
+    image: ReaderImage,
+    images: Entity<Images>,
+}
+
+impl RenderOnce for ShownImage {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { image, images } = self;
         let row = div()
             .w_full()
             .flex()
             .py_2()
-            .when(self.alignment == Alignment::Center, |row| {
+            .when(image.alignment == Alignment::Center, |row| {
                 row.justify_center()
             })
-            .when(self.alignment == Alignment::Right, |row| row.justify_end());
-        for resource in &self.choices {
-            match window.use_asset::<gpui::ImgResourceLoader>(resource, cx) {
-                Some(Ok(image)) => {
-                    let dimensions = image.size(0);
+            .when(image.alignment == Alignment::Right, |row| row.justify_end());
+        for resource in &image.choices {
+            match images.update(cx, |images, cx| images.load(resource, cx)) {
+                State::Ready(picture) => {
                     let frame = div()
-                        .id(("image", self.id))
+                        .id(("image", image.id))
                         .relative()
-                        .w(self
-                            .width
-                            .unwrap_or_else(|| px(dimensions.width.0 as f32).into()))
+                        .w(image.width.unwrap_or_else(|| picture.size.width.into()))
                         .max_w_full()
                         .flex_shrink_0()
-                        .aspect_ratio(dimensions.width.0 as f32 / dimensions.height.0 as f32)
-                        .child(img(image).absolute().inset_0().size_full());
-                    return row.child(frame.when_some(self.title, |frame, title| {
-                        attach_tooltip(frame, gpui::SharedString::from(title), self.theme)
+                        .aspect_ratio(picture.size.width / picture.size.height)
+                        .child(img(picture.image).absolute().inset_0().size_full());
+                    return row.child(frame.when_some(image.title, |frame, title| {
+                        attach_tooltip(frame, gpui::SharedString::from(title), image.theme)
                     }));
                 }
-                Some(Err(_)) => continue,
-                None => return row,
+                State::Failed => continue,
+                State::Loading => return row,
             }
         }
         row.child(
             div()
-                .text_color(gpui::rgb(self.theme.muted))
-                .child(self.alt),
+                .text_color(gpui::rgb(image.theme.muted))
+                .child(image.alt),
         )
     }
 }

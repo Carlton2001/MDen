@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, Bounds, HighlightStyle, Hsla, Pixels, TextLayout, canvas, prelude::*, size,
 };
 
+use super::selection::{Replacements, with_backgrounds};
 use crate::{source::SearchMarks, theme::Palette};
 
 /// A rendered text range and the source range it shows.
@@ -20,15 +21,26 @@ pub(super) struct Found {
 }
 
 /// Maps the matches to `text`. A match that no piece of text shows, such as one in a link
-/// destination, highlights the text of the element around it, such as the link label.
-pub(super) fn find(text: &str, spans: &[Span], containers: &[Span], marks: &SearchMarks) -> Found {
+/// destination, highlights the text of the element around it, such as the link label. The pieces
+/// starting at one of the `replacements` do not show their source, whatever its length.
+pub(super) fn find(
+    text: &str,
+    spans: &[Span],
+    containers: &[Span],
+    replacements: Replacements,
+    marks: &SearchMarks,
+) -> Found {
     let mut ranges: Vec<(Range<usize>, bool)> = Vec::new();
     let mut shown: Vec<Range<usize>> = Vec::new();
     for (rendered, source) in spans {
+        let verbatim = rendered.len() == source.len()
+            && replacements
+                .binary_search_by_key(&rendered.start, |(range, _)| range.start)
+                .is_err();
         for found in marks.within(source.clone()) {
             let start = found.start.max(source.start);
             let end = found.end.min(source.end);
-            let range = if rendered.len() == source.len() {
+            let range = if verbatim {
                 rendered.start + (start - source.start)..rendered.start + (end - source.start)
             } else {
                 rendered.clone()
@@ -46,7 +58,13 @@ pub(super) fn find(text: &str, spans: &[Span], containers: &[Span], marks: &Sear
     }
     for (rendered, source) in containers {
         for found in marks.within(source.clone()) {
-            if !shown.contains(found) && !rendered.is_empty() && rendered.end <= text.len() {
+            // Spans follow the source, and so do the matches found in them.
+            if shown
+                .binary_search_by_key(&found.start, |shown| shown.start)
+                .is_err()
+                && !rendered.is_empty()
+                && rendered.end <= text.len()
+            {
                 ranges.push((rendered.clone(), marks.is_current(found)));
             }
         }
@@ -66,22 +84,22 @@ impl Found {
     /// Adds the match backgrounds to sorted, disjoint highlights.
     pub fn highlight(
         &self,
-        mut highlights: Vec<(Range<usize>, HighlightStyle)>,
+        highlights: Vec<(Range<usize>, HighlightStyle)>,
         theme: Palette,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
-        for (range, current) in &self.ranges {
-            let color = if *current {
-                theme.search_current
-            } else {
-                theme.search
-            };
-            highlights = super::selection::with_background(
-                highlights,
-                range.clone(),
-                Hsla::from(gpui::rgb(color)),
-            );
-        }
-        highlights
+        let backgrounds: Vec<_> = self
+            .ranges
+            .iter()
+            .map(|(range, current)| {
+                let color = if *current {
+                    theme.search_current
+                } else {
+                    theme.search
+                };
+                (range.clone(), Hsla::from(gpui::rgb(color)))
+            })
+            .collect();
+        with_backgrounds(highlights, &backgrounds)
     }
 
     pub fn current(&self) -> Option<Range<usize>> {
@@ -136,6 +154,7 @@ mod tests {
             text,
             &spans,
             &containers,
+            &[],
             &marks(&[0..4, 16..20], Some(16..20)),
         );
         assert_eq!(
@@ -153,8 +172,23 @@ mod tests {
             "a & b",
             &[(0..2, 0..2), (2..3, 2..7), (3..5, 7..9)],
             &[],
+            &[],
             &marks(std::slice::from_ref(&(3..6)), None),
         );
         assert_eq!(found.ranges, [(2..3, false)]);
+    }
+
+    #[test]
+    fn a_formula_as_long_as_its_spaces_is_highlighted_as_a_whole() {
+        // The spaces reserved for `$\\infty$` take 8 bytes, as does its source.
+        let text = "\u{a0}".repeat(4);
+        let found = find(
+            &text,
+            &[(0..8, 0..8)],
+            &[],
+            &[(0..8, r"$\infty$".into())],
+            &marks(std::slice::from_ref(&(2..5)), None),
+        );
+        assert_eq!(found.ranges, [(0..8, false)]);
     }
 }
