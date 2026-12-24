@@ -107,7 +107,10 @@ struct Preview {
     source: Option<Arc<PdfSource>>,
     style: PdfStyle,
     menu: Option<FontMenu>,
-    compiling: Option<Task<()>>,
+    preparing: Option<Task<()>>,
+    /// Whether a layout is being compiled, and whether the style changed since it started.
+    compiling: bool,
+    outdated: bool,
     pdf: Option<Arc<Pdf>>,
     error: Option<io::Error>,
     index: usize,
@@ -130,7 +133,16 @@ impl Preview {
         editor: Entity<SourceEditor>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.on_release(|view, cx| view.clear_layout(cx)).detach();
+        cx.on_release(|view, cx| {
+            view.clear_layout(cx);
+            // Otherwise the compilation frees the memory when it ends.
+            if !view.compiling {
+                cx.background_executor()
+                    .spawn(async { mden_export::release_memory() })
+                    .detach();
+            }
+        })
+        .detach();
         let document = editor.read(cx).document();
         let mut view = Self {
             snapshot: (document.id(), document.revision()),
@@ -146,7 +158,9 @@ impl Preview {
             source: None,
             style,
             menu: None,
-            compiling: None,
+            preparing: None,
+            compiling: false,
+            outdated: false,
             pdf: None,
             error: None,
             index: 0,
@@ -169,7 +183,7 @@ impl Preview {
         let task = cx
             .background_executor()
             .spawn(async move { PdfSource::new(&Document::new(&text.to_string(), path)) });
-        self.compiling = Some(cx.spawn(async move |weak, cx| {
+        self.preparing = Some(cx.spawn(async move |weak, cx| {
             let source = task.await;
             let _ = weak.update(cx, |view, cx| {
                 view.source = Some(Arc::new(source));
@@ -245,24 +259,41 @@ impl Preview {
         // Drop the previous renderer and PDF so a pending export can never
         // use the layout for the old controls.
         self.clear_layout(cx);
+        // A compilation cannot be interrupted: run one at a time, and skip the styles in between.
+        self.outdated = self.compiling;
+        if self.compiling {
+            return;
+        }
+        self.compiling = true;
         let style = self.style.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { source.compile(style) });
-        self.compiling = Some(cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |view, cx| match result {
-                Ok(pdf) => {
-                    let index = view.index.min(pdf.page_count().saturating_sub(1));
-                    view.pdf = Some(Arc::new(pdf));
-                    view.load(index, cx);
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |weak, cx| {
+            let result = executor.spawn(async move { source.compile(style) }).await;
+            let updated = weak.update(cx, |view, cx| {
+                view.compiling = false;
+                if view.outdated {
+                    view.recompile(cx);
+                    return;
                 }
-                Err(error) => {
-                    view.error = Some(error);
-                    cx.emit(PromptResponse(0));
+                match result {
+                    Ok(pdf) => {
+                        let index = view.index.min(pdf.page_count().saturating_sub(1));
+                        view.pdf = Some(Arc::new(pdf));
+                        view.load(index, cx);
+                    }
+                    Err(error) => {
+                        view.error = Some(error);
+                        cx.emit(PromptResponse(0));
+                    }
                 }
             });
-        }));
+            if updated.is_err() {
+                executor
+                    .spawn(async { mden_export::release_memory() })
+                    .await;
+            }
+        })
+        .detach();
     }
 
     fn clear_layout(&mut self, cx: &mut App) {
@@ -985,6 +1016,71 @@ mod tests {
 
     use super::*;
     use crate::{IconAssets, Themes};
+
+    #[test]
+    #[ignore = "requires a native display server"]
+    fn pdf_preview_compiles_one_layout_at_a_time() -> Result<(), Box<dyn std::error::Error>> {
+        let themes = Themes::load()?;
+        let outcome = Rc::new(RefCell::new(Err("the test did not finish".to_string())));
+        let finished = outcome.clone();
+        gpui_platform::application()
+            .with_assets(IconAssets)
+            .run(move |cx| {
+                let Ok(handle) = cx.open_window(WindowOptions::default(), move |window, cx| {
+                    let draft = Document::new(&"Some text to lay out.\n\n".repeat(200), None);
+                    cx.new(move |cx| Workspace::new(Some(draft), None, themes, None, window, cx))
+                }) else {
+                    cx.quit();
+                    return;
+                };
+                let _ = handle.update(cx, move |workspace, window, cx| {
+                    let editor = workspace.active().editor.clone();
+                    let theme = workspace.palette();
+                    let view = cx.new(|cx| Preview::new(theme, PdfStyle::default(), editor, cx));
+                    window
+                        .spawn(cx, async move |cx| {
+                            let mut result = Err("the last style was not compiled".to_string());
+                            let mut overlapped = false;
+                            let mut resized = false;
+                            for _ in 0..400 {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(25))
+                                    .await;
+                                let done = cx.update(|window, cx| {
+                                    view.update(cx, |view, cx| {
+                                        if view.source.is_none() {
+                                            return false;
+                                        }
+                                        if !resized {
+                                            resized = true;
+                                            for _ in 0..3 {
+                                                view.activate(Message::PdfLarger, window, cx);
+                                            }
+                                            overlapped = view.compiling && view.outdated;
+                                        }
+                                        view.image.is_some() && !view.compiling
+                                    })
+                                });
+                                if done.unwrap_or(true) {
+                                    result = Ok(());
+                                    break;
+                                }
+                            }
+                            let _ = cx.update(|_, cx| {
+                                let view = view.read(cx);
+                                *finished.borrow_mut() = result.and_then(|()| {
+                                    (overlapped && !view.outdated && view.style.size == 14)
+                                        .then_some(())
+                                        .ok_or_else(|| "the styles were compiled together".into())
+                                });
+                                cx.quit();
+                            });
+                        })
+                        .detach();
+                });
+            });
+        outcome.replace(Ok(())).map_err(Into::into)
+    }
 
     #[test]
     #[ignore = "requires a native display server"]

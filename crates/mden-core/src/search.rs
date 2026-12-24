@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use regex::{Regex, RegexBuilder};
 
-use crate::{BlockId, Document};
+use crate::LineEnding;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SearchQuery {
@@ -12,22 +12,19 @@ pub struct SearchQuery {
     pub is_regex: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SearchMatch {
-    pub byte_range: Range<usize>,
-    /// Matches in blank lines and reference definitions may have no rendered block.
-    pub block_id: Option<BlockId>,
-}
-
 /// A compiled query, which finds matches in a source text and expands replacements.
 #[derive(Clone, Debug)]
 pub struct Search {
     regex: Regex,
-    whole_word: bool,
     is_regex: bool,
 }
 
 impl SearchQuery {
+    /// The regular expression matching exactly `text`.
+    pub fn escape(text: &str) -> String {
+        regex::escape(text)
+    }
+
     /// Compiles the query, or returns `None` for an empty pattern.
     pub fn compile(&self) -> Result<Option<Search>, regex::Error> {
         if self.pattern.is_empty() {
@@ -38,6 +35,13 @@ impl SearchQuery {
         } else {
             regex::escape(&self.pattern)
         };
+        // Each end of a match needs a boundary only when it is a word character. The regular
+        // expression tests them, to try its other alternatives when one ends inside a word.
+        let pattern = if self.whole_word {
+            format!(r"(?:\b|\b{{start-half}})(?:{pattern})(?:\b|\b{{end-half}})")
+        } else {
+            pattern
+        };
         let regex = RegexBuilder::new(&pattern)
             .case_insensitive(!self.case_sensitive)
             .multi_line(true)
@@ -45,67 +49,19 @@ impl SearchQuery {
             .build()?;
         Ok(Some(Search {
             regex,
-            whole_word: self.whole_word,
             is_regex: self.is_regex,
         }))
     }
-
-    pub fn find_all(&self, document: &Document) -> Result<Vec<SearchMatch>, regex::Error> {
-        let Some(search) = self.compile()? else {
-            return Ok(Vec::new());
-        };
-        let source = document.rope().to_string();
-        Ok(search
-            .find_all(&source)
-            .into_iter()
-            .map(|byte_range| SearchMatch {
-                block_id: document
-                    .ast()
-                    .block_at_byte(byte_range.start)
-                    .map(|block| block.id),
-                byte_range,
-            })
-            .collect())
-    }
-}
-
-fn is_word(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
 }
 
 impl Search {
     /// The non-empty matches in `text`, in order and without overlap.
     pub fn find_all(&self, text: &str) -> Vec<Range<usize>> {
-        let mut matches = Vec::new();
-        let mut position = 0;
-        while position <= text.len() {
-            let Some(found) = self.regex.find_at(text, position) else {
-                break;
-            };
-            let range = found.range();
-            if range.is_empty() || !self.is_whole_word(text, &range) {
-                // Try again one character later, which may find a shorter or later match.
-                position =
-                    range.start + text[range.start..].chars().next().map_or(1, char::len_utf8);
-                continue;
-            }
-            position = range.end;
-            matches.push(range);
-        }
-        matches
-    }
-
-    /// Whether a match starting or ending with a word character stands apart from the words
-    /// around it. A match edge that is not a word character needs no boundary.
-    fn is_whole_word(&self, text: &str, range: &Range<usize>) -> bool {
-        if !self.whole_word {
-            return true;
-        }
-        let found = &text[range.clone()];
-        let starts_word = found.chars().next().is_some_and(is_word);
-        let ends_word = found.chars().next_back().is_some_and(is_word);
-        !(starts_word && text[..range.start].chars().next_back().is_some_and(is_word)
-            || ends_word && text[range.end..].chars().next().is_some_and(is_word))
+        self.regex
+            .find_iter(text)
+            .map(|found| found.range())
+            .filter(|range| !range.is_empty())
+            .collect()
     }
 
     /// The text replacing the match at `range`. Regular expressions expand `$1`, `${name}` and
@@ -128,15 +84,22 @@ impl Search {
     }
 
     /// Replaces every match in `text` as one edit: the range from the first match to the end of
-    /// the last, and its new text. Returns `None` without a match.
-    pub fn replace_all(&self, text: &str, replacement: &str) -> Option<(Range<usize>, String)> {
+    /// the last, and its new text. Only the replacements take `line_ending`; the text between
+    /// them keeps its own. Returns `None` without a match.
+    pub fn replace_all(
+        &self,
+        text: &str,
+        replacement: &str,
+        line_ending: LineEnding,
+    ) -> Option<(Range<usize>, String)> {
         let matches = self.find_all(text);
         let span = matches.first()?.start..matches.last()?.end;
         let mut replaced = String::with_capacity(span.len());
         let mut copied = span.start;
         for range in matches {
             replaced.push_str(&text[copied..range.start]);
-            replaced.push_str(&self.replacement(text, range.clone(), replacement));
+            let replacement = self.replacement(text, range.clone(), replacement);
+            replaced.push_str(&line_ending.normalize(&replacement));
             copied = range.end;
         }
         Some((span, replaced))
@@ -197,6 +160,12 @@ mod tests {
         );
         assert_eq!(found(text, &search("a.d", |_| {})), Vec::<&str>::new());
         assert!(SearchQuery::default().compile().expect("empty").is_none());
+        let invalid = SearchQuery {
+            pattern: "[".into(),
+            is_regex: true,
+            ..SearchQuery::default()
+        };
+        assert!(invalid.compile().is_err());
     }
 
     #[test]
@@ -209,6 +178,16 @@ mod tests {
         assert_eq!(found(text, &whole("x!")), ["x!"]);
         // A rejected match leaves room for a later one that overlaps it.
         assert_eq!(found("aab ab", &whole("ab")), ["ab"]);
+        // An alternative that ends inside a word leaves room for the next one.
+        let regex = |pattern| {
+            search(pattern, |query| {
+                query.whole_word = true;
+                query.is_regex = true;
+            })
+        };
+        assert_eq!(found("foobar foo", &regex("foo|foobar")), ["foobar", "foo"]);
+        assert_eq!(found("a-x -x-y", &regex("-x|z")), ["-x", "-x"]);
+        assert_eq!(regex("(f)oo").replacement("foo", 0..3, "$1"), "f");
     }
 
     #[test]
@@ -240,9 +219,20 @@ mod tests {
         let text = "a1 b2 c3";
         let digits = search(r"(\w)(\d)", |query| query.is_regex = true);
         assert_eq!(
-            digits.replace_all(text, "$2$1"),
+            digits.replace_all(text, "$2$1", LineEnding::Lf),
             Some((0..8, "1a 2b 3c".to_owned()))
         );
-        assert_eq!(search("z", |_| {}).replace_all(text, "y"), None);
+        assert_eq!(
+            search("z", |_| {}).replace_all(text, "y", LineEnding::Lf),
+            None
+        );
+    }
+
+    #[test]
+    fn replace_all_keeps_the_line_endings_between_the_matches() {
+        assert_eq!(
+            search("a", |_| {}).replace_all("a\r\nb\na\r\nc\r\na", "z\n", LineEnding::CrLf),
+            Some((0..12, "z\r\n\r\nb\nz\r\n\r\nc\r\nz\r\n".to_owned()))
+        );
     }
 }

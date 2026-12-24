@@ -11,7 +11,7 @@ math = ["mden-math/typeset"]
 pdf-export = [
     "math",
     "dep:typst",
-    "image/gif", "image/jpeg", "image/png",
+    "image/bmp", "image/gif", "image/ico", "image/jpeg", "image/png", "image/webp",
     "dep:fontdb", "dep:ttf-parser", "dep:typst-pdf", "dep:typst-render",
 ]
 

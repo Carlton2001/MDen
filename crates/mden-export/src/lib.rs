@@ -1,4 +1,4 @@
-//! Document exporters for Mden.
+//! Document exporters for MDen.
 
 use std::{
     fs, io,
@@ -13,7 +13,7 @@ mod html;
 mod pdf;
 pub mod presentation;
 #[cfg(feature = "pdf-export")]
-pub use pdf::{Pdf, PdfBreak, PdfSource, PdfStyle};
+pub use pdf::{Pdf, PdfBreak, PdfSource, PdfStyle, release_memory};
 
 #[derive(Clone, Copy)]
 pub enum Format {
@@ -63,7 +63,13 @@ fn write_output(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    // `NamedTempFile::new_in` would leave the export private on Linux.
+    let mut file =
+        tempfile::Builder::new().make_in(directory, |path| fs::File::create_new(path))?;
+    #[cfg(unix)]
+    if let Ok(metadata) = fs::metadata(destination) {
+        file.as_file().set_permissions(metadata.permissions())?;
+    }
     file.write_all(&contents)?;
     file.persist(destination).map_err(|error| error.error)?;
     Ok(())
@@ -105,24 +111,40 @@ struct Image {
     mime: &'static str,
 }
 
-fn image(document: &Document, destination: &str) -> Option<Image> {
-    let path = PathBuf::from(
-        percent_encoding::percent_decode_str(destination)
-            .decode_utf8()
-            .ok()?
-            .as_ref(),
-    );
-    if destination.starts_with("//")
-        || destination.starts_with("\\\\")
-        || (!path.is_absolute() && destination.contains(':'))
-    {
+/// The local file that an image destination names in the document at `document`.
+///
+/// Refuses network paths: reading one sends the credentials of the user to its server on Windows.
+pub fn image_path(document: Option<&Path>, destination: &str) -> Option<PathBuf> {
+    let decoded = percent_encoding::percent_decode_str(destination)
+        .decode_utf8()
+        .ok()?;
+    let is_separator = |character| matches!(character, '/' | '\\');
+    let mut characters = decoded.chars();
+    if characters.next().is_some_and(is_separator) && characters.next().is_some_and(is_separator) {
         return None;
     }
-    let path = if path.is_absolute() {
-        path
-    } else {
-        document.path()?.parent()?.join(path)
-    };
+    let path = Path::new(decoded.as_ref());
+    if path.is_absolute() {
+        return Some(path.to_owned());
+    }
+    let scheme = destination.split(is_separator).next()?.split_once(':');
+    if scheme.is_some_and(|(scheme, _)| {
+        scheme.starts_with(|character: char| character.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "+-.".contains(character))
+    }) {
+        return None;
+    }
+    Some(document?.parent()?.join(path))
+}
+
+fn image(document: Option<&Path>, destination: &str) -> Option<Image> {
+    let path = image_path(document, destination)?;
+    // Reading a device or a pipe may never end.
+    if !fs::metadata(&path).ok()?.is_file() {
+        return None;
+    }
     let contents = fs::read(path).ok()?;
     let mime = match image::guess_format(&contents) {
         Ok(image::ImageFormat::Png) => "image/png",

@@ -1,6 +1,6 @@
 use mden_core::{
-    BlockKind, Document, DocumentAst, EditError, FrontmatterKind, SearchQuery,
-    html::{InlineHtml, InlineStyle, tagfilter},
+    BlockKind, Document, DocumentAst, EditError, FrontmatterKind,
+    html::{HtmlImage, ImageWidth, InlineHtml, InlineStyle, tagfilter},
 };
 use pulldown_cmark::{Alignment, BlockQuoteKind, Event, Tag};
 
@@ -111,6 +111,16 @@ fn shifts_duplicate_blocks_without_merging_their_identity() -> Result<(), EditEr
 }
 
 #[test]
+fn a_fence_that_loses_its_indentation_is_parsed_again() -> Result<(), EditError> {
+    let mut document = Document::new("Text\n\n    ~~~", None);
+    document.apply_edit(6..10, "a\n\n\n")?;
+    let fresh = DocumentAst::parse("Text\n\na\n\n\n~~~");
+    let events = |ast: &DocumentAst| format!("{:?}", ast.blocks.last().unwrap().events());
+    assert_eq!(events(document.ast()), events(&fresh));
+    Ok(())
+}
+
+#[test]
 fn referenced_destination_changes_without_changing_the_source_block() -> Result<(), EditError> {
     let prefix = "[Jump][ref]\n\nMore text\n\n[ref]: ";
     let source = format!("{prefix}/old\n");
@@ -121,7 +131,6 @@ fn referenced_destination_changes_without_changing_the_source_block() -> Result<
     let new = &document.ast().blocks[0];
     assert_eq!(old.id, new.id);
     assert_eq!(old.content_hash, new.content_hash);
-    assert!(!old.same_rendered_content(new));
     assert!(new.events().iter().any(|span| matches!(&span.event, Event::Start(Tag::Link { dest_url, .. }) if dest_url.as_ref() == "/new")));
     Ok(())
 }
@@ -175,6 +184,66 @@ fn extended_autolinks_handle_protocols_and_reject_invalid_domains() {
     );
 }
 
+fn links(source: &str) -> Vec<(String, String)> {
+    let ast = DocumentAst::parse(source);
+    let events = ast.blocks.iter().flat_map(|block| block.events());
+    events
+        .filter_map(|span| match span.event {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                Some((source[span.byte_range].to_owned(), dest_url.to_string()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn extended_autolinks_start_next_to_marks() {
+    for source in [
+        "|a|\n|-|\n|https://a.org|\n",
+        ">https://a.org\n",
+        "<b>https://a.org</b>",
+        "`x`https://a.org",
+    ] {
+        assert_eq!(
+            links(source),
+            [("https://a.org".into(), "https://a.org".into())],
+            "{source:?}"
+        );
+    }
+    for source in ["Site:https://a.org", "a&amp;www.a.org", "[https://a.org]"] {
+        assert!(links(source).is_empty(), "{source:?}");
+    }
+}
+
+#[test]
+fn extended_autolinks_ignore_case_and_final_unicode_punctuation() {
+    for (source, label, destination) in [
+        ("HTTPS://a.org", "HTTPS://a.org", "HTTPS://a.org"),
+        ("Www.a.org", "Www.a.org", "http://Www.a.org"),
+        ("Mailto:me@a.org", "Mailto:me@a.org", "Mailto:me@a.org"),
+        (
+            "www.a.org/url?q=https://b.org",
+            "www.a.org/url?q=https://b.org",
+            "http://www.a.org/url?q=https://b.org",
+        ),
+        (
+            "voir https://a.org/é».",
+            "https://a.org/é",
+            "https://a.org/é",
+        ),
+        ("https://a.org…", "https://a.org", "https://a.org"),
+        ("(https://a.org”)", "https://a.org", "https://a.org"),
+        ("https://a.org’", "https://a.org", "https://a.org"),
+    ] {
+        assert_eq!(
+            links(source),
+            [(label.into(), destination.into())],
+            "{source:?}"
+        );
+    }
+}
+
 #[test]
 fn raw_html_annotations_keep_the_source_and_index_named_anchors() {
     let source = "# Heading\n\nH<sub>2</sub>O<br/>x<sup>2</sup>, <ins>added</ins>.\n\n<a name=\"custom\"></a>\n\n`<a name=\"code\"></a>`\n";
@@ -207,56 +276,93 @@ fn raw_html_annotations_keep_the_source_and_index_named_anchors() {
 }
 
 #[test]
-fn searches_unicode_words_and_maps_matches_back_to_the_document() -> Result<(), regex::Error> {
-    let source = "# ÉTÉ\n\néternel été! [link][ÉTÉ]\n\n[ÉTÉ]: /uri\n";
-    let document = Document::new(source, None);
-    let query = SearchQuery {
-        pattern: "été".into(),
-        whole_word: true,
-        ..SearchQuery::default()
-    };
-    let matches = query.find_all(&document)?;
-    assert_eq!(
-        matches
-            .iter()
-            .map(|found| &source[found.byte_range.clone()])
-            .collect::<Vec<_>>(),
-        ["ÉTÉ", "été", "ÉTÉ", "ÉTÉ"]
-    );
-    assert_eq!(matches[0].block_id, Some(document.ast().blocks[0].id));
-    assert_eq!(matches[1].block_id, Some(document.ast().blocks[1].id));
-    assert_eq!(matches[3].block_id, None);
-
-    let query = SearchQuery {
-        pattern: "! \\[".into(),
-        is_regex: true,
-        ..SearchQuery::default()
-    };
-    assert_eq!(query.find_all(&document)?.len(), 1);
-    let query = SearchQuery {
-        pattern: "[".into(),
-        is_regex: true,
-        ..SearchQuery::default()
-    };
-    assert!(query.find_all(&document).is_err());
-    Ok(())
-}
-
-#[test]
 fn footnotes_keep_their_number_and_follow_edits() {
     let mut doc = Document::new("One[^b] two[^a] again[^b].\n\n[^a]: A\n\n[^b]: B", None);
     for line in [4, 6] {
         let ast = doc.ast();
-        assert_eq!(ast.footnotes["b"].number, 1);
-        assert_eq!(ast.footnotes["a"].number, 2);
+        assert_eq!(ast.footnote("b").unwrap().number, 1);
+        assert_eq!(ast.footnote("a").unwrap().number, 2);
         assert_eq!(
-            ast.blocks[ast.footnotes["b"].definition.unwrap()]
+            ast.blocks[ast.footnote("b").unwrap().definition.unwrap()]
                 .line_range
                 .start,
             line
         );
         doc.apply_edit(0..0, "Intro\n\n").unwrap();
     }
+}
+
+#[test]
+fn footnote_labels_ignore_case_and_the_first_definition_wins() {
+    let ast = DocumentAst::parse("x[^Note] y[^NOTE]\n\n[^note]: first\n\n[^Note]: second\n");
+    let note = ast.footnote("nOTE").unwrap();
+    assert_eq!((note.number, note.definition), (1, Some(1)));
+    assert_eq!(note.label, "Note");
+}
+
+#[test]
+fn renaming_the_case_of_a_definition_updates_its_suggested_label() {
+    let mut document = Document::new("[Ref]\n\n[Ref]: /a\n\nx\n\ny\n", None);
+    document.apply_edit(8..9, "r").unwrap();
+    assert_eq!(document.ast().link_references, ["ref"]);
+}
+
+#[test]
+fn content_hashes_ignore_line_endings_and_final_line_breaks() {
+    let hash = |source| DocumentAst::parse(source).blocks[0].content_hash;
+    assert_eq!(hash("a\nb"), hash("a\r\nb\r\n"));
+    assert_eq!(hash("- a\n- b"), hash("- a\n- b\n\nNext\n"));
+    assert_ne!(hash("a\nb"), hash("a b"));
+    assert_ne!(hash("a\nb"), hash("ab"));
+}
+
+/// The displayed text of `source`, without the HTML that the annotations hide or interpret.
+fn literal_html(source: &str) -> String {
+    let ast = DocumentAst::parse(source);
+    let events = ast.blocks.iter().flat_map(|block| block.events());
+    events
+        .filter(|span| span.html.is_none())
+        .filter_map(|span| match span.event {
+            Event::Html(raw) | Event::InlineHtml(raw) => Some(raw.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn comments_are_hidden_across_lines() {
+    for comment in [
+        "<!-- a -->\r\n",
+        "<!-- a\nb -->\n",
+        "<!--\r\nTODO\r\n\r\n<hr>\r\n-->\r\n\r\nText\r\n",
+        "- x\n\n  <!-- a\n  b -->\n",
+    ] {
+        assert_eq!(literal_html(comment), "", "{comment:?}");
+    }
+    assert_eq!(
+        literal_html("<div>\n<!-- a\nb -->\n</div>\n"),
+        "<div>\n</div>\n"
+    );
+    // Text after a comment and an unclosed comment stay visible.
+    assert_eq!(literal_html("<!-- a\nb --> c\n"), "b --> c\n");
+    assert_eq!(literal_html("<!-- a\nb\n"), "<!-- a\nb\n");
+}
+
+#[test]
+fn html_images_accept_bare_ampersands_and_pixel_units() {
+    let image = |source| HtmlImage::from_block(&DocumentAst::parse(source).blocks[0]).unwrap();
+    let badge = image(
+        "<img src=\"https://img.org/x?a=1&logo=rust&amp;b=&#50;&bad;\" alt=\"Tom & J&eacute;r\" width=\"200px\">\n",
+    );
+    assert_eq!(badge.src, "https://img.org/x?a=1&logo=rust&b=2&bad;");
+    assert_eq!(badge.alt, "Tom & Jér");
+    assert_eq!(badge.width, Some(ImageWidth::Pixels(200)));
+}
+
+#[test]
+fn anchors_can_be_named_by_their_id() {
+    let ast = DocumentAst::parse("Text\n\n<a id=\"spot\"></a>\n");
+    assert_eq!(ast.anchor_line("spot"), Some(2));
 }
 
 #[test]

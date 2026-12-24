@@ -930,7 +930,7 @@ fn render_flow(
     while let Some((index, span)) = events.next() {
         match span.event {
             Event::Start(Tag::FootnoteDefinition(label)) => {
-                if let Some(note) = document.ast().footnotes.get(label.as_ref()) {
+                if let Some(note) = document.ast().footnote(label) {
                     body = body
                         .border_t(RULE_WIDTH)
                         .border_color(rgb(theme.border))
@@ -1525,7 +1525,7 @@ impl Inline {
             _ => {}
         }
         if let Event::FootnoteReference(label) = &span.event
-            && let Some(note) = document.ast().footnotes.get(label.as_ref())
+            && let Some(note) = document.ast().footnote(label)
         {
             self.link += 1;
             self.html_style(InlineStyle::Superscript, true);

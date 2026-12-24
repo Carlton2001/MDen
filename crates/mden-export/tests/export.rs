@@ -95,6 +95,18 @@ fn html_exports_disclosures_and_escapes_summary_markup() -> io::Result<()> {
 }
 
 #[test]
+fn html_footnote_labels_ignore_case() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("notes.html");
+    let document = Document::new("One[^Note] two[^NOTE]\n\n[^note]: Text\n", None);
+    Format::Html.write(&document, &output)?;
+    let html = fs::read_to_string(output)?;
+    assert_eq!(html.matches("href=\"#fn:Note\"").count(), 2);
+    assert!(html.contains("id=\"fn:Note\""));
+    Ok(())
+}
+
+#[test]
 fn html_exports_gfm_links_and_sanitizes_raw_html() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let output = temp.path().join("gfm.html");
@@ -490,5 +502,233 @@ fn pdf_typesets_formulas_with_the_math_font() -> io::Result<()> {
     let pdf = String::from_utf8_lossy(&bytes);
     assert!(pdf.contains("NewCMMath-Regular"));
     assert!(pdf.contains("JetBrainsMono-Regular"));
+    Ok(())
+}
+
+fn html(document: &Document) -> io::Result<String> {
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("export.html");
+    Format::Html.write(document, &output)?;
+    fs::read_to_string(output)
+}
+
+#[test]
+fn html_embeds_the_local_images_of_raw_html_and_keeps_alignment() -> io::Result<()> {
+    let (_temp, document) = fixture()?;
+    let source = concat!(
+        "<p align=\"center\">\n<a href=\"https://e.com\"><img src=\"diagram%201.svg\"></a>\n",
+        "<img src=\"missing.png\" alt=\"Missing\" srcset=\"diagram%201.svg 2x\">\n</p>\n\n",
+        "Text <img src=\"diagram%201.svg\"> text.\n",
+    );
+    let html = html(&Document::new(
+        source,
+        document.path().map(ToOwned::to_owned),
+    ))?;
+    assert_eq!(
+        html.matches("<img src=\"data:image/svg+xml;base64,")
+            .count(),
+        2,
+        "{html}"
+    );
+    assert!(html.contains("<p align=\"center\">"));
+    assert!(html.contains("<img alt=\"Missing\">"));
+    Ok(())
+}
+
+#[test]
+fn html_distinguishes_a_footnote_from_a_heading_of_the_same_name() -> io::Result<()> {
+    let html = html(&Document::new(
+        "# Note\n\nText[^note]\n\n[^note]: Definition",
+        None,
+    ))?;
+    assert_eq!(html.matches("id=\"note\"").count(), 1);
+    assert!(html.contains("<a href=\"#fn:note\">"));
+    assert!(html.contains("id=\"fn:note\""));
+    Ok(())
+}
+
+#[test]
+fn image_paths_stay_on_this_computer() {
+    let document = std::env::temp_dir().join("note.md");
+    let resolve = |destination| mden_export::image_path(Some(&document), destination);
+    for network in [
+        "//host/share/x.png",
+        r"\\host\share\x.png",
+        r"/\host/share/x.png",
+        "%5C%5Chost%5Cshare%5Cx.png",
+        "/%2Fhost/share/x.png",
+        "file://host/share/x.png",
+        "data:image/png;base64,AAAA",
+    ] {
+        assert_eq!(resolve(network), None, "{network}");
+    }
+    for (local, name) in [
+        ("a%20b.png", "a b.png"),
+        ("img/10:30.png", "img/10:30.png"),
+        ("At 10:30.png", "At 10:30.png"),
+    ] {
+        assert_eq!(resolve(local), Some(std::env::temp_dir().join(name)));
+    }
+    assert_eq!(mden_export::image_path(None, "a.png"), None);
+    let absolute = std::env::temp_dir().join("x.png");
+    assert_eq!(resolve(&absolute.to_string_lossy()), Some(absolute));
+}
+
+/// The number of pages, or an error, on a stack as small as those of the background threads.
+#[cfg(feature = "pdf-export")]
+fn pages(source: &str) -> io::Result<usize> {
+    let document = Document::new(source, None);
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || mden_export::Pdf::compile(&document).map(|pdf| pdf.page_count()))?
+        .join()
+        .map_err(|_| io::Error::other("the export panicked"))?
+}
+
+#[cfg(feature = "pdf-export")]
+#[test]
+fn pdf_survives_ambiguous_and_missing_link_targets() -> io::Result<()> {
+    let rows = "| 1 | 2 |\n".repeat(120);
+    for source in [
+        "[x](#a)\n\n<a name=\"a\"></a> One\n\n<a name=\"a\"></a> Two",
+        "[x](#a)\n\n[^n]: <a name=\"a\"></a> Unused note",
+        "[x](#a)\n\n![<a name=\"a\"></a>alt](missing.png)",
+        &format!("[x](#a)\n\n| <a name=\"a\"></a>H | B |\n|--|--|\n{rows}"),
+        &format!("| H | B[^m] |\n|--|--|\n{rows}\nText[^m]\n\n[^m]: Note"),
+        &format!("[x](https://example.com/{})", "a".repeat(8000)),
+    ] {
+        let shown = &source[..60.min(source.len())];
+        assert!(
+            pages(source).is_ok(),
+            "{shown}: {:?}",
+            pages(source).unwrap_err()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "pdf-export")]
+#[test]
+fn pdf_flattens_deep_nesting() -> io::Result<()> {
+    let list: String = (0..60)
+        .map(|level| format!("{}- item\n", "  ".repeat(level)))
+        .collect();
+    let alerts: String = (1..20)
+        .map(|level| format!("{0}[!NOTE]\n{0}text\n{0}\n", "> ".repeat(level)))
+        .collect();
+    for source in [
+        format!("{}x", "> ".repeat(2000)),
+        list,
+        alerts,
+        format!("{}x{}", "<b><i>".repeat(100), "</i></b>".repeat(100)),
+    ] {
+        assert!(pages(&source)? >= 1);
+    }
+    Ok(())
+}
+
+/// The bounds of the pixels that match, as (left, top, right, bottom).
+#[cfg(feature = "pdf-export")]
+fn bounds(
+    page: &image::RgbaImage,
+    matches: impl Fn(&image::Rgba<u8>) -> bool,
+) -> Option<(u32, u32, u32, u32)> {
+    page.enumerate_pixels()
+        .filter(|(_, _, pixel)| matches(pixel))
+        .map(|(x, y, _)| (x, y, x, y))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+}
+
+#[cfg(feature = "pdf-export")]
+fn first_page(document: &Document) -> io::Result<image::RgbaImage> {
+    mden_export::Pdf::compile(document)?
+        .page(0)
+        .ok_or_else(|| io::Error::other("missing page"))
+}
+
+#[cfg(feature = "pdf-export")]
+#[test]
+fn pdf_breaks_long_runs_within_the_margins() -> io::Result<()> {
+    let run = "0123456789abcdef".repeat(20);
+    for source in [
+        run.clone(),
+        format!("`{run}`"),
+        format!("```\n{run}\n```"),
+        format!("| A | B |\n|---|---|\n| {run} | {run} |"),
+    ] {
+        let page = first_page(&Document::new(&source, None))?;
+        let (left, _, right, _) =
+            bounds(&page, |pixel| pixel[0] < 200).ok_or_else(|| io::Error::other("empty"))?;
+        let margin = (20. * 144. / 25.4) as u32;
+        assert!(left + 3 >= margin, "{left} {source:.10}");
+        assert!(
+            right <= page.width() - margin + 3,
+            "{right} of {} {source:.10}",
+            page.width()
+        );
+    }
+    Ok(())
+}
+
+/// Compares the ink at the foot of the page, where notes are.
+#[cfg(feature = "pdf-export")]
+#[test]
+fn pdf_prints_nested_notes_and_only_the_definition() -> io::Result<()> {
+    let page = |source: &str| first_page(&Document::new(source, None));
+    let foot = |page: &image::RgbaImage| {
+        let (_, top, _, bottom) = bounds(
+            &image::imageops::crop_imm(page, 0, 800, page.width(), page.height() - 800).to_image(),
+            |pixel| pixel[0] < 128,
+        )
+        .unwrap_or_default();
+        bottom - top
+    };
+    let single = foot(&page("Text[^a]\n\n[^a]: First")?);
+    assert!(single > 0);
+    let nested = page("Text[^a]\n\n[^a]: First[^b] and itself[^a]\n\n[^b]: Second")?;
+    assert!(foot(&nested) > single + 10, "the second note is missing");
+    // A definition in a quotation or a list takes nothing else along.
+    for source in [
+        "Text[^a]\n\n> Before\n>\n> [^a]: First\n>\n> After",
+        "Text[^a]\n\n- Before\n\n  [^a]: First\n\n  After",
+    ] {
+        assert_eq!(foot(&page(source)?), single, "{source}");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "pdf-export")]
+#[test]
+fn pdf_converts_images_skips_broken_ones_and_keeps_small_ones_inline() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let red = image::RgbaImage::from_pixel(48, 16, image::Rgba([255, 0, 0, 255]));
+    for name in ["a.webp", "b.bmp", "c.ico", "d.png"] {
+        red.save(temp.path().join(name)).map_err(io::Error::other)?;
+    }
+    let png = fs::read(temp.path().join("d.png"))?;
+    fs::write(temp.path().join("broken.png"), &png[..45])?;
+    fs::write(temp.path().join("broken.svg"), "<svg><rect></svg>")?;
+    let path = temp.path().join("images.md");
+    let red_bounds = |source: &str| {
+        let page = first_page(&Document::new(source, Some(path.clone())))?;
+        Ok::<_, io::Error>(bounds(&page, |pixel| pixel[0] == 255 && pixel[1] < 40))
+    };
+    for name in ["a.webp", "b.bmp", "c.ico", "d.png"] {
+        assert!(red_bounds(&format!("![x]({name})"))?.is_some(), "{name}");
+    }
+    assert_eq!(red_bounds("![x](broken.png) ![x](broken.svg)")?, None);
+    let (_, top, _, bottom) = red_bounds("One ![x](d.png) two ![x](d.png) three")?
+        .ok_or_else(|| io::Error::other("no image"))?;
+    assert!(bottom - top < 30, "the images are not on the same line");
+    Ok(())
+}
+
+#[cfg(feature = "pdf-export")]
+#[test]
+fn pdf_links_email_addresses() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("mail.pdf");
+    Format::Pdf.write(&Document::new("<user@example.com>", None), &output)?;
+    assert!(String::from_utf8_lossy(&fs::read(output)?).contains("(mailto:user@example.com)"));
     Ok(())
 }

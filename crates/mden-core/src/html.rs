@@ -79,10 +79,13 @@ fn inline_token(raw: &str) -> Option<InlineToken> {
         };
         let mut attributes = start.html_attributes();
         let attribute = attributes.next()?.ok()?;
-        if !attribute.key.as_ref().eq_ignore_ascii_case("name") || attributes.next().is_some() {
+        let key = attribute.key.as_ref();
+        if !(key.eq_ignore_ascii_case("name") || key.eq_ignore_ascii_case("id"))
+            || attributes.next().is_some()
+        {
             return None;
         }
-        let name = unescape(&attribute.value).ok()?.into_owned();
+        let name = decode(&attribute.value).into_owned();
         if name.is_empty() || name.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return None;
         }
@@ -128,7 +131,36 @@ pub(crate) fn annotate_inline(events: &mut [StoredEvent]) {
     let mut open = Vec::new();
     let mut depth = 0;
     let mut anchor = None;
+    // The first line of a comment of an HTML block, whose lines are events of their own.
+    let mut comment = None;
     for index in 0..events.len() {
+        if let Event::Html(raw) = &events[index].event {
+            if let Some(start) = comment {
+                if let Some((_, rest)) = raw.split_once("-->") {
+                    // Text after the comment keeps its line visible.
+                    let end = index + usize::from(rest.trim().is_empty());
+                    for line in &mut events[start..end] {
+                        line.html = Some(InlineHtml::Omit);
+                    }
+                    comment = None;
+                }
+                continue;
+            }
+            if let Some(rest) = raw.trim_start().strip_prefix("<!--")
+                && !rest.contains("-->")
+            {
+                comment = Some(index);
+                continue;
+            }
+            // The line break of a hidden line is an event of its own after `\r\n`.
+            if raw.trim().is_empty()
+                && index > 0
+                && events[index - 1].html == Some(InlineHtml::Omit)
+            {
+                events[index].html = Some(InlineHtml::Omit);
+                continue;
+            }
+        }
         let token = match &events[index].event {
             Event::InlineHtml(raw) | Event::Html(raw) => inline_token(raw),
             Event::Start(_) => {
@@ -136,7 +168,8 @@ pub(crate) fn annotate_inline(events: &mut [StoredEvent]) {
                 None
             }
             Event::End(_) => {
-                open.retain(|&(_, _, scope)| scope < depth);
+                while open.pop_if(|&mut (_, _, scope)| scope >= depth).is_some() {}
+                comment = None;
                 depth -= 1;
                 None
             }
@@ -340,10 +373,37 @@ fn attribute(node: &BytesStart<'_>, key: &str) -> Option<Option<String>> {
     for attribute in node.html_attributes() {
         let attribute = attribute.ok()?;
         if attribute.key.as_ref().eq_ignore_ascii_case(key) {
-            return Some(Some(unescape(&attribute.value).ok()?.trim().to_owned()));
+            return Some(Some(decode(&attribute.value).trim().to_owned()));
         }
     }
     Some(None)
+}
+
+/// Expand the entities of an attribute, keeping an `&` that starts none as browsers do.
+fn decode(value: &str) -> Cow<'_, str> {
+    if let Ok(decoded) = unescape(value) {
+        return decoded;
+    }
+    let mut decoded = String::with_capacity(value.len());
+    let mut pieces = value.split('&');
+    decoded.push_str(pieces.next().unwrap_or_default());
+    for piece in pieces {
+        let entity = piece.split_once(';').and_then(|(name, rest)| {
+            let character = unescape(&format!("&{name};")).ok()?.into_owned();
+            Some((character, rest))
+        });
+        match entity {
+            Some((character, rest)) => {
+                decoded.push_str(&character);
+                decoded.push_str(rest);
+            }
+            None => {
+                decoded.push('&');
+                decoded.push_str(piece);
+            }
+        }
+    }
+    Cow::Owned(decoded)
 }
 
 fn image_width(value: &str) -> Option<ImageWidth> {
@@ -352,7 +412,8 @@ fn image_width(value: &str) -> Option<ImageWidth> {
         return (percent.is_finite() && percent >= 0.)
             .then(|| ImageWidth::Percent(percent.min(100.)));
     }
-    value.parse().ok().map(ImageWidth::Pixels)
+    let pixels = value.strip_suffix("px").unwrap_or(value).trim_end();
+    pixels.parse().ok().map(ImageWidth::Pixels)
 }
 
 /// Apply the GFM raw HTML tag filter. This operates on parser HTML events only.

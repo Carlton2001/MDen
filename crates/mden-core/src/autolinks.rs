@@ -7,9 +7,9 @@ use crate::ast::StoredEvent;
 
 static CANDIDATES: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?:https?|ftp)://[^\s<>]+|www\.[^\s<>]+|",
-        r"xmpp:[\pL\pN._+\-]+@[\pL\pN_\-]+(?:\.[\pL\pN_\-]+)+(?:/[\pL\pN@.]+)?|",
-        r"(?:mailto:)?[\pL\pN._+\-]+@[\pL\pN_\-]+(?:\.[\pL\pN_\-]+)+",
+        r"(?i-u:https?|ftp)://[^\s<>]+|(?i-u:www)\.[^\s<>]+|",
+        r"(?i-u:xmpp):[\pL\pN._+\-]+@[\pL\pN_\-]+(?:\.[\pL\pN_\-]+)+(?:/[\pL\pN@.]+)?|",
+        r"(?:(?i-u:mailto):)?[\pL\pN._+\-]+@[\pL\pN_\-]+(?:\.[\pL\pN_\-]+)+",
     ))
 });
 
@@ -49,14 +49,10 @@ impl SpannedEvents {
         }
         self.flush_text(source);
         match event {
-            Event::Start(
-                Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. } | Tag::MetadataBlock(_),
-            ) => {
+            Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. }) => {
                 self.literal_depth += 1;
             }
-            Event::End(
-                TagEnd::CodeBlock | TagEnd::Link | TagEnd::Image | TagEnd::MetadataBlock(_),
-            ) => {
+            Event::End(TagEnd::CodeBlock | TagEnd::Link | TagEnd::Image) => {
                 self.literal_depth -= 1;
             }
             _ => {}
@@ -73,7 +69,7 @@ impl SpannedEvents {
     fn flush_text(&mut self, source: &str) {
         if let Some(range) = self.pending_text.take() {
             let text = &source[range.clone()];
-            if (text.contains('@') || text.contains("://") || text.contains("www."))
+            if (text.contains('@') || text.contains("://") || contains_www(text))
                 && let Ok(regex) = &*CANDIDATES
             {
                 self.push_links(source, text, range.start, regex);
@@ -102,14 +98,23 @@ impl SpannedEvents {
 
     fn push_links(&mut self, source: &str, text: &str, offset: usize, regex: &Regex) {
         let mut end = 0;
+        // Text after a mark, such as a table cell or a tag, starts anew. Text after an entity
+        // or an escape goes on.
+        let starts_anew = !self.events[..self.written]
+            .last()
+            .is_some_and(|last| matches!(last.event, Event::Text(_)));
         for candidate in regex.find_iter(text) {
             let mut start = candidate.start();
             let mut value = candidate.as_str();
             let previous = source[..offset + start].chars().next_back();
-            let boundary = previous.is_none_or(|c| c.is_whitespace() || "*_~(\"'".contains(c))
-                || previous == Some('/') && value.starts_with("mailto:");
+            let boundary = start == 0 && starts_anew
+                || previous.is_none_or(|c| c.is_whitespace() || "*_~(\"'".contains(c))
+                || previous == Some('/') && strip_prefix(value, "mailto:").is_some();
             if !boundary {
-                if value.contains("://") || value.starts_with("www.") || previous == Some('@') {
+                if value.contains("://")
+                    || strip_prefix(value, "www.").is_some()
+                    || previous == Some('@')
+                {
                     continue;
                 }
                 if let Some((scheme, address)) = value.split_once(':') {
@@ -146,22 +151,36 @@ impl SpannedEvents {
     }
 }
 
+/// Strip an ASCII `prefix` whatever its case.
+fn strip_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let (start, rest) = text.split_at_checked(prefix.len())?;
+    start.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+fn contains_www(text: &str) -> bool {
+    text.as_bytes()
+        .windows(4)
+        .any(|bytes| bytes.eq_ignore_ascii_case(b"www."))
+}
+
 fn link(candidate: &str) -> Option<(&str, String)> {
     let url = trim_url(candidate);
+    // The query of a `www.` address can hold another one.
+    if let Some(rest) = strip_prefix(url, "www.") {
+        let domain = rest.split(['/', '?', '#', ':']).next()?;
+        return is_domain(domain, true).then(|| (url, format!("http://{url}")));
+    }
     if let Some((_, rest)) = url.split_once("://") {
         let domain = rest.split(['/', '?', '#', ':']).next()?;
         return is_domain(domain, false).then(|| (url, url.to_owned()));
     }
-    if let Some(rest) = url.strip_prefix("www.") {
-        let domain = rest.split(['/', '?', '#', ':']).next()?;
-        return is_domain(domain, true).then(|| (url, format!("http://{url}")));
-    }
-    let (_, address) = candidate.split_once('@')?;
+    let (user, address) = candidate.split_once('@')?;
     let domain = address.split('/').next()?;
     if !domain.chars().next_back()?.is_alphanumeric() {
         return None;
     }
-    if candidate.starts_with("xmpp:") || candidate.starts_with("mailto:") {
+    // Only a scheme can hold a colon.
+    if user.contains(':') {
         let label = candidate.trim_end_matches('.');
         return Some((label, label.to_owned()));
     }
@@ -183,7 +202,7 @@ fn is_domain(domain: &str, require_dot: bool) -> bool {
 }
 
 fn trim_url(url: &str) -> &str {
-    let punctuation = ['?', '!', '.', ',', ':', '*', '_', '~', '"', '\''];
+    let punctuation = |c| "?!.,:*_~\"'«»‹›“”„‘’…–—。，、！？；：（）「」『』【】《》".contains(c);
     let mut url = url.trim_end_matches(punctuation);
     if url.ends_with(')') {
         let opened = url.bytes().filter(|&b| b == b'(').count();

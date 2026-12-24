@@ -150,6 +150,15 @@ mod tests {
     }
 
     #[test]
+    fn a_block_that_was_last_stays_unchanged_when_text_follows() {
+        assert_eq!(
+            changes("A\n\nB", "A\n\nB\n\nC\n").blocks,
+            [change(2..2, 2..3)]
+        );
+        assert!(changes("A\r\n\r\nB\r\nb", "A\n\nB\nb\n").is_empty());
+    }
+
+    #[test]
     fn reports_frontmatter_changes() {
         let result = changes("---\na: 1\n---\n\nText\n", "---\na: 2\n---\n\nText\n");
         assert!(result.frontmatter);

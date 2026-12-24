@@ -300,7 +300,8 @@ impl Workspace {
         let replacement = self.find.replacement.read(cx).document().rope().to_string();
         self.active().editor.update(cx, |editor, cx| {
             let text = editor.document().rope().to_string();
-            if let Some((range, replaced)) = search.replace_all(&text, &replacement) {
+            let ending = editor.document().line_ending();
+            if let Some((range, replaced)) = search.replace_all(&text, &replacement, ending) {
                 editor.replace_text(range, &replaced, window, cx);
                 editor.refresh_search();
             }

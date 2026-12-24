@@ -172,6 +172,7 @@ pub struct BlockNode {
     pub kind: BlockKind,
     pub byte_range: Range<usize>,
     pub line_range: Range<usize>,
+    /// Hash of the source, whatever its line endings and the line breaks that end it.
     pub content_hash: u64,
     pub(crate) events: Vec<StoredEvent>,
     pub(crate) index: BlockIndex,
@@ -183,16 +184,6 @@ impl BlockNode {
             events: &self.events,
             base: self.byte_range.start,
         }
-    }
-
-    /// Compare parsed content independently of where it occurs in the document.
-    pub fn same_rendered_content(&self, other: &Self) -> bool {
-        self.kind == other.kind
-            && self
-                .events
-                .iter()
-                .map(|event| &event.event)
-                .eq(other.events.iter().map(|event| &event.event))
     }
 
     fn shift(&mut self, bytes: isize, lines: isize) {
@@ -258,7 +249,10 @@ pub struct OutlineItem {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Footnote {
+    /// The label as first written, which references and definitions can write in another case.
+    pub label: String,
     pub number: usize,
+    /// The block of the first definition.
     pub definition: Option<usize>,
 }
 
@@ -279,7 +273,7 @@ pub struct DocumentAst {
     pub outline: Vec<OutlineItem>,
     pub frontmatter: Option<Frontmatter>,
     pub link_references: Vec<String>,
-    pub footnotes: HashMap<String, Footnote>,
+    footnotes: HashMap<UniCase<String>, Footnote>,
     pub named_anchors: HashMap<String, usize>,
     definitions: Definitions,
     expansion: usize,
@@ -339,6 +333,10 @@ impl DocumentAst {
             .or_else(|| self.named_anchors.get(anchor).copied())
     }
 
+    pub fn footnote(&self, label: &str) -> Option<&Footnote> {
+        self.footnotes.get(&UniCase::new(label.to_owned()))
+    }
+
     fn parse_all(source: &str, previous: Self, edit: Option<&EditSpan>) -> Self {
         let mut next_id = previous.next_id;
         let parsed = parse_blocks(
@@ -354,16 +352,10 @@ impl DocumentAst {
             |_| true,
         )
         .unwrap_or_default();
-        let mut link_references: Vec<_> = parsed
-            .definitions
-            .keys()
-            .map(|label| label.as_str().to_owned())
-            .collect();
-        link_references.sort_unstable();
         let mut ast = Self {
             blocks: parsed.blocks,
             frontmatter: parsed.frontmatter,
-            link_references,
+            link_references: labels(&parsed.definitions),
             definitions: parsed.definitions,
             next_id,
             ..Self::default()
@@ -454,11 +446,12 @@ impl DocumentAst {
         let mut copies = 0;
         if slice.contains("[^") {
             slice.push_str("\n\n");
-            for (label, _) in self
+            for note in self
                 .footnotes
-                .iter()
-                .filter(|(_, note)| note.definition.is_some())
+                .values()
+                .filter(|note| note.definition.is_some())
             {
+                let label = &note.label;
                 copies += 1;
                 if label.contains(|character: char| {
                     character.is_whitespace() || matches!(character, '[' | ']' | '\\')
@@ -574,7 +567,16 @@ impl DocumentAst {
                 shift(&mut definition.span, delta);
             }
         }
+        // The labels are the same, except for their case.
+        let relabelled = parsed.definitions.keys().any(|label| {
+            self.link_references
+                .binary_search_by(|other| other.as_str().cmp(label.as_str()))
+                .is_err()
+        });
         self.definitions.extend(parsed.definitions);
+        if relabelled {
+            self.link_references = labels(&self.definitions);
+        }
         self.next_id = next_id;
         if same_entries {
             self.reposition();
@@ -615,12 +617,16 @@ impl DocumentAst {
             }
             for (label, definition) in &block.index.footnotes {
                 let number = self.footnotes.len() + 1;
-                let note = self.footnotes.entry(label.clone()).or_insert(Footnote {
-                    number,
-                    definition: None,
-                });
+                let note = self
+                    .footnotes
+                    .entry(UniCase::new(label.clone()))
+                    .or_insert_with(|| Footnote {
+                        label: label.clone(),
+                        number,
+                        definition: None,
+                    });
                 if *definition {
-                    note.definition = Some(position);
+                    note.definition.get_or_insert(position);
                 }
             }
             for (name, line) in &block.index.anchors {
@@ -630,6 +636,16 @@ impl DocumentAst {
         }
         self.disclosures = Disclosures::index(&self.blocks);
     }
+}
+
+/// The labels of `definitions`, sorted.
+fn labels(definitions: &Definitions) -> Vec<String> {
+    let mut labels: Vec<_> = definitions
+        .keys()
+        .map(|label| label.as_str().to_owned())
+        .collect();
+    labels.sort_unstable();
+    labels
 }
 
 /// Front matter is parsed separately: pulldown-cmark finds metadata blocks anywhere in the
@@ -856,9 +872,18 @@ fn parse_blocks(
         let matched =
             unchanged.next_if(|(old_range, old)| *old_range == byte_range && old.kind == kind);
         // Brackets can depend on definitions elsewhere in the document. Always refresh those
-        // events, as well as the spans of blocks whose byte offsets moved.
+        // events, as well as the spans of blocks whose byte offsets moved. The indentation
+        // before a block, outside its range, can turn a fence into indented code.
+        let same_indentation = |edit: &EditSpan| {
+            byte_range.end <= edit.old.start
+                || text
+                    .get(edit.new_end.saturating_sub(base)..range.start)
+                    .is_some_and(|before| before.contains('\n'))
+        };
         let keep_events = matched.as_ref().is_some_and(|(_, old)| {
-            old.byte_range == byte_range && !content.as_bytes().contains(&b'[')
+            old.byte_range == byte_range
+                && !content.as_bytes().contains(&b'[')
+                && edit.is_some_and(same_indentation)
         });
         let (id, content_hash, index, mut events) = if let Some((_, old)) = matched {
             let reuse_index = keep_events && old.line_range == line_range;
@@ -871,7 +896,10 @@ fn parse_blocks(
         } else {
             *next_id += 1;
             let mut hasher = DefaultHasher::new();
-            content.hash(&mut hasher);
+            for line in content.trim_end_matches(['\n', '\r']).split("\r\n") {
+                hasher.write(line.as_bytes());
+                hasher.write(b"\n");
+            }
             (
                 BlockId(*next_id),
                 hasher.finish(),
@@ -1018,13 +1046,29 @@ fn index_block(
     index
 }
 
-/// Whether the first line of `text` could open front matter.
+/// Whether the first two lines of `text` could open front matter, following `front_matter_end`.
 fn opens_front_matter(text: &Rope) -> bool {
-    let first_line = text
-        .bytes()
-        .take_while(|&byte| !matches!(byte, b'\n' | b'\r'));
-    let first_line: Vec<u8> = first_line.take(64).collect();
-    first_line.len() >= 3 && (first_line.starts_with(b"---") || first_line.starts_with(b"+++"))
+    let mut bytes = text.bytes().peekable();
+    let Some(delimiter) = bytes.next().filter(|byte| matches!(byte, b'-' | b'+')) else {
+        return false;
+    };
+    if bytes.next() != Some(delimiter) || bytes.next() != Some(delimiter) {
+        return false;
+    }
+    loop {
+        match bytes.next() {
+            Some(b'\n') => break,
+            Some(b'\r') => {
+                bytes.next_if_eq(&b'\n');
+                break;
+            }
+            Some(byte) if byte.is_ascii_whitespace() => {}
+            _ => return false,
+        }
+    }
+    bytes
+        .find(|byte| !matches!(byte, b' ' | b'\t'))
+        .is_some_and(|byte| !matches!(byte, b'\n' | b'\r'))
 }
 
 fn shift(range: &mut Range<usize>, delta: isize) {
@@ -1210,6 +1254,7 @@ mod tests {
         "Été 2026\r\n\r\n",
         "Line\rbreak\r\r",
         "   \n\t\n",
+        "[^Note]: def\n\nSee [^note] and [^NOTE].\n\n",
     ];
 
     const INSERTIONS: &[&str] = &[
@@ -1258,6 +1303,8 @@ mod tests {
         "\\newpage",
         "+++",
         "---\ntitle: x\n---\n",
+        "[^1]: y\n",
+        "[REF]: /target \"Title\"\n",
     ];
 
     fn assert_same(incremental: &DocumentAst, full: &DocumentAst) {
@@ -1360,6 +1407,21 @@ mod tests {
             regional * 2 > edits,
             "{regional} of {edits} edits were regional"
         );
+    }
+
+    #[test]
+    fn typing_after_an_opening_thematic_break_reparses_a_region() {
+        for (source, regional) in [("---\n\nText\n", true), ("---\nText\n", false)] {
+            let mut ast = DocumentAst::parse(source);
+            let end = source.len() - 1;
+            let mut text = Rope::from_str(source);
+            text.insert(end, "x");
+            let edit = EditSpan {
+                old: end..end,
+                new_end: end + 1,
+            };
+            assert_eq!(ast.reparse_region(&text, &edit), regional, "{source:?}");
+        }
     }
 
     #[test]

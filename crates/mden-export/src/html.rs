@@ -1,11 +1,11 @@
-use std::{borrow::Cow, fmt::Write as _, sync::LazyLock};
+use std::{borrow::Cow, fmt::Write as _, path::Path};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mden_core::{
-    BlockKind, BlockNode, Document,
+    BlockKind, BlockNode, Document, DocumentAst,
     html::{HtmlImage, ImageWidth, InlineHtml, tagfilter},
 };
-use pulldown_cmark::{Event, Tag, TagEnd, html::push_html};
+use pulldown_cmark::{CowStr, Event, Tag, TagEnd, html::push_html};
 
 use crate::{image, presentation, safe_link, title};
 
@@ -59,7 +59,9 @@ table { border-collapse: collapse; }
 <body>
 "#;
 
-static SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
+/// Embeds the local images of raw HTML as well: the exported page cannot load them.
+fn sanitizer(document: &Document) -> ammonia::Builder<'static> {
+    let path = document.path().map(Path::to_owned);
     let mut sanitizer = ammonia::Builder::default();
     sanitizer
         .link_rel(None)
@@ -69,6 +71,8 @@ static SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
         .add_generic_attributes(&["id", "class", "aria-hidden"])
         .add_tag_attributes("a", &["name"])
         .add_tag_attributes("details", &["open"])
+        .add_tag_attributes("div", &["align"])
+        .add_tag_attributes("p", &["align"])
         .add_tag_attributes("input", &["checked", "disabled", "type"])
         .set_tag_attribute_value("input", "type", "checkbox")
         .set_tag_attribute_value("input", "disabled", "")
@@ -86,15 +90,24 @@ static SANITIZER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
                 .into_iter()
                 .collect(),
         )
-        .attribute_filter(|element, name, value| match (element, name) {
+        .attribute_filter(move |element, name, value| match (element, name) {
             ("a", "href") => safe_link(value).map(Cow::Borrowed),
             ("img", "src") if value.starts_with("data:") => value
                 .starts_with("data:image/")
                 .then_some(Cow::Borrowed(value)),
+            ("img", "src") => image_src(path.as_deref(), value).map(Cow::Owned),
+            // Without its local variants, an image falls back to its source.
+            ("img" | "source", "srcset") => ["data:image/", "https://", "http://"]
+                .iter()
+                .any(|allowed| value.trim_start().starts_with(allowed))
+                .then_some(Cow::Borrowed(value)),
             _ => Some(Cow::Borrowed(value)),
         });
+    for heading in ["h1", "h2", "h3", "h4", "h5", "h6"] {
+        sanitizer.add_tag_attributes(heading, &["align"]);
+    }
     sanitizer
-});
+}
 
 fn standalone_image(block: &BlockNode) -> bool {
     let events: Vec<_> = block.events().iter().map(|span| span.event).collect();
@@ -123,6 +136,13 @@ fn keep_with_next(block: &BlockNode, next: &BlockNode) -> bool {
         },
         _ => false,
     }
+}
+
+/// One spelling of the label for the references and the definition of a note, which links and
+/// numbers compare exactly. It is also their anchor: no heading has a colon in its own.
+fn note_label(ast: &DocumentAst, label: &str) -> CowStr<'static> {
+    let label = ast.footnote(label).map_or(label, |note| &note.label);
+    format!("fn:{label}").into()
 }
 
 pub fn render(document: &Document) -> String {
@@ -210,6 +230,12 @@ tbody tr:nth-child(even) {{ background: #{SURFACE:06x}; }}"#).unwrap();
                                 }
                                 Event::InlineMath(latex) => Event::Html(math(latex, false).into()),
                                 Event::DisplayMath(latex) => Event::Html(math(latex, true).into()),
+                                Event::FootnoteReference(label) => {
+                                    Event::FootnoteReference(note_label(ast, label))
+                                }
+                                Event::Start(Tag::FootnoteDefinition(label)) => {
+                                    Event::Start(Tag::FootnoteDefinition(note_label(ast, label)))
+                                }
                                 event => event.clone(),
                             })
                         }
@@ -259,7 +285,7 @@ tbody tr:nth-child(even) {{ background: #{SURFACE:06x}; }}"#).unwrap();
                 title,
                 id,
             }) => {
-                let src = image_src(document, &dest_url);
+                let src = image_src(document.path(), &dest_url);
                 images.push(src.is_some());
                 src.map(|src| {
                     Event::Start(Tag::Image {
@@ -290,12 +316,12 @@ tbody tr:nth-child(even) {{ background: #{SURFACE:06x}; }}"#).unwrap();
             event => Some(event),
         }),
     );
-    output.push_str(&SANITIZER.clean(&body).to_string());
+    output.push_str(&sanitizer(document).clean(&body).to_string());
     output.push_str("</body>\n</html>\n");
     output
 }
 
-fn image_src(document: &Document, destination: &str) -> Option<String> {
+fn image_src(document: Option<&Path>, destination: &str) -> Option<String> {
     if safe_link(destination).is_some()
         && let Some((scheme, rest)) = destination.split_once("://")
         && !rest.is_empty()
@@ -367,7 +393,7 @@ fn picture_html(document: &Document, picture: HtmlImage) -> String {
     use pulldown_cmark::Alignment;
 
     let alt = escape(&picture.alt);
-    let data = |path| image_src(document, path);
+    let data = |path| image_src(document.path(), path);
     let mut sources = String::new();
     let mut fallback = data(&picture.src);
     for source in &picture.sources {
